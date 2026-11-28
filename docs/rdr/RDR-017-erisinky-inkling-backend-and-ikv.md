@@ -258,12 +258,15 @@ reuse (P4).
      one is named here). `add-source-build` refuses unless the recorded RUSTFLAGS
      contain `-Wl,-S` and the recorded target-dir equals the pinned path. It
      records the binary's sha256 and size as `files[]`.
-   - Reproducibility: the same commit built on hellmini
-     (`ssh hellmini /usr/local/bin/lab-run -c lab-mac-m -- ...`) must produce the
-     same sha256; that host is then added to `reproduced_on`. The two hosts
-     must run the same Command Line Tools (macOS SDK and ld) for the hashes to
-     match; the Mach-O header records both versions (017-research-12). The
-     debug-map paths are the second host-specific stamp (017-research-13).
+   - Reproducibility: the same commit built a second time on the laptop, from a
+     fresh checkout at a different path and with the pinned target-dir removed
+     first, must produce the same sha256 (laptop only, by Sam's decision of
+     2026-11-28, 017-research-16). The second build uses the same Rust, flags
+     and Command Line Tools, so it exercises the path remaps and any
+     nondeterminism; the Mach-O header records the SDK and ld versions
+     (017-research-12) and the debug map records paths (017-research-13). The
+     one cross-host check, on hellmini, matched (sha 8a0cdf44, 017-research-16)
+     and stays on record.
    - The verified binary is copied to
      `~/.qwen-coprocessor-stack/runtimes/erisinky-<sha12>/inkling` on internal
      storage and served from there. A later `cargo build` in the erisinky
@@ -378,22 +381,20 @@ engine trait, then the real engine. Gates:
 
 **P2: Provenance and keepalive (this repo, items 2-4).**
 
-Entry condition: the hellmini Command Line Tools update and the user-level Rust install happen only after Sam has approved them to the labrun session directly and labrun has scheduled them in a held-pool window. The labrun reply is recorded on bead `qwen-coprocessor-stack-ijzg` before G2a runs.
+Entry condition: none beyond P1. The earlier condition, hellmini installs approved to labrun before G2a, no longer applies: on 2026-11-28 Sam decided that G2a runs on the laptop only and hellmini returns to CI use (017-research-16).
 
 Gates:
 
-- G2a, reproducible build. Laptop and hellmini builds of the same commit have
-  the same sha256. Both hosts must match on: Rust 1.95.0; `--locked`; the same
-  RUSTFLAGS (the two `--remap-path-prefix` flags and `-C link-arg=-Wl,-S`); the
-  same pinned target-dir path; and the same Command Line Tools, compared by full
-  package version (`pkgutil --pkg-info=com.apple.pkg.CLTools_Executables`) and
-  `ld -v`, not by the marketing number (017-research-12, 017-research-13). A
-  mismatch in SDK or ld version is a setup error to fix before comparing, not a
-  pass or fail of the build. Falsified by a difference with all of the above
-  equal; then the binary is recorded as a single-host `self-built` entry and the
-  cross-host route goes back to Sam, who picks between a CI build in the fork
-  verified online, as overlays are, and that single-host record (inferred, not
-  read: this is the existing fallback wording made explicit).
+- G2a, reproducible build, on the laptop (Sam, 2026-11-28; 017-research-16).
+  Two clean builds of the same commit have the same sha256: the second from a
+  fresh checkout at a different path, with the pinned target-dir removed
+  first. Both use Rust 1.95.0; `--locked`; the same RUSTFLAGS (the two
+  `--remap-path-prefix` flags and `-C link-arg=-Wl,-S`); the same pinned
+  target-dir path; and the same Command Line Tools (017-research-12,
+  017-research-13). Falsified by a difference between the two builds; then
+  the binary is recorded as a single-build `self-built` entry and the route
+  goes back to Sam. The cross-host match on hellmini (sha 8a0cdf44) is the
+  one-time evidence that these pins also hold across hosts.
 - G2b, refusal. The keepalive refuses a binary with one byte changed, a GGUF
   of the wrong size, and a missing file, logging `REFUSING` each time; with
   `QWEN_PROVENANCE_ENFORCE=0` it logs the bypass and launches. Falsified by a
@@ -553,6 +554,14 @@ whether the model ever emits `<|content_invoke_tool_text|>`.
   reproducibility check, Rust 1.95.0 will be installed user-level and the Command
   Line Tools will be updated to 27.2 before G2a (Decision 3, P2 entry).
   *Source: `ssh hellmini sysctl/sw_vers/df`, 2026-11-28*
+- **✅ Verified** (spike) — On hellmini (M5 Pro 24 GB), 2026-11-28, windows 2 to 5:
+  the sparse pool answered 25 of 25 tasks at `iogpu.wired_limit_mb=20480`; at
+  the default limit `inkling-ikv check` fails with Metal out-of-memory (code 8),
+  which the forks now report instead of returning wrong output (erisinky
+  ff4f988, inkling-ikv 31db759); and the model-backed tests of the checked pool
+  calls pass on the M5 fp16 path. Sam then decided that Inkling runs on the
+  laptop only and hellmini returns to CI use (017-research-16).
+  *Source: labrun windows 2-5; beads l6ql, go6n, xf53*
 - **✅ Verified** (source search) — The Mach-O header of the build records the macOS SDK (27.2) and the linker version (27106.1) of the machine that built it; hellmini has SDK 27.0 and ld-27037.1. A cross-machine match therefore needs the same Command Line Tools on both hosts.
   *Source: `otool -l target/release/inkling` (LC_BUILD_VERSION); `ld -v` and the SDK list on both hosts, 2026-11-28 (017-research-12)*
 - **✅ Verified** (spike) — The binary also carries absolute object-file paths in its linker debug map (N_OSO entries): the Rust toolchain install path and the target directory. `--remap-path-prefix` does not change them. With only the toolchain install path changed, the hash changed; with `-C link-arg=-Wl,-S` both builds gave the same hash (8a0cdf4497b9e278) and no debug-map entries.
@@ -566,8 +575,8 @@ whether the model ever emits `<|content_invoke_tool_text|>`.
   `qwen_dispatch`, the battery) with no supervisor change, because the server
   answers the routes the health probe already uses.
 - The runtime gets the same accounting as every other served artifact: a commit,
-  a toolchain, a lockfile hash, a binary hash reproduced on a second machine once both hosts run the same
-  Command Line Tools (Decision 3) and the pinned build flags.
+  a toolchain, a lockfile hash, a binary hash reproduced by a second clean build on the laptop (Decision 3)
+  with the pinned build flags, and shown once to match across hosts.
 - The source-build path is generic. Any later source-built runtime goes through
   `add-source-build` and `source_repos` instead of a one-off exception.
 - The `.ikv` work is deferred (see the Deferred section) until P3 passes and a
@@ -701,7 +710,10 @@ recommendation the draft carried; his choice is recorded as given.
    direct approval to labrun. The pinned build also links with
    `-C link-arg=-Wl,-S` and a fixed target-dir path, because the binary's debug
    map records the toolchain and target paths (017-research-13; found in gate
-   round 2).
+   round 2). Re-decided by Sam on 2026-11-28: Inkling runs as a coprocessor on
+   the laptop only, hellmini returns to CI use, and the check becomes two clean
+   builds on the laptop (G2a). The cross-host match already shown on hellmini
+   (sha 8a0cdf44) stays on record (017-research-16).
 4. **Allowlist and schema change:** approved. `source_repos` admits
    `Hellblazer/erisinky` now and `Hellblazer/inkling-ikv` at P4 entry (amended
    2026-11-28 by Decision 10); trust tier `self-built`; reason of record: this
@@ -723,3 +735,4 @@ recommendation the draft carried; his choice is recorded as given.
 
 - 2026-11-28: Gate round 3 — PASSED (0 Critical, 11 Significant, 0 ship-blocker(s)); blob `6138bd6c42cc`; critique `qwen-coprocessor-stack_rdr/017-gate-critique-2026-11-28-r3`.
 - 2026-11-28: Accepted (Sam). Residual dispositions: N3 -> qwen-coprocessor-stack-akqn; S2, S6, RUSTFLAGS literal equality, add-source-build inputs -> qwen-coprocessor-stack-dogv; S3a, S3b, S5 -> qwen-coprocessor-stack-ht6q; S4 -> qwen-coprocessor-stack-z7dk; FC1 -> qwen-coprocessor-stack-z5od; FC2 -> qwen-coprocessor-stack-z33i.
+- 2026-11-28: Amended (Sam): laptop-only. Decision 3, item 2, G2a, the P2 entry condition and Consequences now use two clean laptop builds instead of a hellmini rebuild; finding 017-research-16 added.
