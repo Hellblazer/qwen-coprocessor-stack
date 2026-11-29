@@ -128,7 +128,8 @@ The chat template (T):
 - Tool results render as `<|message_tool|>NAME<|content_text|>...`. NAME is the
   tool message's own `name` when it has one (T:52). Otherwise it comes from
   `tool_call_id`: the names of every call with that id, across the whole
-  conversation, are joined in message order, then call order (T:55-63).
+  conversation, are joined in message order, then call order (T:55-63). An id
+  that matches no call gives an empty name (Decision 12).
 - JSON numbers keep their source text and print as Python prints them, so tool
   schemas and arguments render exactly as T renders them: `1.0` stays `1.0`, and
   an integer of any size keeps all its digits.
@@ -211,16 +212,35 @@ reuse (P4).
 
 ### In scope
 
-1. **`inkling serve-openai`** in `Hellblazer/erisinky` (`src/openai.rs`, exported
-   from `lib.rs`; a new subcommand so the existing `serve` is untouched).
+1. **`inkling serve-openai`** in `Hellblazer/erisinky` (the module `src/openai/`,
+   exported from `lib.rs`; a new subcommand so the existing `serve` is untouched).
+   Reviewed P1 code: erisinky `132edf5` (beads gj36.2.12 to gj36.2.16).
    - Routes: `POST /v1/chat/completions` (streaming and not), `GET /v1/models`,
      `GET /health`, `GET /props` with `build_info` = `erisinky-<12-hex commit>`.
-     Binds `127.0.0.1` by default; the supervisor is on the same Mac.
+     Binds `127.0.0.1` by default; the supervisor is on the same Mac. `--host`
+     takes another address and warns, since the server has no authentication.
+   - `/health`, `/v1/models` and `/props` are answered on the connection thread
+     from atomics and static state, never through the engine thread or the
+     queue, so a probe is answered during a long prefill. `/health` and
+     `/v1/models` return 503 until the model has loaded; `/props` always
+     answers. `/health` also reports the queue depth, whether the engine is
+     busy, its heartbeat age, the committed length and the prefix counters.
    - Threading as in `webui.rs`: accept thread, a thread per connection for
-     HTTP parsing, one engine thread that owns `Engine`, `Tokenizer` and the
-     session, a FIFO job queue. While a request waits in the queue, a streaming
-     response sends SSE comment lines so a client timer does not see a dead
-     connection.
+     HTTP parsing, one engine thread that owns `Engine` and the session, a FIFO
+     job queue. The `Tokenizer` is not on the engine thread: it is one
+     read-only `Arc` shared by the connection threads, which render and
+     tokenize each prompt for the length guard (bead gj36.2.12). A streaming
+     response gets `200` and `text/event-stream` as soon as its job is admitted,
+     and while the job waits or prefills it sends `: ping` comments every 10 s,
+     so a client timer does not see a dead connection.
+   - HTTP limits: request body 8 MiB (413 above it; 411 with no
+     `Content-Length`, 501 for chunked), request head 16 KiB and 64 headers
+     (431), 64 connections (503 with `Retry-After` beyond), a queue of 16 jobs
+     (503 with `Retry-After`), and 2 parse-render-tokenize steps at once (503
+     after a 5 s wait). The source is `src/openai/server.rs`.
+   - Source layout: the server is the module `src/openai/` (`request`,
+     `render`, `convert`, `parse`, `sse`, `guard`, `prefix`, `engine_api`,
+     `server`, `reqlog`, `launch`), exported from `lib.rs`.
    - A Rust renderer for exactly T: tool declaration, effort placement, tool
      result headers, assistant reasoning, content, canonical tool-call `args`,
      the closing `<|content_model_end_sampling|>`. Incoming `arguments` strings
@@ -232,30 +252,72 @@ reuse (P4).
      `delta.content`, each `<|content_invoke_tool_json|>` block becomes one
      `tool_calls` entry whose `arguments` is the `args` object re-serialized
      exactly as T will render it back, so the next request re-tokenizes to the
-     same ids. `finish_reason` is `tool_calls`, `stop` or `length`; the last chunk
-     carries `usage`. `<|content_invoke_tool_text|>` (id 200057) is surfaced as
-     text with a logged warning until a sample shows its format.
+     same ids (checked on five real captured turns, `tests/openai_roundtrip.rs`).
+     A tool call that does not parse is passed through as content with a logged
+     warning. Tool-call ids are `call_<start ms>_<counter>`, both in hex, with a
+     process-wide counter, so an id is never issued twice. `finish_reason` is
+     `tool_calls`, `stop` or `length`. A plain reply always carries `usage`; a
+     stream carries it in its last chunk only when the request sets
+     `stream_options.include_usage`. `usage.prompt_tokens_details.cached_tokens`
+     is the part of the prompt the engine did not have to prefill.
+     `<|content_invoke_tool_text|>` (id 200057) is surfaced as text with a logged
+     warning until a sample shows its format.
    - Sampling: request `temperature`/`top_p`/`top_k`/`seed`, defaulting to
-     1.0/0.95/64. `max_tokens` is honored and includes thinking tokens. Effort:
-     request `reasoning_effort` or `reasoning.effort` when present, else the
-     server's `--effort` flag.
+     1.0/0.95/64. A temperature below 1e-6 (0, a negative one, NaN) decodes the
+     argmax. `top_k` 0 turns the top-k cut off. A request with no `seed` gets
+     its own non-zero seed, derived from the server's `--seed` and the request
+     number, so two such requests differ and a run repeats from its base seed.
+     `max_completion_tokens` is preferred over `max_tokens`; either counts
+     thinking tokens. An absent `max_tokens` is lowered to `min(16384, the room
+     left in the context)` (an orchestrator policy, bead gj36.2.12; 16,384 is the battery's
+     `max_output_tokens`), and only a prompt with no room is refused. An explicit
+     `max_tokens` that does not fit stays a 400 (Sam, 2026-11-29; Decision 12).
+     Effort: request `reasoning_effort` or `reasoning.effort` when present, else
+     the server's `--effort` flag. Request fields the server does not read
+     (`stop`, `tool_choice` among them) are ignored.
    - Prefix reuse: the engine thread keeps the committed token list. Each
      request is rendered and tokenized (with the template/message split above), the longest common prefix with the
      committed list is found, and only the suffix is prefilled. Two checkpoints
-     per live context (end of the last prompt, end of the last generation) hold
-     `Engine::snapshot()` output (about 164 MiB each); a request that diverges
-     inside the last turn restores the latest checkpoint at or before the
-     divergence and prefills from there. Rollbacks are logged with their depth,
-     so a template mismatch shows up as a rate, not a silent slowdown.
-   - Guards: a request whose rendered length plus `max_tokens` exceeds the
-     context gets a 400 `context_length_exceeded` before any prefill; a client
-     disconnect stops generation at the next token.
+     per live context hold `Engine::snapshot()` output and the next-token
+     logits (about 164 MiB each): one at the end of the current prompt and one
+     at the end of the prompt before it (Sam, 2026-11-29, his option 2, in place
+     of a checkpoint at the end of the last generation). A request that
+     diverges inside the last turn restores the latest checkpoint at or before
+     the divergence and prefills from there. Because a checkpoint carries
+     logits, an exact retry of the last prompt is a restore alone and prefills
+     nothing. A request that diverges before both checkpoints is a full
+     re-prefill, counted apart from rollbacks. Each request writes one log line
+     of 17 `key=value` fields in fixed order (`src/openai/reqlog.rs`): `ts`
+     (epoch ms), `req`, `outcome`, `status`, `prompt_tokens`,
+     `prefilled_tokens`, `committed`, `lcp`, `rollback` (the depth, or `none`),
+     `restore` (`exact` or `none`), `full_reprefill`, `prompt_s`,
+     `decode_tokens`, `decode_s`, `decode_tok_s`, `peak_ctx`, `finish_reason`.
+     `restore=exact` is not a rollback and does not count in the G1d rate. So a
+     template mismatch shows up as a rate, not a silent slowdown. Refused and
+     skipped requests are logged too, with `-` for what they cannot know.
+   - Guards: the connection thread renders and tokenizes the prompt and checks
+     that it plus the request's output budget fits the context; a request that
+     does not gets a 400 `context_length_exceeded` before any header and is never
+     queued. The engine thread checks again before prefill, and if the check
+     fails after a stream has opened, the stream ends with an error frame. A
+     client that disconnects, in a stream or in a plain reply, stops generation
+     at the next token; a job whose client left while it was queued is skipped.
+     Prefill itself is not cancelled (bead ri8y).
    - Context `-c 131072` (what `gajx` ran), dense FP16 KV. No `--kv8`, no
-     `--kv-disk`, no sparse pool in this cycle.
-   - New dependencies: none if `multistream::parse_json` (already used by
-     `webui.rs:11-14`) handles OpenAI request bodies. If it does not, add
-     `serde_json` with its checksum in `Cargo.lock`; either way the dependency set
-     is part of what item 2 pins.
+     `--kv-disk`, no sparse pool in this cycle; `serve-openai` refuses those
+     flags and the run-only sampling flags. `--ctx` is capped at 262080, the
+     most the dense cache's 32-bit offsets allow, and a larger value exits
+     before the port is bound.
+   - Flags: `-m`, `-c`, `--port`, `--host` (default 127.0.0.1), `--effort`
+     (default 0.9, used for requests that name none), `--model-name` (default
+     `inkling-2-mini`), `--token-log PATH` and `--seed`. `--token-log` appends
+     the sampled ids, one request per line, without the end-of-sampling token, in
+     `run` and in `serve-openai` alike (G1b compares the two).
+   - New dependencies: none. `multistream::parse_json` (already used by
+     `webui.rs:11-14`) handles OpenAI request bodies, with changes to
+     `src/multistream.rs`; `Cargo.toml` and `Cargo.lock` are unchanged from
+     `4be5bed`, so the dependency set item 2 pins is the one it already
+     recorded.
 
 2. **Source-build runtime provenance** (RDR-016 extension, in this repo).
    - Allowlist key `source_repos: ["Hellblazer/erisinky"]` (`Hellblazer/inkling-ikv` is added at P4 entry; see Deferred), distinct from
@@ -369,7 +431,10 @@ pinning 1.95.0; capture three real qwen-code request bodies by pointing one
 sends (tools, stream, `max_tokens`, reasoning fields) before the renderer is
 written. Exit: the captures are committed to the fork as test fixtures.
 
-**P1: Endpoint (fork, item 1).** Test-first: template-render fixtures, output
+#### Phase 1 (CLOSED, 2026-11-29): Endpoint (fork, item 1)
+
+Closed on erisinky `132edf5`, bead gj36.2; results are under each gate and in
+017-research-18. Test-first: template-render fixtures, output
 parser fixtures, SSE framing, the prefix and rollback logic against a fake
 engine trait, then the real engine. Gates:
 
@@ -402,15 +467,51 @@ engine trait, then the real engine. Gates:
   linked against the manifested b12649 macOS dylibs of
   `llama.cpp@b12649-macos-arm64`. The 240 `llama_*` declarations in those
   headers equal the exports of that dylib.
+  Result, 2026-11-29 (erisinky `132edf5`, beads gj36.2.18 and gj36.2.19):
+  the server and `inkling run --raw --greedy` wrote identical token ids for the
+  last request of capture run-1 (47,831 prompt tokens). Both stopped at EOS
+  after 31 generated tokens, at the same position, which the bead's accept rule
+  counts as identical (identical for 256 positions, or up to EOS when both
+  stop there at the same position). The reference check, with both b12649
+  artifacts verified in the manifest: decode 61/61 argmax, worst KL 0.002639;
+  25/25 argmax after the 2,379-token prefill, worst KL 0.005547. On the decode
+  bound, Sam ruled on 2026-11-29 that the 0.0026 copied from upstream is read at
+  the precision it was published in, two significant figures measured on an M5
+  Pro, so the bound is below 0.00265 (Decision 12); the M4 Max measured
+  0.002639.
 - G1c, prefix reuse. On a captured 10-turn conversation, decoding after
   incremental prefill (including one forced rollback) and after full re-prefill
   agree on argmax at 63 of 64 positions or better, worst KL at most 0.01. The two
   paths chunk the prefill differently, so exact equality is not expected.
   Falsified below either bound.
+  Result, 2026-11-29 (erisinky `132edf5`, bead gj36.2.20): on capture run-2
+  (10 requests, final prompt 48,707 tokens) with a forced rollback of 249 tokens
+  at request 6 (1 cold start, 1 rollback, 0 full re-prefills), argmax 64/64,
+  mean and worst KL 0. The non-vacuity checks (B against B, B against B') give
+  64/64 and KL 0; the control with restore disabled fails at 63/64 and worst KL
+  2.298e-2.
 - G1d, qwen-code end to end. Three `qwen_oneshot` runs pinned to a hand-launched
   server each complete a task that reads, edits and tests a file, with every
   tool call parsed, no `upstream_api_error`, and a rollback rate under one in
   ten requests. Falsified by a parse failure, an API error, or more rollbacks.
+  Result, 2026-11-29 (erisinky `132edf5`, bead gj36.2.21; hand-launched on
+  :8086 behind a temporary `pin_only` backend, config restored afterwards): four
+  `qwen_oneshot` coding tasks, each completed with its tests passing on an
+  independent run. 25 requests served: 0 tool-call parse failures, 0
+  `upstream_api_error`, 0 rollbacks and 0 exact restores. A request that
+  queued behind a 346 s stream waited about 330 s and was served once, with no
+  retry, so the headers and pings kept qwen-code's 120 s timer from firing (the
+  supervisor's own 300 s oneshot timeout did expire, and the session
+  continued). A 160,015-token prompt got 400 `context_length_exceeded` and was
+  never queued.
+  Finding, not a design change: the log shows 5 full re-prefills. Three were new
+  qwen-code sessions whose first prompt shared 41,942 to 45,303 tokens (system
+  prompt and tools) with the cached context and still paid 90 to 98 s each,
+  because the only checkpoints sit at the last two prompt ends, beyond the
+  shared head. The other two were the curl test and the request queued behind
+  it. None was a side request. This is the case the entry condition of bead eza3
+  (periodic prefill-chunk checkpoints) asked for. It is input for P2 or P3 and
+  changes nothing in P1.
 
 **P2: Provenance and keepalive (this repo, items 2-4).**
 
@@ -605,6 +706,15 @@ whether the model ever emits `<|content_invoke_tool_text|>`.
   with special tokens parsed and message text without. G1a passed on 2026-11-29:
   126 of 126 in request mode, 24 of 24 in renderer-direct mode.
   *Source: erisinky `src/openai/render.rs`, `request.rs`, `convert.rs`, `parse.rs`, `tools/g1a_compare.sh`; beads gj36.2.7, gj36.2.9; T2 `qwen-coprocessor-stack_rdr/017-research-17`*
+- **✅ Verified** (spike) — P1 passed all four gates on erisinky `132edf5` on
+  2026-11-29: G1a 126/126 and 24/24; G1b identical token ids to EOS, and
+  against llama.cpp b12649 decode 61/61 (worst KL 0.002639) and 25/25 after
+  prefill (worst KL 0.005547); G1c 64/64 at KL 0, with the control failing; G1d
+  4 of 4 tasks with 0 parse failures, 0 API errors and 0 rollbacks. In G1d,
+  three new qwen-code sessions that shared a 41,942-token system-plus-tools
+  head with the cached context each paid a 90 to 98 s full re-prefill, since no
+  checkpoint lies inside the shared head (input to P2 or P3, bead eza3).
+  *Source: beads gj36.2.9, gj36.2.18 to gj36.2.21, gj36.2, eza3; T2 `qwen-coprocessor-stack_rdr/017-research-18`*
 
 ## Consequences
 
@@ -734,10 +844,10 @@ data; changing them needs Sam.
 ## Decisions (Sam, 2026-11-28)
 
 Each was put to Sam one at a time in session pyrrho with the options and the
-recommendation the draft carried; his choice is recorded as given (Decision 11 was made on the P1 review findings).
+recommendation the draft carried; his choice is recorded as given (Decisions 11 and 12 were made on the P1 review findings).
 
-1. **Where the server code lives:** in `Hellblazer/erisinky`, as `src/openai.rs`
-   and an `inkling serve-openai` subcommand, for P1-P3. P4 draws cartridge code
+1. **Where the server code lives:** in `Hellblazer/erisinky`, as the module
+   `src/openai/` and an `inkling serve-openai` subcommand, for P1-P3. P4 draws cartridge code
    from the inkling-ikv fork.
 2. **Forking `Eriskii/inkling-ikv`:** fork now, not at P4 entry.
 3. **How the runtime is verified:** a reproducible build whose sha256 must match
@@ -783,6 +893,21 @@ recommendation the draft carried; his choice is recorded as given (Decision 11 w
       follows it.
     - G1a gains a renderer-direct mode for the template branches that no HTTP
       body reaches (image, audio, numeric effort, non-text parts).
+12. **P1 server rulings (Sam, 2026-11-29, on review B, critique B and the G1b
+    reference check; beads gj36.2.16, gj36.2.17, gj36.2.19):**
+    - A tool result whose `tool_call_id` matches no call follows T: the
+      header carries an empty name (T:55-63). This narrows the residual ht6q S5,
+      which said to reject such a message. The fixtures `syn-67` to `syn-70`
+      pin it.
+    - A `max_tokens` the client names that does not fit in the context stays a
+      400. Only an absent `max_tokens` is lowered to `min(16384, room left)`.
+    - The decode bound of G1b, 0.0026, was copied from upstream's published
+      worst KL, which has two significant figures and was measured on an M5 Pro.
+      It is read at that precision: a worst KL below 0.00265 passes. The M4 Max
+      measured 0.002639.
+    - Prefix checkpoints are Sam's option 2: the end of the current prompt and
+      the end of the previous prompt, each carrying logits, and none at the end of
+      a generation (Decision item 1, Prefix reuse).
 
 ## Revision History
 
@@ -790,3 +915,4 @@ recommendation the draft carried; his choice is recorded as given (Decision 11 w
 - 2026-11-28: Accepted (Sam). Residual dispositions: N3 -> qwen-coprocessor-stack-akqn; S2, S6, RUSTFLAGS literal equality, add-source-build inputs -> qwen-coprocessor-stack-dogv; S3a, S3b, S5 -> qwen-coprocessor-stack-ht6q; S4 -> qwen-coprocessor-stack-z7dk; FC1 -> qwen-coprocessor-stack-z5od; FC2 -> qwen-coprocessor-stack-z33i.
 - 2026-11-28: Amended (Sam): laptop-only. Decision 3, item 2, G2a, the P2 entry condition and Consequences now use two clean laptop builds instead of a hellmini rebuild; finding 017-research-16 added.
 - 2026-11-29: Amended (wording to match reviewed P1 code, Sam's standing grant). Sections changed: Context (The chat template (T)), Decision item 1 (renderer, prefix reuse), Approach P1 (G1a, G1b), Key discoveries, Deferred item 6 (Segments), Decisions (11 added). Finding 017-research-17.
+- 2026-11-29: Amended (P1 closed; Sam's standing grant to match reviewed code, and his P1 rulings). Sections changed: Decision item 1 (routes, threading, limits, output parsing, sampling, prefix reuse and request log, guards, flags, dependencies), Approach P1 (heading, results of G1b, G1c, G1d), Context (tool-result names), Key discoveries, Decisions (1, 12 added). Finding 017-research-18.
