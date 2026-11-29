@@ -90,6 +90,22 @@ class ProvenanceError(Exception):
     """Fail-closed refusal. Message must name the sanctioned next step."""
 
 
+class HttpStatusError(ProvenanceError):
+    """A GET that the server answered with an HTTP error status; `status` is that code.
+
+    Still a ProvenanceError with the message every caller already saw, so existing handlers are
+    unchanged; a caller that must tell a 404 from a 403 reads `status`.
+    """
+
+    def __init__(self, message: str, status: int) -> None:
+        super().__init__(message)
+        self.status = status
+
+
+class DeadlineExceeded(ProvenanceError):
+    """The time budget of a multi-request check ran out (bead jdzm)."""
+
+
 # --------------------------------------------------------------------------
 # Small helpers
 # --------------------------------------------------------------------------
@@ -771,6 +787,7 @@ _RETRY_STATUSES = {429, 502, 503, 504}
 _MAX_ATTEMPTS = 4
 _RETRY_AFTER_CAP_S = 30.0
 _sleep = time.sleep  # module-level so tests can stub the wait
+_monotonic = time.monotonic  # module-level so tests can stub the clock a deadline reads
 
 
 def _retry_delay(exc: urllib.error.HTTPError, attempt: int) -> float:
@@ -783,19 +800,31 @@ def _retry_delay(exc: urllib.error.HTTPError, attempt: int) -> float:
     return float(2**attempt)
 
 
-def _urlopen_retry(req: urllib.request.Request, timeout: float | None = None):
+def _urlopen_retry(req: urllib.request.Request, timeout: float | None = None, deadline: float | None = None):
     """urlopen with a bounded retry on transient statuses. Raises the last
     HTTPError/URLError unchanged once attempts are exhausted so callers keep
     their existing error wrapping. `timeout` None keeps urlopen's own default
-    (what every caller but add-source-build has always had)."""
-    kwargs = {} if timeout is None else {"timeout": timeout}
+    (what every caller but add-source-build has always had).
+
+    `deadline` (a `_monotonic()` value) bounds the whole call: each attempt's timeout is capped at
+    what is left, and a retry wait that would reach the deadline is not slept. DeadlineExceeded
+    once it has passed. No deadline (the default) changes nothing.
+    """
     for attempt in range(_MAX_ATTEMPTS):
+        kwargs = {} if timeout is None else {"timeout": timeout}
+        if deadline is not None:
+            remaining = deadline - _monotonic()
+            if remaining <= 0:
+                raise DeadlineExceeded("the time budget is spent")
+            kwargs["timeout"] = remaining if timeout is None else min(timeout, remaining)
         try:
             return urllib.request.urlopen(req, **kwargs)
         except urllib.error.HTTPError as exc:
             if exc.code not in _RETRY_STATUSES or attempt == _MAX_ATTEMPTS - 1:
                 raise
             delay = _retry_delay(exc, attempt)
+            if deadline is not None and _monotonic() + delay >= deadline:
+                raise DeadlineExceeded(f"the time budget would pass during the {delay:.0f}s retry wait") from exc
             LOG.warning(
                 "GET %s -> HTTP %s; retry %d/%d in %.0fs",
                 req.full_url, exc.code, attempt + 1, _MAX_ATTEMPTS - 1, delay,
@@ -804,11 +833,17 @@ def _urlopen_retry(req: urllib.request.Request, timeout: float | None = None):
     raise AssertionError("unreachable")
 
 
-def _http_get_json(url: str, headers: dict[str, str], timeout: float | None = None) -> Any:
+def _http_get_json(
+    url: str, headers: dict[str, str], timeout: float | None = None, deadline: float | None = None
+) -> Any:
     req = urllib.request.Request(url, headers=headers)
     try:
-        with _urlopen_retry(req, timeout) as resp:
+        with _urlopen_retry(req, timeout, deadline) as resp:
             return json.loads(resp.read())
+    except urllib.error.HTTPError as exc:
+        raise HttpStatusError(
+            f"GET {url} failed: {exc}. Sanctioned next step: verify repo id / revision / network.", exc.code
+        ) from None
     except urllib.error.URLError as exc:
         raise ProvenanceError(f"GET {url} failed: {exc}. Sanctioned next step: verify repo id / revision / network.")
 
@@ -1547,41 +1582,79 @@ def fetch_gh_commit(
 
 # GitHub answers /commits/{sha} for any commit in the repo's fork network, so a commit pushed only
 # to another fork passes that lookup. Reachability from a branch or tag of the repo itself is the
-# check that means "published on R" (bead ty5r). At most this many refs are compared per commit.
-GH_REF_CHECK_LIMIT = 50
+# check that means "published on R" (bead ty5r). Bounds (bead jdzm), all stated in the refusals and
+# in MODEL_PROVENANCE.md: at most GH_REF_CHECK_LIMIT refs are compared per commit; each branch and tag
+# listing is read GH_REF_PAGE_SIZE refs a page for at most GH_REF_LIST_MAX_PAGES pages; the whole check
+# (listings and compares, retry waits included) must finish within GH_REF_CHECK_BUDGET_S seconds.
+GH_REF_CHECK_LIMIT = 200
+GH_REF_PAGE_SIZE = 100
+GH_REF_LIST_MAX_PAGES = 5
+GH_REF_CHECK_BUDGET_S = 120
 _GH_CONTAINED_STATUSES = ("identical", "behind")  # compare(ref...sha): the sha is the ref's tip or an ancestor
 
 
 def find_gh_ref_containing(
-    gh_api_base: str, repo: str, sha: str, headers: dict[str, str], timeout: float | None = None
+    gh_api_base: str,
+    repo: str,
+    sha: str,
+    headers: dict[str, str],
+    timeout: float | None = None,
+    budget_s: float | None = None,
 ) -> str | None:
     """The first branch or tag of `repo` that contains commit `sha`, or None.
 
-    Order: the default branch, the other branches, then the tags (the first page of each listing,
-    100 refs), at most GH_REF_CHECK_LIMIT compares. A compare that fails (404 for a commit the
-    ref's network does not hold) counts as "does not contain"; the listings failing raises
-    ProvenanceError, because that is not an answer.
+    Order: the default branch, the other branches, then the tags. Each listing is read page by page
+    (GH_REF_PAGE_SIZE refs, at most GH_REF_LIST_MAX_PAGES pages), and at most GH_REF_CHECK_LIMIT refs
+    are compared. Only a 404 compare counts as "does not contain" (GitHub answers 200 `ahead` or
+    `diverged` for a commit that is not on the ref; 404 is a ref whose network lacks the commit). Any
+    other failure (403 rate limit, 429 or 5xx after the retries, a failed listing) raises
+    ProvenanceError naming the API error: it is not an answer about reachability.
+
+    The whole check runs under one monotonic deadline of `budget_s` seconds (GH_REF_CHECK_BUDGET_S
+    when None); `timeout` caps each request inside it. DeadlineExceeded when it runs out.
     """
-    repo_doc = _http_get_json(f"{gh_api_base}/repos/{repo}", headers, timeout)
+    budget = GH_REF_CHECK_BUDGET_S if budget_s is None else budget_s
+    deadline = _monotonic() + budget
+
+    def get(url: str) -> Any:
+        try:
+            return _http_get_json(url, headers, timeout, deadline)
+        except DeadlineExceeded as exc:
+            raise DeadlineExceeded(
+                f"the ref check of {repo} did not finish within {budget:g} s ({exc}). "
+                "Sanctioned next step: check the network or GitHub's status, then re-run."
+            ) from exc
+
+    def listing(kind: str) -> list[str]:
+        out: list[str] = []
+        for page in range(1, GH_REF_LIST_MAX_PAGES + 1):
+            query = f"per_page={GH_REF_PAGE_SIZE}" + (f"&page={page}" if page > 1 else "")
+            doc = get(f"{gh_api_base}/repos/{repo}/{kind}?{query}")
+            if not isinstance(doc, list):
+                break
+            out += [r["name"] for r in doc if isinstance(r, dict) and isinstance(r.get("name"), str) and r["name"]]
+            if len(doc) < GH_REF_PAGE_SIZE:
+                break
+        return out
+
+    repo_doc = get(f"{gh_api_base}/repos/{repo}")
     default = repo_doc.get("default_branch") if isinstance(repo_doc, dict) else None
-    branches = _http_get_json(f"{gh_api_base}/repos/{repo}/branches?per_page=100", headers, timeout)
-    tags = _http_get_json(f"{gh_api_base}/repos/{repo}/tags?per_page=100", headers, timeout)
-
-    def names(listing: Any) -> list[str]:
-        if not isinstance(listing, list):
-            return []
-        return [r["name"] for r in listing if isinstance(r, dict) and isinstance(r.get("name"), str) and r["name"]]
-
     refs: list[str] = [default] if isinstance(default, str) and default else []
-    for name in names(branches) + names(tags):
+    for name in listing("branches") + listing("tags"):
         if name not in refs:
             refs.append(name)
     for ref in refs[:GH_REF_CHECK_LIMIT]:
         url = f"{gh_api_base}/repos/{repo}/compare/{urllib.parse.quote(ref, safe='/')}...{sha}?per_page=1"
         try:
-            doc = _http_get_json(url, headers, timeout)
-        except ProvenanceError:
-            continue
+            doc = get(url)
+        except HttpStatusError as exc:
+            if exc.status == 404:
+                continue
+            raise ProvenanceError(
+                f"GitHub answered HTTP {exc.status} comparing {ref!r} with {sha} in {repo}: {exc}. "
+                "That is an API error, not an answer about reachability. Sanctioned next step: "
+                "wait out the rate limit or check the token's access, then re-run."
+            ) from exc
         if isinstance(doc, dict) and doc.get("status") in _GH_CONTAINED_STATUSES:
             return ref
     return None
@@ -1589,7 +1662,7 @@ def find_gh_ref_containing(
 
 def not_on_a_ref_message(repo: str, sha: str) -> str:
     return (
-        f"commit {sha} is not reachable from a branch or tag of {repo} (checked the first "
+        f"commit {sha} is not reachable from a branch or tag of {repo} (checked at most "
         f"{GH_REF_CHECK_LIMIT} refs, default branch first); GitHub also answers for a commit that "
         f"exists only in another fork of the network. Sanctioned next step: push the commit to a "
         f"branch or tag of {repo}, then re-run."
@@ -1773,14 +1846,26 @@ def _apply_overlay(
                 f"no well-formed head_sha ({head_sha!r}); refusing to record an "
                 "unverifiable base commit."
             )
+        # Both lookups are timed (GH_COMMIT_TIMEOUT_S a request, GH_REF_CHECK_BUDGET_S for the ref check).
+        # ProvenanceError: an HTTP error or an unreachable host. OSError covers a read that timed out or a
+        # reset, ValueError a 200 that is not JSON, HTTPException a malformed response.
+        lookup_errors = (ProvenanceError, OSError, ValueError, http.client.HTTPException)
         try:
-            fetch_gh_commit(args.gh_api_base, args.overlay_repo, head_sha, headers)
-            on_ref = find_gh_ref_containing(args.gh_api_base, args.overlay_repo, head_sha, headers)
-        except ProvenanceError as exc:
+            fetch_gh_commit(args.gh_api_base, args.overlay_repo, head_sha, headers, timeout=GH_COMMIT_TIMEOUT_S)
+        except lookup_errors as exc:
             raise ProvenanceError(
                 f"refusing: run {args.overlay_repo}#{overlay_run_id} head_sha "
                 f"{head_sha} is not a commit on {args.overlay_repo}: {exc}"
+            ) from exc
+        try:
+            on_ref = find_gh_ref_containing(
+                args.gh_api_base, args.overlay_repo, head_sha, headers, timeout=GH_COMMIT_TIMEOUT_S
             )
+        except lookup_errors as exc:
+            raise ProvenanceError(
+                f"refusing: run {args.overlay_repo}#{overlay_run_id} head_sha "
+                f"{head_sha}: GitHub gave no usable answer for the refs of {args.overlay_repo}: {exc}"
+            ) from exc
         if on_ref is None:
             raise ProvenanceError(
                 f"refusing: run {args.overlay_repo}#{overlay_run_id} head_sha "
@@ -2432,7 +2517,7 @@ def cmd_add_source_build(args: argparse.Namespace) -> int:
         ) from exc
     if on_ref is None:
         raise refuse(
-            f"commit {commit} is not reachable from a branch or tag of {repo} (checked the first "
+            f"commit {commit} is not reachable from a branch or tag of {repo} (checked at most "
             f"{GH_REF_CHECK_LIMIT} refs, default branch first); GitHub also answers for a commit "
             "that exists only in another fork of the network",
             f"push the commit to a branch or tag of {repo}, then re-run",
@@ -2916,8 +3001,9 @@ def _check_served_entry(entry: dict[str, Any], matched_file: dict[str, Any]) -> 
     eid = entry.get("id")
     if entry.get("trust_tier") != "self-built":
         for key in ("path", "local_path"):
-            first = _norm_path(matched_file.get(key)).split("/", 1)
-            if len(first) == 2 and first[0].startswith(SELF_BUILT_DIR_PREFIX):
+            # The rule validate applies (check_self_built_manifest): every directory segment counts, and a
+            # last segment spelled like an install dir.
+            if _under_reserved_dir(matched_file.get(key)):
                 raise ProvenanceError(
                     f"refusing --verify-sha256: entry {eid!r} puts {matched_file.get(key)!r} in the {SELF_BUILT_DIR_PREFIX}*/ "
                     f"install namespace but is not tier self-built (trust_tier {entry.get('trust_tier')!r}). "
@@ -3088,6 +3174,12 @@ def cmd_verify(args: argparse.Namespace) -> int:
     for entry in entries:
         entry_bad = False
         allowed_gaps: list[str] = []
+        if entry.get("trust_tier") == "self-built" and host != "mac":
+            # A self-built runtime is a laptop binary: validate refuses any verified_on but ["mac"], so
+            # appending another host would write a manifest that fails its own validation (bead jdzm).
+            print(f"REFUSED {entry['id']}: a self-built runtime is verified on mac only, not on {host!r}")
+            overall_bad = True
+            continue
         for f in entry.get("files", []):
             path = f["path"]
             if path.startswith("zip:"):
