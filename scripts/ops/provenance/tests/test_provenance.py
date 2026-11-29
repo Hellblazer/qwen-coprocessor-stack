@@ -117,6 +117,54 @@ def register_hf_repo(
         server.routes[f"/{repo}/resolve/{sha}/{path}"] = (lambda body=data: (lambda: Response(200, {}, body)))()
 
 
+def register_gh_refs(
+    server: FakeServer,
+    repo: str,
+    *,
+    default_branch: str = "main",
+    branches: tuple[str, ...] | None = None,
+    tags: tuple[str, ...] = (),
+) -> None:
+    """The ref listings GitHub answers for a repo (the reachability check reads these)."""
+    branch_names = [default_branch] if branches is None else list(branches)
+    docs = {
+        f"/repos/{repo}": {"default_branch": default_branch},
+        f"/repos/{repo}/branches?per_page=100": [{"name": n} for n in branch_names],
+        f"/repos/{repo}/tags?per_page=100": [{"name": n} for n in tags],
+    }
+    for path, doc in docs.items():
+        server.routes[path] = (lambda b=json.dumps(doc).encode(): (lambda: Response(200, {}, b)))()
+
+
+def register_gh_compare(server: FakeServer, repo: str, ref: str, sha: str, status: str) -> None:
+    """GitHub's answer to compare(ref...sha): `status` is the sha's position against the ref;
+    'behind' (sha is an ancestor of the ref) and 'identical' mean the ref contains the sha."""
+    body = json.dumps({"status": status}).encode()
+    server.routes[f"/repos/{repo}/compare/{ref}...{sha}?per_page=1"] = (lambda b=body: (lambda: Response(200, {}, b)))()
+
+
+def register_gh_reachable(server: FakeServer, repo: str, sha: str, ref: str = "main", status: str = "behind") -> None:
+    """Make `sha` reachable from `ref` of `repo`: the ref listings plus the compare answer."""
+    register_gh_refs(server, repo, default_branch=ref)
+    register_gh_compare(server, repo, ref, sha, status)
+
+
+# Notes that must not reach a manifest: a control character (a newline included), a bidi or zero-width
+# format character, a line or paragraph separator, or more than NOTE_MAX characters (bead fmv1).
+BAD_NOTES = (
+    "line one\nline two",
+    "tab\there",
+    "bell\x07",
+    "nul\x00byte",
+    "flip \u202e this",
+    "isolate \u2066 this",
+    "zero\u200bwidth",
+    "sep\u2028arator",
+    "para\u2029graph",
+    "x" * 501,
+)
+
+
 # --------------------------------------------------------------------------
 # Base test case: one shared fake server + fixture repos for the whole module
 # --------------------------------------------------------------------------
@@ -1875,9 +1923,13 @@ class AddRuntimeOverlayTests(ProvenanceTestCase):
             lambda b=body: (lambda: Response(200, {}, b))
         )()
 
-    def _register_gh_commit(self, *, repo: str = "Hellblazer/qwen-coprocessor-stack", sha: str) -> None:
+    def _register_gh_commit(
+        self, *, repo: str = "Hellblazer/qwen-coprocessor-stack", sha: str, reachable: bool = True
+    ) -> None:
         body = json.dumps({"sha": sha}).encode()
         self.server.routes[f"/repos/{repo}/commits/{sha}"] = (lambda b=body: (lambda: Response(200, {}, b)))()
+        if reachable:
+            register_gh_reachable(self.server, repo, sha)
 
     def _register_gh_artifacts(
         self, *, run_id: int, repo: str = "Hellblazer/qwen-coprocessor-stack", artifacts: list[dict]
@@ -2217,6 +2269,23 @@ class AddRuntimeOverlayTests(ProvenanceTestCase):
             manifest_path = self.make_manifest_path()
             rc = self._run_overlay(manifest_path, local_zip, overlay_dir, patch_path, overlay_run=str(run_id), offline=False)
         self.assertEqual(rc, 1)
+        self.assertEqual(prov.load_manifest(manifest_path)["artifacts"], [])
+
+    def test_overlay_online_refuses_head_sha_only_in_another_fork(self) -> None:
+        # The commit lookup answers (fork network) but no branch or tag of the overlay repo
+        # contains it; everything else is valid, so only reachability can refuse.
+        with tempfile.TemporaryDirectory() as td:
+            td = Path(td)
+            local_zip, overlay_dir, patch_path = self._prep_online(td)
+            run_id = 6014
+            head_sha = sha1_commit(f"overlay-run-{run_id}")
+            self._register_full_online(run_id=run_id, overlay_dir=overlay_dir, head_sha=head_sha)
+            register_gh_compare(self.server, "Hellblazer/qwen-coprocessor-stack", "main", head_sha, "diverged")
+            manifest_path = self.make_manifest_path()
+            with self.assertLogs("provenance", level="ERROR") as cm:
+                rc = self._run_overlay(manifest_path, local_zip, overlay_dir, patch_path, overlay_run=str(run_id), offline=False)
+        self.assertEqual(rc, 1)
+        self.assertIn("branch or tag", "\n".join(cm.output))
         self.assertEqual(prov.load_manifest(manifest_path)["artifacts"], [])
 
     def test_overlay_online_refuses_missing_artifact(self) -> None:
@@ -4241,6 +4310,41 @@ class SelfBuiltSchemaTests(ProvenanceTestCase):
                     prov.check_self_built_entry(entry, allowlist)
                 self.assertIn("note", str(ctx.exception))
 
+    def test_builds_record_note_that_is_whitespace_only_overlong_or_unsafe_refused(self) -> None:
+        # The note is free text that ends up in a file people read; the check refuses what
+        # add-source-build refuses, for an entry written by hand.
+        allowlist = prov.load_allowlist(REAL_ALLOWLIST)
+        for bad in ("   ", "\t", *BAD_NOTES):
+            with self.subTest(note=bad[:20]):
+                builds = [{"host": "laptop", "worktree": "/work/a", "note": bad}]
+                entry = self.self_built_entry(build=self.build_object(builds=builds))
+                with self.assertRaises(prov.ProvenanceError) as ctx:
+                    prov.check_self_built_entry(entry, allowlist)
+                self.assertIn("note", str(ctx.exception))
+
+    def test_builds_record_note_of_exactly_the_cap_validates(self) -> None:
+        builds = [{"host": "laptop", "worktree": "/work/a", "note": "x" * 500}]
+        rc, text = self.validate(self.self_built_entry(build=self.build_object(builds=builds)))
+        self.assertEqual(rc, 0, text)
+
+    def test_schema_caps_the_note_and_refuses_a_blank_one(self) -> None:
+        schema = json.loads(Path(prov.DEFAULT_SCHEMA_PATH).read_text())
+        for note in ("x" * 501, "   "):
+            with self.subTest(note=note[:10]):
+                entry = self.self_built_entry(
+                    build=self.build_object(builds=[{"host": "laptop", "worktree": "/work/a", "note": note}])
+                )
+                errors = prov.validate_instance({"schema_version": 1, "artifacts": [entry]}, schema, schema)
+                self.assertTrue(any("note" in e for e in errors), errors)
+
+    def test_builds_record_worktree_with_a_nul_refused_by_name(self) -> None:
+        allowlist = prov.load_allowlist(REAL_ALLOWLIST)
+        builds = [{"host": "laptop", "worktree": "/work/a\x00b"}]
+        entry = self.self_built_entry(build=self.build_object(builds=builds))
+        with self.assertRaises(prov.ProvenanceError) as ctx:
+            prov.check_self_built_entry(entry, allowlist)
+        self.assertIn("NUL", str(ctx.exception))
+
     def test_check_refuses_a_weakened_pinned_build(self) -> None:
         # tm5w item 5: a hand-edited entry cannot loosen link_args, remap_targets or target_dir
         allowlist = prov.load_allowlist(REAL_ALLOWLIST)
@@ -4570,6 +4674,163 @@ class SelfBuiltSchemaTests(ProvenanceTestCase):
         good = ["check-path", f"/home/u/runtimes/erisinky-{self.binsha()[:12]}/inkling", "--host", "mac",
                 "--size", size, "--manifest", manifest_path]
         self.assertEqual(self.run_main(good), 0)
+
+    # -- bead 2n2n: follow-ups from the PR #171 review -------------------------------------------
+
+    def test_verify_does_not_read_local_path_on_self_built(self) -> None:
+        # verify does not validate the manifest, so a hand-added local_path on a self-built entry
+        # must not redirect it to another file. The decoy holds the right bytes; the install path
+        # holds nothing. Kills: `disk_path = f.get("local_path") or path` for every tier.
+        entry = self.self_built_entry()
+        entry["files"][0]["local_path"] = "decoy.bin"
+        manifest_path = self.make_manifest_path()
+        Path(manifest_path).write_text(json.dumps({"schema_version": 1, "artifacts": [entry]}))
+        with tempfile.TemporaryDirectory() as td:
+            (Path(td) / "decoy.bin").write_bytes(self.BINARY)
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                rc = self.run_main(["verify", "--id", entry["id"], "--root", td, "--manifest", manifest_path])
+        self.assertEqual(rc, 2, out.getvalue())
+        self.assertIn("MISSING", out.getvalue())
+
+    def test_verify_still_reads_the_install_path_of_a_self_built_entry(self) -> None:
+        entry = self.self_built_entry()
+        manifest_path = self.make_manifest_path()
+        Path(manifest_path).write_text(json.dumps({"schema_version": 1, "artifacts": [entry]}))
+        with tempfile.TemporaryDirectory() as td:
+            install = Path(td) / entry["files"][0]["path"]
+            install.parent.mkdir()
+            install.write_bytes(self.BINARY)
+            with contextlib.redirect_stdout(io.StringIO()):
+                rc = self.run_main(["verify", "--id", entry["id"], "--root", td, "--manifest", manifest_path])
+        self.assertEqual(rc, 0)
+
+    def test_verify_still_reads_local_path_on_other_tiers(self) -> None:
+        entry = self.origin_entry(
+            files=[{"path": "f.gguf", "sha256": hashlib.sha256(b"x").hexdigest(), "size": 1, "local_path": "renamed.gguf"}]
+        )
+        manifest_path = self.make_manifest_path()
+        Path(manifest_path).write_text(json.dumps({"schema_version": 1, "artifacts": [entry]}))
+        with tempfile.TemporaryDirectory() as td:
+            (Path(td) / "renamed.gguf").write_bytes(b"x")
+            with contextlib.redirect_stdout(io.StringIO()):
+                rc = self.run_main(["verify", "--id", entry["id"], "--root", td, "--manifest", manifest_path])
+        self.assertEqual(rc, 0)
+
+    def test_non_self_built_path_that_is_the_directory_itself_refused(self) -> None:
+        # A trailing slash names the directory; the last segment was dropped as if it were a file name.
+        for path in ("erisinky-abc/", "erisinky-abc\\", "x/Erisinky-abc/", "./erisinky-abc/"):
+            with self.subTest(path=path):
+                other = self.origin_entry(files=[{"path": path, "sha256": "0" * 64, "size": 1}])
+                self.assertManifestRefused([self.self_built_entry(), other], "reserved for self-built")
+
+    def test_non_self_built_file_named_like_an_install_dir_refused(self) -> None:
+        # `erisinky-<12 hex>` is exactly an install dir's name; as a bare file name it is still the namespace.
+        for path in (f"erisinky-{self.binsha()[:12]}", f"x/ERISINKY-{self.binsha()[:12].upper()}"):
+            with self.subTest(path=path):
+                other = self.origin_entry(files=[{"path": path, "sha256": "0" * 64, "size": 1}])
+                self.assertManifestRefused([self.self_built_entry(), other], "reserved for self-built")
+
+    def test_non_self_built_local_path_that_is_an_install_dir_refused(self) -> None:
+        other = self.origin_entry(
+            files=[{"path": "f.gguf", "sha256": "0" * 64, "size": 1, "local_path": f"/x/erisinky-{self.binsha()[:12]}"}]
+        )
+        self.assertManifestRefused([self.self_built_entry(), other], "reserved for self-built")
+
+    def test_other_erisinky_file_names_still_not_reserved(self) -> None:
+        for path in ("erisinky-notes.txt", "erisinky-abc", "erisinky-0123456789abc", "my-erisinky-0123456789ab"):
+            with self.subTest(path=path):
+                other = self.origin_entry(files=[{"path": path, "sha256": "0" * 64, "size": 1}])
+                rc, text = self.validate(self.self_built_entry(), other)
+                self.assertEqual(rc, 0, text)
+
+    def test_self_built_entry_verified_on_box_refused(self) -> None:
+        # The runtime is a laptop binary; "box" in verified_on would let check-path --host box serve it.
+        for hosts in (["mac", "box"], ["box"]):
+            with self.subTest(hosts=hosts):
+                self.assertRefused(self.self_built_entry(verified_on=hosts), "verified_on")
+
+    def test_self_built_entry_verified_on_mac_only_validates(self) -> None:
+        rc, text = self.validate(self.self_built_entry(verified_on=["mac"]))
+        self.assertEqual(rc, 0, text)
+
+    # -- bead zteb: `install-path`, the one implementation of the install-dir formula ---------------
+
+    def install_path(self, *extra: str, entry: dict | None = None, manifest: str | None = None) -> tuple[int, str, str]:
+        if manifest is None:
+            manifest = self.make_manifest_path()
+            Path(manifest).write_text(
+                json.dumps({"schema_version": 1, "artifacts": [entry or self.self_built_entry()]})
+            )
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            argv = ["install-path", "--manifest", manifest, *extra]
+            if "--id" not in extra:
+                argv += ["--id", (entry or self.self_built_entry())["id"]]
+            rc = self.run_main(argv)
+        return rc, out.getvalue(), err.getvalue()
+
+    def test_install_path_prints_the_install_path_files_0_records(self) -> None:
+        rc, out, err = self.install_path()
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(out, f"erisinky-{self.binsha()[:12]}/inkling\n")
+        self.assertEqual(out.strip(), self.self_built_entry()["files"][0]["path"])
+
+    def test_install_path_under_a_runtimes_dir(self) -> None:
+        rc, out, err = self.install_path("--runtimes-dir", "/home/u/.qwen-coprocessor-stack/runtimes")
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(out, f"/home/u/.qwen-coprocessor-stack/runtimes/erisinky-{self.binsha()[:12]}/inkling\n")
+
+    def test_install_path_names_the_binary_hash_not_the_commit(self) -> None:
+        # The conflation dogv S6 names: the directory is erisinky-<binsha12>, never erisinky-<commit12>.
+        rc, out, _ = self.install_path()
+        self.assertEqual(rc, 0)
+        self.assertNotIn(self.commit12(), out)
+
+    def test_install_path_lowercases_the_hash(self) -> None:
+        entry = self.self_built_entry()
+        entry["files"][0]["sha256"] = self.binsha().upper()
+        rc, out, _ = self.install_path(entry=entry)
+        self.assertEqual(out, f"erisinky-{self.binsha()[:12]}/inkling\n")
+
+    def test_install_path_for_an_unknown_id_refused(self) -> None:
+        with self.assertLogs("provenance", level="ERROR") as cm:
+            rc, out, _ = self.install_path("--id", "erisinky@000000000000")
+        self.assertEqual(rc, 1)
+        self.assertEqual(out, "")
+        self.assertIn("no manifest entry", "\n".join(cm.output))
+
+    def test_install_path_for_an_entry_that_is_not_self_built_refused(self) -> None:
+        plain = self.origin_entry()
+        with self.assertLogs("provenance", level="ERROR") as cm:
+            rc, out, _ = self.install_path("--id", plain["id"], entry=plain)
+        self.assertEqual(rc, 1)
+        self.assertEqual(out, "")
+        self.assertIn("not self-built", "\n".join(cm.output))
+
+    def test_install_path_with_a_hash_that_is_not_hex_refused(self) -> None:
+        # The hash becomes a directory name: a traversal string must not reach stdout.
+        for bad in ("../../../../etc/passwd" + "x" * 41, "g" * 64, "ab", ""):
+            with self.subTest(sha=bad[:12]):
+                entry = self.self_built_entry()
+                entry["files"][0]["sha256"] = bad
+                with self.assertLogs("provenance", level="ERROR") as cm:
+                    rc, out, _ = self.install_path(entry=entry)
+                self.assertEqual(rc, 1)
+                self.assertEqual(out, "")
+                self.assertIn("sha256", "\n".join(cm.output))
+
+    def test_install_path_of_the_shipped_manifest_entry_is_its_files_0_path(self) -> None:
+        # The entry the keepalive serves: the answer must be the recorded path, so the formula in
+        # install-path and the one add-source-build recorded cannot drift apart unseen.
+        manifest = json.loads(Path(prov.DEFAULT_MANIFEST_PATH).read_text())
+        entries = [a for a in manifest["artifacts"] if a.get("trust_tier") == "self-built"]
+        self.assertTrue(entries, "the shipped manifest has no self-built entry to check")
+        for entry in entries:
+            with self.subTest(id=entry["id"]):
+                rc, out, err = self.install_path("--id", entry["id"], manifest=str(prov.DEFAULT_MANIFEST_PATH))
+                self.assertEqual(rc, 0, err)
+                self.assertEqual(out.strip(), entry["files"][0]["path"])
 
     def test_check_path_still_honours_local_path_on_other_tiers(self) -> None:
         entry = self.origin_entry(
@@ -4907,6 +5168,8 @@ class SourceBuildTests(SourceBuildFixture, ProvenanceTestCase):
         self.server.routes[f"/repos/{repo or self.REPO}/commits/{sha}"] = (
             lambda b=payload: (lambda: Response(200, {}, b))
         )()
+        if body is None:
+            register_gh_reachable(self.server, repo or self.REPO, sha)
 
     def argv(self, *, facts=None, commit=None, repo=None, worktree=None, binary=None, extra=()) -> list[str]:
         facts_path = self.tmp / "facts.json"
@@ -5116,6 +5379,54 @@ class SourceBuildTests(SourceBuildFixture, ProvenanceTestCase):
             text = self.assertRefuses("GitHub")
         self.assertLess(time.monotonic() - start, 4.0, "the request must give up at its timeout, not wait for the server")
         self.assertIn("timed out", text)
+
+    # -- refusal 4b: the commit must be on a branch or tag of the repo itself (bead ty5r) -------
+    # GitHub answers /commits/{sha} for any commit in the fork network, so the lookup above
+    # alone accepts a commit pushed only to another fork.
+
+    def test_commit_that_exists_only_in_another_fork_refused(self) -> None:
+        # The commit lookup answers 200 (fork network), every compare against this repo's refs 404s.
+        del self.server.routes[f"/repos/{self.REPO}/compare/main...{self.commit}?per_page=1"]
+        text = self.assertRefuses("branch or tag")
+        self.assertIn(self.commit, text)
+
+    def test_commit_diverged_from_every_ref_refused(self) -> None:
+        register_gh_compare(self.server, self.REPO, "main", self.commit, "diverged")
+        self.assertRefuses("branch or tag")
+
+    def test_commit_ahead_of_every_ref_refused(self) -> None:
+        # Ahead = the ref does NOT contain the commit (the commit is a descendant of it).
+        register_gh_compare(self.server, self.REPO, "main", self.commit, "ahead")
+        self.assertRefuses("branch or tag")
+
+    def test_commit_at_the_tip_of_a_branch_accepted(self) -> None:
+        register_gh_compare(self.server, self.REPO, "main", self.commit, "identical")
+        self.assertEqual(len(self.run_ok()["artifacts"]), 1)
+
+    def test_commit_reachable_only_from_a_non_default_branch_accepted(self) -> None:
+        register_gh_refs(self.server, self.REPO, default_branch="main", branches=("main", "feature/x"))
+        register_gh_compare(self.server, self.REPO, "main", self.commit, "diverged")
+        register_gh_compare(self.server, self.REPO, "feature/x", self.commit, "behind")
+        self.assertEqual(len(self.run_ok()["artifacts"]), 1)
+
+    def test_commit_reachable_only_from_a_tag_accepted(self) -> None:
+        register_gh_refs(self.server, self.REPO, default_branch="main", tags=("v1",))
+        register_gh_compare(self.server, self.REPO, "main", self.commit, "diverged")
+        register_gh_compare(self.server, self.REPO, "v1", self.commit, "behind")
+        self.assertEqual(len(self.run_ok()["artifacts"]), 1)
+
+    def test_commit_past_the_ref_check_limit_refused_and_the_limit_named(self) -> None:
+        register_gh_refs(self.server, self.REPO, default_branch="main", branches=("main", "b1", "b2"))
+        register_gh_compare(self.server, self.REPO, "main", self.commit, "diverged")
+        register_gh_compare(self.server, self.REPO, "b1", self.commit, "diverged")
+        register_gh_compare(self.server, self.REPO, "b2", self.commit, "behind")
+        with mock.patch.object(prov, "GH_REF_CHECK_LIMIT", 2):
+            text = self.assertRefuses("branch or tag")
+        self.assertIn("first 2", text)
+
+    def test_ref_listing_failing_refused_not_accepted(self) -> None:
+        del self.server.routes[f"/repos/{self.REPO}/branches?per_page=100"]
+        self.assertRefuses("GitHub")
 
     def test_github_timeout_is_what_the_command_passes(self) -> None:
         seen = []
@@ -5382,6 +5693,20 @@ class SourceBuildTests(SourceBuildFixture, ProvenanceTestCase):
         link = self.tmp / "link-to-wt"
         link.symlink_to(self.wt)
         self.run_ok(facts=self.facts(worktree=str(link)))
+
+    def test_unsafe_or_overlong_note_refused(self) -> None:
+        for bad in BAD_NOTES:
+            with self.subTest(note=bad[:20]):
+                self.assertRefuses("--note", extra=("--note", bad))
+
+    def test_note_of_exactly_the_cap_accepted(self) -> None:
+        note = "x" * 500
+        entry = self.run_ok(extra=("--note", note))["artifacts"][0]
+        self.assertEqual(entry["build"]["builds"][0]["note"], note)
+
+    def test_facts_worktree_with_a_nul_refused_by_name(self) -> None:
+        text = self.assertRefuses("NUL", facts=self.facts(worktree=os.path.realpath(self.wt) + "\x00x"))
+        self.assertNotIn("Traceback", text)
 
     def test_note_is_stored_on_the_build_record_only(self) -> None:
         entry = self.run_ok(extra=("--note", "pinned target dir removed before build"))["artifacts"][0]
@@ -5698,6 +6023,7 @@ class RecordReproductionTests(SourceBuildFixture, ProvenanceTestCase):
         self.server.routes[f"/repos/{self.REPO}/commits/{self.commit}"] = (
             lambda b=payload: (lambda: Response(200, {}, b))
         )()
+        register_gh_reachable(self.server, self.REPO, self.commit)
         self.write_manifest()
         facts_path = self.tmp / "facts1.json"
         facts_path.write_text(json.dumps(self.facts(worktree=os.path.realpath(self.wt))))  # the first build was made in wt
@@ -5938,6 +6264,41 @@ class RecordReproductionTests(SourceBuildFixture, ProvenanceTestCase):
         other.mkdir()
         text = self.assertRefuses("facts worktree", facts=self.facts(worktree=os.path.realpath(other)))
         self.assertNotIn("not clean", text)
+
+    def test_unsafe_or_overlong_note_refused(self) -> None:
+        for bad in BAD_NOTES:
+            with self.subTest(note=bad[:20]):
+                self.assertRefuses("--note", extra=("--note", bad))
+
+    def test_note_of_exactly_the_cap_accepted(self) -> None:
+        note = "x" * 500
+        self.assertEqual(self.run_ok(extra=("--note", note))["build"]["builds"][1]["note"], note)
+
+    def test_facts_worktree_with_a_nul_refused_by_name(self) -> None:
+        text = self.assertRefuses("NUL", facts=self.facts(worktree=os.path.realpath(self.wt2) + "\x00x"))
+        self.assertNotIn("Traceback", text)
+
+    def test_recorded_worktree_with_a_nul_refused_by_name_not_a_valueerror(self) -> None:
+        entry = self.entry()
+        entry["build"]["builds"].append({"host": "fixture-mac", "worktree": "/work/a\x00b"})
+        self.write_manifest(entry)
+        text = self.assertRefuses("NUL")
+        self.assertNotIn("Traceback", text)
+
+    def test_recorded_worktree_reached_only_through_a_firmlink_is_the_same_checkout(self) -> None:
+        # The samefile arm of _same_directory: /System/Volumes/Data<path> is a different string, a
+        # different realpath (a firmlink is not a symlink) and the same directory. Recording the
+        # build under that spelling and re-running in the real path must still be "same checkout".
+        # (The top-level check refuses a firmlink spelling passed as --worktree, so only the
+        # recorded side can carry it.)
+        firm = "/System/Volumes/Data" + os.path.realpath(self.wt2)
+        if not os.path.isdir(firm):
+            self.skipTest("no firmlink view of the temp dir on this platform")
+        self.assertNotEqual(os.path.realpath(firm), os.path.realpath(self.wt2))
+        entry = self.entry()
+        entry["build"]["builds"].append({"host": "fixture-mac", "worktree": firm})
+        self.write_manifest(entry)
+        self.assertRefuses("same checkout, not a reproduction")
 
     def test_note_is_stored_on_the_new_build_record_only(self) -> None:
         after = self.run_ok(extra=("--note", "pinned target dir removed before build"))
