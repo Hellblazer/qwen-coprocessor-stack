@@ -870,7 +870,8 @@ What the slot does:
   A missing file, a wrong size, a changed byte or an unknown id logs `REFUSING`
   and leaves the slot down. `QWEN_PROVENANCE_ENFORCE=0` logs `PROVENANCE BYPASS`
   and launches anyway, but not when there is no binary or GGUF to run, or the
-  binary is outside an `erisinky-<hex>/` directory (the pattern could not see it).
+  binary is outside an `erisinky-<hex>/` directory under `~/.qwen-coprocessor-stack/runtimes`
+  (the pattern could not see it).
   If the manifest cannot be read, the install path cannot be derived, so the
   bypass launches nothing unless `INKLING_BIN` is set too.
 - **One engine at a time.** While any other `inkling` engine process runs (a CLI
@@ -927,7 +928,8 @@ What the slot does:
 
 Settings: `INKLING_ENABLED` (0), `INKLING_MANIFEST_ID`, `INKLING_EFFORT` (0.9),
 `INKLING_MIN_FREE_GB` (27), `INKLING_BIN` (the install path of the manifest
-entry; an override must still sit in an `erisinky-<hex>/` directory),
+entry, which `provenance.py install-path` prints; an override must still sit in an
+`erisinky-<hex>/` directory under `~/.qwen-coprocessor-stack/runtimes`),
 `PROV_MANIFEST` (the manifest the gate reads, default `models/MANIFEST.json`) and
 `QWEN_PROV_PY_TIMEOUT` (seconds per gate call, default 20; 0 or a non-number
 means 20). When `PROV_MANIFEST`, `INKLING_MANIFEST_ID` or `INKLING_BIN` is set,

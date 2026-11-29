@@ -14,7 +14,10 @@ here=$(cd "$(dirname "$0")" && pwd)
 ka="${KEEPALIVE_MAC:-$here/../keepalive-mac.sh}"
 REPO_ROOT=$(cd "$here/../../.." && pwd)
 tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"' EXIT
+# A fatal error under set -u inside a `||` list can end this shell with status 0 and no summary line (seen with a
+# mutated keepalive), so the exit trap fails any run that did not reach the last line.
+finished=0
+trap 'rc=$?; rm -rf "$tmp"; if [ "$finished" != 1 ]; then [ "$rc" -ne 0 ] || rc=1; echo "FAIL: the test ended before its last line (status $rc)"; fi; exit $rc' EXIT
 fails=0
 expect() { if [ "$2" = "$3" ]; then echo "ok   $1"; else echo "FAIL $1: want [$2] got [$3]"; fails=$((fails+1)); fi; }
 has()    { if grep -qF -- "$2" "$3" 2>/dev/null; then echo "ok   $1"; else echo "FAIL $1: [$2] not in $3"; fails=$((fails+1)); fi; }
@@ -48,7 +51,7 @@ expect "INKLING_ENABLED=1 in the environment turns it on" 1 "$( INKLING_ENABLED=
 
 # --- INKLING_PAT: version-agnostic, port-specific, end-anchored (dogv S6) -----------------------------
 m() { printf '%s\n' "$2" | grep -Ec -- "$1"; }
-inst="/Users/x/.qwen-coprocessor-stack/runtimes/erisinky-%s/inkling"
+inst="$INKLING_RUNTIMES_DIR/erisinky-%s/inkling"
 args="serve-openai -m /Volumes/x/Inkling-2-Mini-Q4_K_M.gguf -c 131072 --effort 0.9 --port 8086 --host 127.0.0.1"
 for h in 0123456789ab 9f8e7d6c5b4a deadbeefcafe 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef; do
   expect "INKLING_PAT matches the install dir erisinky-$h" 1 "$(m "$INKLING_PAT" "$(printf "$inst" "$h") $args")"
@@ -61,6 +64,13 @@ expect "INKLING_PAT spares port 80861 at line end"        0 "$(m "$INKLING_PAT" 
 expect "INKLING_PAT spares port 8085"                     0 "$(m "$INKLING_PAT" "$b --port 8085 --host 127.0.0.1")"
 expect "INKLING_PAT spares a build tree"                  0 "$(m "$INKLING_PAT" "/tmp/erisinky-build/target/release/inkling serve-openai -m /x.gguf --port 8086 --host 127.0.0.1")"
 expect "INKLING_PAT spares the checkout's own binary"     0 "$(m "$INKLING_PAT" "/Volumes/SanHell/git/erisinky/target/release/inkling serve-openai -m /x.gguf --port 8086")"
+# anchored under the runtimes directory (bead 41t3 item 3): an erisinky-<hex> directory anywhere else holding the
+# engine, as a checkout or a hand-copied build might, is not this slot's server and must not be reaped
+expect "INKLING_PAT spares erisinky-<hex>/inkling outside the runtimes dir"  0 "$(m "$INKLING_PAT" "/Users/x/erisinky-0123456789ab/inkling serve-openai -m /x.gguf --port 8086")"
+expect "INKLING_PAT spares a hex dir in another runtimes dir"            0 "$(m "$INKLING_PAT" "/Users/x/other/runtimes/erisinky-0123456789ab/inkling serve-openai -m /x.gguf --port 8086")"
+expect "INKLING_PAT spares the runtimes dir as the tail of a longer path" 0 "$(m "$INKLING_PAT" "/mnt$INKLING_RUNTIMES_DIR/erisinky-0123456789ab/inkling serve-openai -m /x.gguf --port 8086")"
+expect "INKLING_PAT spares the runtimes dir with one dot-position changed" 0 "$(m "$INKLING_PAT" "$(printf '%s' "$INKLING_RUNTIMES_DIR" | sed 's/\.qwen/Xqwen/')/erisinky-0123456789ab/inkling serve-openai -m /x.gguf --port 8086")"
+expect "INKLING_PAT spares a nested hex dir below the install dir"        0 "$(m "$INKLING_PAT" "$INKLING_RUNTIMES_DIR/erisinky-0123456789ab/x/inkling serve-openai -m /x.gguf --port 8086")"
 expect "INKLING_PAT spares a non-hex install dir"         0 "$(m "$INKLING_PAT" "/Users/x/runtimes/erisinky-build/inkling serve-openai -m /x.gguf --port 8086")"
 expect "INKLING_PAT spares another subcommand"            0 "$(m "$INKLING_PAT" "$(printf "$inst" 0123456789ab) run -m /x.gguf --port 8086")"
 coder="python /v/bin/mlx_lm.server --model /snap --host 0.0.0.0 --port 8085 --temp 0.7"
@@ -134,6 +144,41 @@ INKLING_MANIFEST_ID="erisinky@unset"; inkling_resolve_bin; rc=$?
 expect "an id with no manifest entry does not resolve (no crash)" 1 "$rc"
 INKLING_MANIFEST_ID="erisinky@abcdef012345"
 
+# --- inkling_resolve_bin takes the install path from provenance.py install-path (bead zteb) -----------------------
+# The formula lives in provenance.py only. A stub interpreter answers with a path the formula could not give, so a
+# script that still computed it itself would return the real one; the stub also records its arguments.
+cat > "$tmp/py-ip" <<'EOF'
+#!/bin/bash
+echo "$*" >> "$IP_CALLS"
+case "$IP_MODE" in
+  ok)    echo "/stub/runtimes/erisinky-aaaaaaaaaaaa/inkling" ;;
+  fail)  echo "refusing: stub install-path failure" >&2; exit 3 ;;
+  empty) ;;
+esac
+EOF
+chmod +x "$tmp/py-ip"
+export IP_CALLS="$tmp/ip-calls"; rm -f "$IP_CALLS"
+keepPY=$PYTHON; PYTHON="$tmp/py-ip"; export IP_MODE=ok
+inkling_resolve_bin; rc=$?
+expect "the resolved path is what install-path printed" "0|/stub/runtimes/erisinky-aaaaaaaaaaaa/inkling" "$rc|$INKLING_EXE"
+expect "one call, install-path with the manifest, the id and the runtimes dir" \
+  "$PROV install-path --manifest $PROV_MANIFEST --id erisinky@abcdef012345 --runtimes-dir $INKLING_RUNTIMES_DIR" "$(cat "$IP_CALLS")"
+rm -f "$IP_CALLS"; INKLING_BIN="$tmp/override/erisinky-0000000000aa/inkling"; inkling_resolve_bin
+expect "an INKLING_BIN override calls nothing" 0 "$([ -f "$IP_CALLS" ] && echo 1 || echo 0)"; INKLING_BIN=""
+IP_MODE=fail; PROV_REASON=""; inkling_resolve_bin; rc=$?
+expect "install-path failing: no resolution, no fallback path" "1|" "$rc|$INKLING_EXE"
+case "$PROV_REASON" in *"no install path for erisinky@abcdef012345"*"stub install-path failure"*) expect "the reason names the id and carries the tool's message" ok ok;; *) expect "the reason names the id and carries the tool's message" "no install path...stub..." "$PROV_REASON";; esac
+IP_MODE=empty; PROV_REASON=""; INKLING_EXE=""; inkling_resolve_bin; rc=$?
+expect "install-path printing nothing (exit 0): no resolution" "1|" "$rc|$INKLING_EXE"
+PYTHON=$keepPY
+# the real tool on a copy of the real manifest, for the real self-built entry (the one add-source-build recorded)
+cp "$REPO_ROOT/models/MANIFEST.json" "$tmp/real-manifest.json"
+keepM=$PROV_MANIFEST; keepR=$INKLING_RUNTIMES_DIR
+PROV_MANIFEST="$tmp/real-manifest.json"; INKLING_RUNTIMES_DIR=runtimes; INKLING_MANIFEST_ID="erisinky@234938483af0"
+inkling_resolve_bin; rc=$?
+expect "the real entry erisinky@234938483af0 resolves to runtimes/erisinky-3bb579f77731/inkling" "0|runtimes/erisinky-3bb579f77731/inkling" "$rc|$INKLING_EXE"
+PROV_MANIFEST=$keepM; INKLING_RUNTIMES_DIR=$keepR; INKLING_MANIFEST_ID="erisinky@abcdef012345"; INKLING_EXE=""
+
 # --- inkling_prov_ok -------------------------------------------------------------------------------
 inkling_prov_ok; expect "intact binary and correct-size GGUF pass" 0 $?
 expect "PROV_REASON is empty on a pass" "" "$PROV_REASON"
@@ -171,6 +216,12 @@ PROV_MANIFEST=$keep; INKLING_MANIFEST_ID="erisinky@abcdef012345"
 INKLING_BIN="$tmp/elsewhere/inkling"; mkdir -p "$tmp/elsewhere"; cp "$tmp/stub-inkling" "$INKLING_BIN"
 inkling_prov_ok; expect "a binary outside erisinky-<hex>/ refuses (the reap pattern could not see it)" 1 $?
 INKLING_BIN=""
+# an erisinky-<hex>/ directory is not enough: it must be under the runtimes dir (bead 41t3 item 3), or the reap
+# pattern, which is anchored there, could not see the server
+INKLING_BIN="$tmp/elsewhere/erisinky-0123456789ab/inkling"; mkdir -p "$tmp/elsewhere/erisinky-0123456789ab"; cp "$tmp/stub-inkling" "$INKLING_BIN"
+inkling_prov_ok; expect "a binary in a hex dir outside the runtimes dir refuses" 1 $?
+case "$PROV_REASON" in *"not under an erisinky-<hex>/ install directory in $INKLING_RUNTIMES_DIR"*) expect "and the reason names the runtimes dir" ok ok;; *) expect "and the reason names the runtimes dir" "...in $INKLING_RUNTIMES_DIR" "$PROV_REASON";; esac
+INKLING_BIN=""
 
 # a symlinked binary is refused by check-path: the gate must carry that through
 mkbin; mv "$RT/erisinky-$BINSHA12/inkling" "$tmp/real-inkling"; ln -s "$tmp/real-inkling" "$RT/erisinky-$BINSHA12/inkling"
@@ -204,6 +255,7 @@ t0=$(date +%s); inkling_prov_ok 2>/dev/null; rc=$?; t1=$(date +%s)
 expect "a hung interpreter refuses" 1 "$rc"
 expect "the hang is cut at the bound (under 10 s)" 1 "$([ $((t1 - t0)) -lt 10 ] && echo 1 || echo 0)"
 case "$PROV_REASON" in *"timed out"*) expect "the reason says timed out" ok ok;; *) expect "the reason says timed out" "timed out..." "$PROV_REASON";; esac
+case "$PROV_REASON" in "install-path lookup timed out"*) expect "and it is the install-path lookup that was cut" ok ok;; *) expect "and it is the install-path lookup that was cut" "install-path lookup timed out..." "$PROV_REASON";; esac
 PYTHON=$keepPY; PROV_PY_TIMEOUT=20
 
 # --- inkling_other_engine / one engine at a time ----------------------------------------------------------
@@ -211,7 +263,10 @@ PGREP_ALL=""; PGREP_OURS=""
 pgrep() {
   [ "$1" = -f ] || return 2
   if [ "$2" = "$INKLING_PAT" ]; then [ -n "$PGREP_OURS" ] && { printf '%s\n' $PGREP_OURS; return 0; }; return 1; fi
-  [ -n "$PGREP_ALL" ] && { printf '%s\n' $PGREP_ALL; return 0; }; return 1
+  # the engine pattern is the script's own (bead 41t3 item 1): any other pattern finds nothing, so a function that
+  # stopped using INKLING_ENGINE_PAT would report no engine and fail the cases below
+  if [ "$2" = "$INKLING_ENGINE_PAT" ]; then [ -n "$PGREP_ALL" ] && { printf '%s\n' $PGREP_ALL; return 0; }; return 1; fi
+  return 1
 }
 PGREP_ALL=""; PGREP_OURS=""
 expect "no engine running: nothing reported" "" "$(inkling_other_engine)"
@@ -221,15 +276,17 @@ PGREP_ALL="501 777"; PGREP_OURS="501"
 expect "a second engine is reported (pid 777)" 777 "$(inkling_other_engine)"
 PGREP_ALL="888"; PGREP_OURS=""
 expect "a CLI/bench engine alone is reported" 888 "$(inkling_other_engine)"
-# the real pgrep pattern: executable basename only; not the keepalive, not a path that merely contains inkling
-eng='^([^ ]*/)?inkling( |$)'
+# the real pgrep pattern, taken from the script (not copied): executable basename only; not the keepalive, not a
+# path that merely contains inkling. Loosening it in the script to a bare `inkling` fails the spare cases below.
+eng="$INKLING_ENGINE_PAT"
+expect "the engine pattern is read from the script (not empty)" 1 "$([ -n "$eng" ] && echo 1 || echo 0)"
 for line in "/x/target/release/inkling serve-openai --port 8086" "inkling run" "/x/inkling"; do
   expect "engine regex matches [$line]" 1 "$(m "$eng" "$line")"
 done
 for line in "bash /Volumes/SanHell/git/qwen-coprocessor-stack/scripts/ops/keepalive-mac.sh" "vim /x/inkling" "/Volumes/SanHell/git/erisinky/target/release/cargo build" "/x/inkling-ikv serve-openai" "tail -f /x/erisinky-abc/inkling.log"; do
   expect "engine regex spares [$line]" 0 "$(m "$eng" "$line")"
 done
-has "inkling_other_engine uses that exact regex" "'^([^ ]*/)?inkling( |\$)'" "$ka"
+expect "inkling_other_engine passes INKLING_ENGINE_PAT to pgrep, not a pattern of its own" 0 "$(sed -n '/^inkling_other_engine(){$/,/^}$/p' "$ka" | grep -c "pgrep -f '")"
 
 # --- start_inkling ---------------------------------------------------------------------------------------------
 REAPS=""; reap_pat() { REAPS="$REAPS|$1:$2"; }
@@ -303,6 +360,20 @@ hasnt "and does not log a bypass" "PROVENANCE BYPASS" "$LOGF"
 expect "and spawns nothing" 0 "$([ -f "$STUB_OUT" ] && echo 1 || echo 0)"
 INKLING_BIN=""
 
+# install-path failing refuses the slot by name, enforced or bypassed: nothing falls back to a computed path
+# (bead zteb). The bypass cannot launch what has no resolved path.
+keepPY=$PYTHON; PYTHON="$tmp/py-ip"; IP_MODE=fail
+for enf in 1 0; do
+  reset; PROVENANCE_ENFORCE=$enf; start_inkling; wait 2>/dev/null
+  has "install-path failing (enforce=$enf) logs REFUSING" "REFUSING to launch inkling-mac — no install path for erisinky@abcdef012345" "$LOGF"
+  expect "install-path failing (enforce=$enf): nothing spawned" 0 "$([ -f "$STUB_OUT" ] && echo 1 || echo 0)"
+  hasnt "install-path failing (enforce=$enf): no bypass is logged" "PROVENANCE BYPASS" "$LOGF"
+done
+IP_MODE=empty; reset; start_inkling; wait 2>/dev/null
+has "install-path printing nothing logs REFUSING" "REFUSING to launch inkling-mac — no install path for erisinky@abcdef012345" "$LOGF"
+expect "install-path printing nothing: nothing spawned" 0 "$([ -f "$STUB_OUT" ] && echo 1 || echo 0)"
+PYTHON=$keepPY
+
 # one engine at a time: refuse while any other inkling engine runs, bypass or not
 reset; PGREP_ALL="501 4242"; PGREP_OURS="501"; start_inkling
 has "another engine logs REFUSING" "REFUSING to launch inkling-mac — another inkling engine is running (pid 4242)" "$LOGF"
@@ -367,6 +438,31 @@ expect "INKLING_ENABLED=0: no ps call" 0 "$(pscount)"
 expect "INKLING_ENABLED=0: no python call" 0 "$([ -f "$tmp/py-calls" ] && echo 1 || echo 0)"
 expect "INKLING_ENABLED=0: no pid adopted" 0 "$INKLING_PID"
 PYTHON=$keepPY; SERVING=0; ALIVE=0
+
+# the script's own start-up statements (from the shutdown trap to the loop), run with the slot off: no inkling probe
+# (bead 41t3 item 2). The script is a loop and cannot be sourced; the block is cut out and run in a subshell with the
+# same recording stubs. A run with the slot on is the positive control: the stubs do see a probe when there is one.
+startblk=$(sed -n '/^trap /,/^while true; do$/p' "$ka" | sed '$d')
+expect "the start-up block is found (it ends with inkling_adopt)" 1 "$(printf '%s\n' "$startblk" | tail -n 1 | grep -c '^inkling_adopt$')"
+expect "no top-level statement that mentions inkling or probes its port or processes precedes the start-up block" 0 \
+  "$(awk '/^trap /{exit} /^[a-zA-Z_][a-zA-Z0-9_]*\(\)[ ]*\{/{f=1} f&&/^}/{f=0; next} !f&&!/^#/&&!/^[A-Z_]+=/&&!/^[[:space:]]/&&NF' "$ka" | grep -Eci 'inkling|8086|lsof|pgrep|pkill|curl')"
+expect "no top-level assignment before it runs a command on inkling's port or processes" 0 \
+  "$(grep -E '^[A-Za-z_]+=.*\$\(' "$ka" | grep -Ec '8086|lsof|pgrep|pkill')"
+for en in 0 1; do
+  rm -f "$tmp/probes" "$PSCALLS" "$tmp/py-calls"; CALLS=""; rlog; LISTENER=""; PS_OUT="x"; INKLING_ENABLED=$en
+  keepPY=$PYTHON; PYTHON="$tmp/py-record"
+  ( CODER_ENABLED=0; REASON_ENABLED=0; up() { CALLS="$CALLS|up:$*"; return 1; }; eval "$startblk"; printf '%s' "$CALLS" > "$tmp/startcalls" )
+  PYTHON=$keepPY
+  if [ "$en" = 0 ]; then
+    expect "slot off: the start-up statements call no pgrep, reap, up or uph" "" "$(cat "$tmp/startcalls")"
+    expect "slot off: no lsof and no curl at start" 0 "$([ -f "$tmp/probes" ] && echo 1 || echo 0)"
+    expect "slot off: no ps and no python at start" "0/0" "$(pscount)/$([ -f "$tmp/py-calls" ] && echo 1 || echo 0)"
+  else
+    expect "slot on (positive control): the start-up statements do probe :8086" 1 "$([ -f "$tmp/probes" ] && echo 1 || echo 0)"
+  fi
+  has "the start-up line reports inkling-mac enabled=$en" "inkling-mac enabled=$en)" "$LOGF"
+done
+INKLING_ENABLED=0
 
 INKLING_ENABLED=1; greset; LISTENER=""; ALIVE=0; CALLS=""; inkling_tick
 expect "enabled tick, nothing on :8086: guard_single then ensure_mlx with the 27 GB floor and inkling_up" \
@@ -646,4 +742,15 @@ expect "no inkling log path names a volume" 0 "$(grep -i 'inkling' "$ka" | grep 
 expect "coder_prov_ok is still defined once" 1 "$(grep -c '^coder_prov_ok(){$' "$ka")"
 expect "coder-mac still reaps by CODER_PAT in the loop" 1 "$(grep -c 'reap_pat "\$CODER_PAT" coder-mac; CODER_PID=0' "$ka")"
 
+# --- the plist examples never point at the SD card (bead zteb) ------------------------------------------------------------
+# /Volumes/Transcend Hell silently corrupts sustained writes (CLAUDE.md). The keepalive runs from the WD_BLACK NVMe and
+# logs to internal storage: launchd opens the log paths itself before exec, so a path on an external volume fails the job.
+plists=$(ls "$here"/../*.plist.example 2>/dev/null)
+expect "the plist examples are found (non-vacuity: both)" 2 "$(printf '%s\n' "$plists" | grep -c plist.example)"
+expect "no plist example mentions /Volumes/Transcend Hell" 0 "$(printf '%s\n' "$plists" | while read -r f; do grep -l 'Transcend' "$f"; done | wc -l | tr -d ' ')"
+expect "the mac plist runs the script from the SanHell checkout" 1 "$(grep -c '<string>/Volumes/SanHell/git/qwen-coprocessor-stack/scripts/ops/keepalive-mac.sh</string>' "$here/../com.qwen.mac-keepalive.plist.example")"
+expect "the box plist runs the script from the SanHell checkout" 1 "$(grep -c '/Volumes/SanHell/git/qwen-coprocessor-stack/scripts/ops/keepalive-coprocessor.sh' "$here/../com.qwen.coprocessor-keepalive.plist.example")"
+expect "no plist example logs to an external volume" 0 "$(printf '%s\n' "$plists" | while read -r f; do grep -A1 -E 'StandardOutPath|StandardErrorPath' "$f" | grep -c '/Volumes/'; done | paste -sd+ - | bc)"
+
+finished=1
 [ "$fails" -eq 0 ] && echo "all passed" || { echo "$fails failed"; exit 1; }

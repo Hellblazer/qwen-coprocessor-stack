@@ -1,0 +1,47 @@
+# Offline tests for the macOS keepalive and the erisinky build-facts script (RDR-017; beads zteb, 41t3, qz54).
+#
+# MANUAL DISPATCH ONLY. ~/.claude/rules/ci-cost-discipline.md: "macOS/premium runners only where the artifact
+# requires the platform: release/tag artifact builds. Never in routine push/PR CI." These tests are not a release
+# artifact build, so they have no push, pull_request or schedule trigger. They are run locally, under /bin/bash
+# (3.2, the shell launchd gives the keepalive), with both the Homebrew and the system python, as part of every
+# keepalive review. This workflow exists to run them on a clean macOS runner on demand (Actions tab, Run workflow).
+#
+# Both scripts drive stock macOS tools (BSD date/stat, /usr/bin/perl, xcrun, ld, pkgutil, scutil), so the job needs
+# a macOS runner and cannot move to ubuntu without a port.
+#
+# Cost discipline: concurrency-grouped with cancel-in-progress, one job, a timeout.
+
+name: keepalive-tests
+
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: keepalive-tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  offline:
+    name: keepalive-mac inkling slot + build-facts (offline, macOS)
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      # /bin/bash is 3.2, the shell launchd gives the keepalive. python3 on PATH is 3.12 here.
+      - name: keepalive-mac inkling slot test (python 3.12)
+        run: /bin/bash scripts/ops/tests/test-keepalive-mac-inkling.sh
+
+      - name: build-facts test (python 3.12)
+        run: /bin/bash scripts/erisinky/test-build-facts.sh
+
+      # The system python is 3.9, what the keepalive can fall back to; /usr/bin first on PATH selects it.
+      - name: keepalive-mac inkling slot test (system python)
+        run: PATH="/usr/bin:/bin:$PATH" /bin/bash scripts/ops/tests/test-keepalive-mac-inkling.sh
+
+      - name: build-facts test (system python)
+        run: PATH="/usr/bin:/bin:$PATH" /bin/bash scripts/erisinky/test-build-facts.sh
