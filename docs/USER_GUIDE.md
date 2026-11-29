@@ -880,17 +880,28 @@ What the slot does:
   `.*/erisinky-[0-9a-f]+/inkling serve-openai .*--port 8086( |$)`: any install
   directory, port 8086 only. A server that outlived the previous keepalive is
   adopted, serving or still loading (`/health` 200 or 503), when the pattern
-  recognises its process **and the adopt gate passes**: its command line must be
-  the manifested binary (`argv0`, by real path) with `-m` the manifested GGUF
-  path, and the binary on disk is hashed and the GGUF size-checked as at spawn.
-  A server that fails the gate is never killed and never adopted. The keepalive
-  logs `ALERT inkling-mac adopt gate: <reason>`, retries after 60 s and then every
+  recognises its process **and the adopt gate passes**. The command line is read
+  the way the engine reads it (`-m` and `--model` are aliases and the last one
+  wins, so the gate counts them together) and must be: the manifested binary as
+  `argv0` (by real path), the `serve-openai` subcommand, exactly one model flag
+  whose value is the manifested GGUF path, exactly one `--port 8086`, `--host`
+  absent (the engine's default is 127.0.0.1) or exactly `--host 127.0.0.1`, and
+  `-c`/`--ctx` and `--effort` with values; nothing else (`-m=PATH`, a positional
+  argument, another flag, a path with a space are all refused). The binary on
+  disk is then hashed and the GGUF size-checked as at spawn, and the binary must
+  not be newer than the process (`ps -o lstart=`; a start time that cannot be
+  parsed refuses). A server that fails the gate is not adopted, and the gate
+  and the tick's normal path never kill it (the off-file below is the one
+  exception). The keepalive logs `ALERT inkling-mac adopt gate: <reason>`, retries after 60 s and then every
   300 s, repeats the alert for the same cause hourly, and does nothing else about
   that server: no duplicate pruning, no probe-failure reap, no respawn, so no
   second engine. A passing pid is re-gated hourly and a new pid at once. Fix the
-  cause (or stop the server) and the next retry logs `adopt gate now passes`.
-  The hash is of the file at the install path, so a server started from a binary
-  that was replaced afterwards is not caught. With `QWEN_PROVENANCE_ENFORCE=0` a
+  cause (or stop the server yourself) and the next retry logs `adopt gate now
+  passes`. The off-file is the exception to "never killed": with
+  `~/.qwen-coprocessor-stack/inkling-mac.off` present the tick stops any server
+  `INKLING_PAT` matches, a refused one included, because that is an operator
+  stop. The hash is of the file at the install path; the start-time check is what catches
+  a server started from a binary that was replaced afterwards. With `QWEN_PROVENANCE_ENFORCE=0` a
   failed gate logs `PROVENANCE BYPASS` and the server is managed anyway. A
   shutdown reaps the slot's server, but not one the gate refused.
 - **Memory floor.** A respawn is deferred, with a log line, while reclaimable

@@ -24,7 +24,7 @@ hasnt()  { if grep -qF -- "$2" "$3" 2>/dev/null; then echo "FAIL $1: [$2] found 
 : > "$tmp/fns.sh"
 for f in py_bounded inkling_prov_timeout inkling_resolve_bin inkling_exe_shape_ok inkling_prov_ok inkling_other_engine inkling_refuse \
          inkling_up start_inkling inkling_tick inkling_health_code inkling_py_timeout inkling_log_overrides inkling_realpath \
-         inkling_adopt_gate inkling_gate_listener inkling_adopt inkling_shutdown; do
+         inkling_argv_ok inkling_stale_ok inkling_adopt_gate inkling_gate_listener inkling_adopt inkling_shutdown; do
   sed -n "/^$f(){\$/,/^}\$/p" "$ka" >> "$tmp/fns.sh"
   grep -q "^$f(){\$" "$tmp/fns.sh" || { echo "FAIL: $f not found in $ka"; exit 1; }
 done
@@ -98,7 +98,8 @@ $fixout
 EOF
 [ -n "${BINSHA12:-}" ] && [ "${GGUF_SIZE:-0}" -gt 0 ] || { echo "FAIL: fixture build produced nothing (vacuous run)"; exit 1; }
 RT="$HOME/.qwen-coprocessor-stack/runtimes"
-mkbin() { rm -rf "$RT"; mkdir -p "$RT/erisinky-$BINSHA12"; cp "$tmp/stub-inkling" "$RT/erisinky-$BINSHA12/inkling"; }
+BIN_EPOCH=1700000000; BIN_TOUCH=$(date -j -f %s "$BIN_EPOCH" +%Y%m%d%H%M.%S)   # the binary's mtime, fixed, for the stale-image cases
+mkbin() { rm -rf "$RT"; mkdir -p "$RT/erisinky-$BINSHA12"; cp "$tmp/stub-inkling" "$RT/erisinky-$BINSHA12/inkling"; touch -t "$BIN_TOUCH" "$RT/erisinky-$BINSHA12/inkling"; }
 mkgguf() { rm -f "$tmp/Inkling-2-Mini-Q4_K_M.gguf"; truncate -s "$GGUF_SIZE" "$tmp/Inkling-2-Mini-Q4_K_M.gguf"; }
 mkbin; mkgguf
 INKLING_MANIFEST_ID="erisinky@abcdef012345"
@@ -312,13 +313,14 @@ lsof()         { echo x >> "$tmp/probes"; [ -z "$LISTENER" ] || echo "$LISTENER"
 curl()         { echo x >> "$tmp/probes"; case "$*" in *http://localhost:8086/health*) printf "%s" "$HCODE" ;; *) return 7 ;; esac; }
 pgrep()        { CALLS="$CALLS|pgrep:$*"; [ "${ALIVE:-0}" = 1 ] || return 1; [ -z "${PGREP_OUT:-}" ] || echo $PGREP_OUT; return 0; }
 PSCALLS="$tmp/pscalls"; rm -f "$PSCALLS"
-ps()           { echo x >> "$PSCALLS"; printf '%s\n' "$PS_OUT"; }
+ps()           { case "$*" in *lstart=*) printf '%s\n' "$PS_LSTART" ;; *) echo x >> "$PSCALLS"; printf '%s\n' "$PS_OUT" ;; esac; }
+lstart()       { date -j -f %s "$1" "+%a %b %e %H:%M:%S %Y"; }   # ps -o lstart= format for an epoch
 pscount()      { if [ -f "$PSCALLS" ]; then wc -l < "$PSCALLS" | tr -d ' '; else echo 0; fi; }
-good()         { PS_OUT="$RT/erisinky-$BINSHA12/inkling serve-openai -m $INKLING_GGUF -c 131072 --effort 0.9 --port 8086 --host 127.0.0.1"; }
+good()         { PS_OUT="$RT/erisinky-$BINSHA12/inkling serve-openai -m $INKLING_GGUF -c 131072 --effort 0.9 --port 8086 --host 127.0.0.1"; PS_LSTART=$(lstart $((BIN_EPOCH + 500))); }
 greset()       { INKLING_GATE_PID=0; INKLING_GATE_STATE=""; INKLING_GATE_T=0; INKLING_GATE_RETRY_AT=0; INKLING_GATE_STREAK=0
                  INKLING_GATE_ALERT=""; INKLING_GATE_ALERT_T=0; INKLING_PID=0; INKLING_DEADLINE=0; PROVENANCE_ENFORCE=1
                  CALLS=""; rm -f "$PSCALLS"; rlog; mkbin; mkgguf; good; LISTENER=4711; ALIVE=1; PGREP_OUT=4711; HCODE=200; SECONDS=1000; }
-tamper()       { printf 'X' | dd of="$RT/erisinky-$BINSHA12/inkling" bs=1 seek=20 count=1 conv=notrunc 2>/dev/null; }
+tamper()       { printf 'X' | dd of="$RT/erisinky-$BINSHA12/inkling" bs=1 seek=20 count=1 conv=notrunc 2>/dev/null; touch -t "$BIN_TOUCH" "$RT/erisinky-$BINSHA12/inkling"; }
 INKLING_OFF_FILE="$tmp/inkling-mac.off"; rm -f "$INKLING_OFF_FILE"
 SERVING=0; ALIVE=0
 mkbin; mkgguf
@@ -399,7 +401,7 @@ chk_refuse "argv0 in another install dir" "not $RT/erisinky-$BINSHA12/inkling"
 greset; PS_OUT="$RT/erisinky-$BINSHA12/inkling serve-openai -m /Volumes/x/Other-Model.gguf -c 131072 --port 8086"
 chk_refuse "a different -m GGUF" "not $INKLING_GGUF"
 greset; PS_OUT="$RT/erisinky-$BINSHA12/inkling serve-openai -c 131072 --port 8086"
-chk_refuse "no -m at all" "no -m"
+chk_refuse "no -m at all" "found 0"
 greset; PS_OUT=""
 chk_refuse "an unreadable command line" "cannot read the command line"
 greset; tamper
@@ -414,6 +416,72 @@ inkling_adopt
 expect "startup adoption refuses a listener that fails the gate: no pid" 0 "$INKLING_PID"
 has "and alerts" "ALERT inkling-mac adopt gate: " "$LOGF"
 expect "and never signals it (no reap, no guard)" "" "$CALLS"
+
+# --- argv: the engine's parser takes -m and --model as aliases and the last one wins (erisinky src/main.rs:128) ---
+G="$INKLING_GGUF"; E="$RT/erisinky-$BINSHA12/inkling"; T="--port 8086 --host 127.0.0.1"
+argv_refused() {  # $1 = case name, $2 = argv after the executable, $3 = text the ALERT must carry
+  greset; PS_OUT="$E $2"
+  chk_refuse "$1" "$3"
+}
+argv_passes() {   # $1 = case name, $2 = argv after the executable
+  greset; PS_OUT="$E $2"; CALLS=""; inkling_tick
+  expect "$1: accepted" "pass/4711" "$INKLING_GATE_STATE/$INKLING_GATE_PID"
+}
+argv_refused "-m GOOD -m EVIL"            "serve-openai -m $G -m /Volumes/x/Evil.gguf -c 131072 $T" "found 2"
+argv_refused "-m EVIL -m GOOD"            "serve-openai -m /Volumes/x/Evil.gguf -m $G -c 131072 $T" "found 2"
+argv_refused "-m GOOD --model EVIL"       "serve-openai -m $G --model /Volumes/x/Evil.gguf -c 131072 $T" "found 2"
+argv_refused "--model GOOD -m EVIL"       "serve-openai --model $G -m /Volumes/x/Evil.gguf -c 131072 $T" "found 2"
+argv_refused "-m GOOD -m GOOD (twice)"    "serve-openai -m $G -m $G -c 131072 $T" "found 2"
+argv_refused "--model EVIL alone"         "serve-openai --model /Volumes/x/Evil.gguf -c 131072 $T" "not $G"
+argv_refused "-m with no value (last)"    "serve-openai -c 131072 $T -m" "missing a value"
+argv_refused "--model with no value"      "serve-openai -m $G -c 131072 $T --model" "missing a value"
+argv_refused "-m GOOD then a bare -m"     "serve-openai -m $G -m" "missing a value"
+argv_refused "-m=GOOD"                    "serve-openai -m=$G -c 131072 $T" "unexpected argument"
+argv_refused "--model=GOOD"               "serve-openai --model=$G -c 131072 $T" "unexpected argument"
+argv_refused "a positional argument"      "serve-openai -m $G -c 131072 $T $G" "unexpected argument"
+argv_refused "an unlisted flag (--kv8)"   "serve-openai -m $G -c 131072 $T --kv8" "unexpected argument"
+argv_refused "an unlisted value flag"     "serve-openai -m $G -c 131072 $T --adapter /x/evil.ilora" "unexpected argument"
+argv_refused "another subcommand"         "run -m $G -c 131072 $T" "subcommand"
+argv_refused "--host 0.0.0.0"             "serve-openai -m $G -c 131072 --port 8086 --host 0.0.0.0" "host"
+argv_refused "--host given twice"         "serve-openai -m $G -c 131072 --port 8086 --host 127.0.0.1 --host 0.0.0.0" "host"
+argv_refused "--host 127.0.0.1 given twice"  "serve-openai -m $G -c 131072 --port 8086 --host 127.0.0.1 --host 127.0.0.1" "host"
+argv_refused "--port 8086 given twice"       "serve-openai -m $G -c 131072 --port 8086 --port 8086 --host 127.0.0.1" "port"
+argv_refused "--host with no value"       "serve-openai -m $G -c 131072 --port 8086 --host" "missing a value"
+argv_refused "--host=0.0.0.0"             "serve-openai -m $G -c 131072 --port 8086 --host=0.0.0.0" "unexpected argument"
+argv_refused "--port given twice"         "serve-openai -m $G -c 131072 --port 8086 --port 9999 --host 127.0.0.1" "port"
+argv_refused "a different --port"         "serve-openai -m $G -c 131072 --port 9999 --host 127.0.0.1" "port"
+argv_refused "no --port (the default is 8765)" "serve-openai -m $G -c 131072 --host 127.0.0.1" "port"
+argv_refused "--port=8086"                "serve-openai -m $G -c 131072 --port=8086 --host 127.0.0.1" "unexpected argument"
+argv_passes  "the keepalive's own launch line"   "serve-openai -m $G -c 131072 --effort 0.9 --port 8086 --host 127.0.0.1"
+argv_passes  "--model as the only model flag"    "serve-openai --model $G -c 131072 --effort 0.9 --port 8086 --host 127.0.0.1"
+argv_passes  "--host absent (the engine's default is 127.0.0.1)" "serve-openai -m $G -c 131072 --effort 0.9 --port 8086"
+argv_passes  "flags in another order"            "serve-openai --host 127.0.0.1 --port 8086 --ctx 131072 --model $G"
+
+# --- stale image: a binary newer than the process that runs it ---------------------------------------------------
+greset; PS_LSTART=$(lstart $((BIN_EPOCH - 1000)))
+chk_refuse "binary newer than the process start" "newer than"
+greset; PS_LSTART=$(lstart $((BIN_EPOCH - 1)))
+chk_refuse "binary one second newer than the process start" "newer than"
+greset; PS_LSTART=$(lstart "$BIN_EPOCH"); inkling_tick
+expect "binary mtime equal to the process start second: accepted" "pass/4711" "$INKLING_GATE_STATE/$INKLING_GATE_PID"
+greset; PS_LSTART=$(lstart $((BIN_EPOCH + 1))); inkling_tick
+expect "binary older than the process start: accepted" "pass/4711" "$INKLING_GATE_STATE/$INKLING_GATE_PID"
+greset; PS_LSTART="   $(lstart $((BIN_EPOCH + 500)))    "; inkling_tick
+expect "a start time padded with blanks, as ps prints it, is accepted" "pass/4711" "$INKLING_GATE_STATE/$INKLING_GATE_PID"
+greset; PS_LSTART="$(lstart $((BIN_EPOCH + 500)))   
+   "; inkling_tick
+expect "a start time followed by a blank line is accepted" "pass/4711" "$INKLING_GATE_STATE/$INKLING_GATE_PID"
+greset; PS_LSTART=$(lstart 1701777600); inkling_tick
+expect "a start time with a one-digit day (two blanks after the month) is accepted" "pass/4711" "$INKLING_GATE_STATE/$INKLING_GATE_PID"
+greset; stat() { return 1; }
+chk_refuse "an unreadable binary mtime (fails closed)" "cannot read the modification time"
+unset -f stat
+greset; PS_LSTART="not a date"
+chk_refuse "an unparseable process start time (fails closed)" "cannot parse the start time"
+greset; PS_LSTART=""
+chk_refuse "an empty process start time (fails closed)" "cannot parse the start time"
+greset; PS_LSTART="$(lstart $((BIN_EPOCH + 500))) trailing"
+chk_refuse "a start time with trailing text (fails closed)" "cannot parse the start time"
 
 # retry cadence: 60 s, then 300 s, one alert per cause and then hourly, silent in between
 greset; PS_OUT="/elsewhere/inkling serve-openai -m $INKLING_GGUF"; inkling_tick

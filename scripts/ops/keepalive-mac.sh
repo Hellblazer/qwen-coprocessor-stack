@@ -421,12 +421,62 @@ inkling_realpath(){
   d=$(cd "$(dirname "$1")" 2>/dev/null && pwd -P) || return 1
   printf '%s/%s' "$d" "$(basename "$1")"
 }
+# inkling_argv_ok <command line>: does the engine's own parser (erisinky src/main.rs parse_from) read this
+# command line as the manifested server? Sets PROV_REASON. The parser takes -m and --model as aliases, the last
+# one wins, and a flag always takes the next word as its value, so the line is tokenised on spaces (a path with a
+# space is refused) and accepted only if it holds nothing but this slot's own flags: exactly one model flag whose
+# value is INKLING_GGUF, exactly one `--port 8086`, `--host` absent (the engine's default is 127.0.0.1) or exactly
+# one `--host 127.0.0.1`, and -c/--ctx and --effort with a value. Any other spelling (-m=PATH, a positional
+# argument, another flag, another subcommand) is refused.
+inkling_argv_ok(){
+  local models=0 model="" ports=0 port="" hosts=0 host="" a
+  set -f; set -- $1; set +f
+  shift   # argv0 is compared by the caller
+  if [ "${1:-}" != serve-openai ]; then PROV_REASON="the subcommand is ${1:-none}, not serve-openai"; return 1; fi
+  shift
+  while [ $# -gt 0 ]; do
+    a=$1; shift
+    case "$a" in
+      -m|--model|--port|--host|-c|--ctx|--effort)
+        [ $# -gt 0 ] || { PROV_REASON="$a is missing a value"; return 1; }
+        case "$a" in
+          -m|--model) models=$((models + 1)); model=$1 ;;
+          --port) ports=$((ports + 1)); port=$1 ;;
+          --host) hosts=$((hosts + 1)); host=$1 ;;
+        esac
+        shift ;;
+      *) PROV_REASON="unexpected argument $a (this slot launches only -m/--model, -c, --effort, --port and --host)"; return 1 ;;
+    esac
+  done
+  [ "$models" -eq 1 ] || { PROV_REASON="exactly one -m/--model is required, found $models (the engine takes the last)"; return 1; }
+  [ "$model" = "$INKLING_GGUF" ] || { PROV_REASON="serves $model, not $INKLING_GGUF"; return 1; }
+  [ "$ports" -eq 1 ] && [ "$port" = 8086 ] || { PROV_REASON="--port must be given once as 8086 (found $ports, last ${port:-none}; the engine default is 8765)"; return 1; }
+  [ "$hosts" -le 1 ] && { [ "$hosts" -eq 0 ] || [ "$host" = 127.0.0.1 ]; } \
+    || { PROV_REASON="--host must be absent or given once as 127.0.0.1 (found $hosts, last ${host:-none})"; return 1; }
+}
+# inkling_stale_ok <pid>: the binary on disk must not be newer than the process that runs it, or the hash
+# vouches for a file the process never loaded. The start time is `ps -o lstart=` parsed with date -j -f; a start
+# time that cannot be parsed fails closed. Sets PROV_REASON.
+inkling_stale_ok(){
+  local pid="$1" lstart started mtime
+  # the real column is padded with blanks (and may be followed by a blank line), so: first line, trimmed
+  lstart=$(ps -o lstart= -p "$pid" 2>/dev/null | head -n 1 | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
+  # date -j -f accepts trailing text, so the shape is checked first: ps -o lstart= is `Sat Nov  9 12:34:56 2026`
+  started=""
+  if printf '%s' "$lstart" | grep -Eq '^[A-Z][a-z]{2} [A-Z][a-z]{2} +[0-9]{1,2} [0-9]{2}:[0-9]{2}:[0-9]{2} [0-9]{4}$'; then
+    started=$(date -j -f "%a %b %e %T %Y" "$lstart" +%s 2>/dev/null)
+  fi
+  case "$started" in ''|*[!0-9]*) PROV_REASON="cannot parse the start time of pid $pid ($lstart)"; return 1 ;; esac
+  mtime=$(stat -f %m "$INKLING_EXE" 2>/dev/null)
+  case "$mtime" in ''|*[!0-9]*) PROV_REASON="cannot read the modification time of $INKLING_EXE"; return 1 ;; esac
+  [ "$mtime" -le "$started" ] || { PROV_REASON="$INKLING_EXE is newer than pid $pid (binary changed $mtime, process started $started): the process runs an older image"; return 1; }
+}
 # inkling_adopt_gate <pid>: may this running server be tracked? Its command line must be INKLING_EXE
-# (realpath) with -m the manifested GGUF, and the on-disk binary and GGUF must pass inkling_prov_ok. Sets
-# PROV_REASON. The hash is of the file at the install path: a process that was started from a binary since
-# replaced keeps the old image, which this cannot see. Paths with spaces fail closed.
+# (realpath) serving exactly the manifested GGUF on 127.0.0.1:8086 (inkling_argv_ok), the on-disk binary and
+# GGUF must pass inkling_prov_ok, and the binary must not be newer than the process (inkling_stale_ok). Sets
+# PROV_REASON. Paths with spaces fail closed.
 inkling_adopt_gate(){
-  local pid="$1" cmd argv0 rest m
+  local pid="$1" cmd argv0
   PROV_REASON=""
   cmd=$(ps -o command= -p "$pid" 2>/dev/null)
   [ -n "$cmd" ] || { PROV_REASON="cannot read the command line of pid $pid"; return 1; }
@@ -434,10 +484,9 @@ inkling_adopt_gate(){
   argv0=${cmd%% *}
   [ -n "$INKLING_EXE" ] && [ "$(inkling_realpath "$argv0")" = "$(inkling_realpath "$INKLING_EXE")" ] \
     || { PROV_REASON="pid $pid runs $argv0, not $INKLING_EXE"; return 1; }
-  m=""
-  case "$cmd" in *" -m "*) rest=${cmd#*" -m "}; m=${rest%% *} ;; esac
-  [ "$m" = "$INKLING_GGUF" ] || { PROV_REASON="pid $pid serves ${m:-no -m}, not $INKLING_GGUF"; return 1; }
-  inkling_prov_ok
+  inkling_argv_ok "$cmd" || { PROV_REASON="pid $pid: $PROV_REASON"; return 1; }
+  inkling_prov_ok || return 1
+  inkling_stale_ok "$pid"
 }
 # inkling_gate_listener <pid>: the adopt gate with the box keepalive's cadence (bead 5il). Returns 0 when the
 # listener may be managed, 1 when the gate refused it. A refusal never signals the server: it logs
