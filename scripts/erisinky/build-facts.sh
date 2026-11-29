@@ -2,12 +2,13 @@
 # build-facts.sh: print one JSON object with the facts of an erisinky build
 # (RDR-017 Item 2, bead gj36.3.3). Run it in the build worktree after the pinned
 # build; `provenance.py add-source-build` reads the object. Facts only: it makes no
-# pass/fail call on RUSTFLAGS or target_dir.
+# pass/fail call on the RUSTFLAGS value or on which target_dir was pinned.
 #
 # Usage: build-facts.sh [--worktree DIR] [--binary PATH] [--target-dir DIR]
-#   --worktree    the build worktree (default: .)
-#   --binary      the built binary (default: <target-dir>/release/inkling)
-#   --target-dir  cargo target dir (default: $CARGO_TARGET_DIR)
+#   --worktree    the build worktree, which must be the top level of its repo (default: .)
+#   --binary      the built binary: a regular file, not a symlink (default: <target-dir>/release/inkling)
+#   --target-dir  cargo target dir, absolute (default: $CARGO_TARGET_DIR); when known,
+#                 the binary must lie under it (compared with pwd -P)
 # Reads RUSTFLAGS and ERISINKY_COMMIT from the environment; each is null when unset.
 #
 # Field names follow the `build` object of models/manifest.schema.json where one
@@ -16,6 +17,14 @@
 # cargo_lock_sha256, ld_v, commit, target_dir. host, clean, rustflags,
 # erisinky_commit and binary{path,sha256,size} are inputs add-source-build maps to
 # reproduced_on, link_args/remap_targets, build_env and files[0].
+# build_command is not emitted: add-source-build owns it (decided on gj36.3.4).
+#
+# `rustflags` is the whole truth: cargo takes CARGO_ENCODED_RUSTFLAGS first, then
+# RUSTFLAGS, then build.rustflags from config, so this script refuses to run when
+# CARGO_ENCODED_RUSTFLAGS or CARGO_BUILD_RUSTFLAGS is set or when the worktree's
+# .cargo/config.toml or .cargo/config mentions rustflags. Config files above the
+# worktree and in CARGO_HOME are not read; the pinned build uses neither.
+# host is `scutil --get LocalHostName`, with `hostname -s` as the fallback.
 #
 # Stock macOS tools only. A missing tool, a missing file or a failed probe exits
 # non-zero with a message and prints nothing on stdout.
@@ -37,38 +46,74 @@ while [ $# -gt 0 ]; do
   esac
 done
 
-for t in git shasum xcrun ld pkgutil python3 hostname rustc cargo; do need "$t"; done
+for t in git shasum xcrun ld pkgutil python3 hostname rustc cargo grep dirname basename; do need "$t"; done
 stat_bin=/usr/bin/stat   # BSD stat: a GNU stat ahead of it on PATH takes -f as --file-system
 [ -x "$stat_bin" ] || die "required tool not found: $stat_bin"
 
+# rustflags must come from RUSTFLAGS alone
+[ -z "${CARGO_ENCODED_RUSTFLAGS+x}" ] || die "CARGO_ENCODED_RUSTFLAGS is set; it overrides RUSTFLAGS, so rustflags would not be the whole truth"
+[ -z "${CARGO_BUILD_RUSTFLAGS+x}" ] || die "CARGO_BUILD_RUSTFLAGS is set; rustflags would not be the whole truth"
+
+# worktree: absolute and physical from here on, so a leading dash or a symlink cannot confuse later steps
 [ -d "$worktree" ] || die "worktree is not a directory: $worktree"
-worktree=$(cd "$worktree" && pwd -P)
+worktree=$(cd -- "$worktree" && pwd -P)
+top=$(git -C "$worktree" rev-parse --show-toplevel) || die "not a git worktree: $worktree"
+top=$(cd -- "$top" && pwd -P)
+[ "$top" = "$worktree" ] || die "worktree is not the top level of its repository ($top): $worktree"
+[ -f "$worktree/Cargo.lock" ] || die "Cargo.lock not found in $worktree"
+for f in "$worktree/.cargo/config.toml" "$worktree/.cargo/config"; do
+  if [ -f "$f" ] && grep -Eq '^[^#]*rustflags' "$f"; then
+    die "rustflags set in cargo config, so RUSTFLAGS would not be the whole truth: $f"
+  fi
+done
+
+# target dir and binary
+case "$target_dir" in
+  ""|/*) ;;
+  *) die "target dir is relative (it must be absolute): $target_dir" ;;
+esac
 if [ -z "$binary" ]; then
   [ -n "$target_dir" ] || die "no --binary given and no --target-dir or CARGO_TARGET_DIR to derive it from"
   binary="$target_dir/release/inkling"
 fi
-[ -f "$binary" ] || die "binary not found: $binary"
-[ -f "$worktree/Cargo.lock" ] || die "Cargo.lock not found in $worktree"
+case "$binary" in
+  /*) ;;
+  *) binary="$PWD/$binary" ;;
+esac
+[ ! -L "$binary" ] || die "binary is a symlink, so its size and hash would describe different files: $binary"
+[ -e "$binary" ] || die "binary not found: $binary"
+[ -f "$binary" ] || die "binary is not a regular file: $binary"
+if [ -n "$target_dir" ]; then
+  target_phys=$(cd -- "$target_dir" 2>/dev/null && pwd -P) || die "target dir not found: $target_dir"
+  bin_dir_phys=$(cd -- "$(dirname -- "$binary")" && pwd -P)
+  case "$bin_dir_phys/$(basename -- "$binary")" in
+    "$target_phys"/*) ;;
+    *) die "binary is not under target dir ($target_phys): $binary" ;;
+  esac
+fi
 
-# git: HEAD and cleanliness (any porcelain line, untracked included, makes it dirty)
-commit=$(git -C "$worktree" rev-parse HEAD) || die "not a git worktree: $worktree"
+# git: HEAD and cleanliness. --untracked-files=all and --ignore-submodules=none keep the
+# user's status.showUntrackedFiles and submodule-ignore settings from hiding changes.
+g() { git --no-optional-locks -C "$worktree" "$@"; }
+commit=$(g rev-parse HEAD) || die "git rev-parse HEAD failed in $worktree"
 case "$commit" in
   *[!0-9a-f]*|"") die "HEAD is not a hex commit id: $commit" ;;
 esac
 [ "${#commit}" -eq 40 ] || die "HEAD is not a 40-hex commit id: $commit"
-porcelain=$(git -C "$worktree" status --porcelain) || die "git status failed in $worktree"
+porcelain=$(g status --porcelain --untracked-files=all --ignore-submodules=none) || die "git status failed in $worktree"
 if [ -z "$porcelain" ]; then clean=true; else clean=false; fi
 
 # toolchain: run inside the worktree, where rust-toolchain.toml selects the version
-rustc_vV=$(cd "$worktree" && rustc -vV) || die "rustc -vV failed"
-cargo_V=$(cd "$worktree" && cargo -V) || die "cargo -V failed"
+rustc_vV=$(cd -- "$worktree" && rustc -vV) || die "rustc -vV failed"
+cargo_V=$(cd -- "$worktree" && cargo -V) || die "cargo -V failed"
 macos_sdk=$(xcrun --show-sdk-version) || die "xcrun --show-sdk-version failed"
 ld_v=$(ld -v 2>&1) || die "ld -v failed"
 clt_info=$(pkgutil --pkg-info=com.apple.pkg.CLTools_Executables 2>&1) \
   || die "Command Line Tools package com.apple.pkg.CLTools_Executables not found: $clt_info"
 clt_pkg_version=$(printf '%s\n' "$clt_info" | sed -n 's/^version: //p' | head -n 1)
 
-host=$(hostname -s) || die "hostname -s failed"
+host=$(scutil --get LocalHostName 2>/dev/null) || host=
+[ -n "$host" ] || host=$(hostname -s) || die "hostname -s failed"
 cargo_lock_sha256=$(shasum -a 256 "$worktree/Cargo.lock" | cut -d' ' -f1)
 bin_sha256=$(shasum -a 256 "$binary" | cut -d' ' -f1)
 bin_size=$("$stat_bin" -f %z "$binary") || die "stat failed on $binary"
