@@ -397,6 +397,91 @@ def check_allowlist(owner: str, allowlist: dict[str, Any], allow_packager: bool)
     )
 
 
+# Self-built runtimes (RDR-017 item 2, bead gj36.3.2). Identity strings, kept apart on purpose
+# (dogv S6): the manifest id and `build_info` name the COMMIT (commit12); the install directory
+# names the BINARY (binsha12). Neither is ever derived from the other.
+SELF_BUILT_NAME = "erisinky"
+SELF_BUILT_BINARY = "inkling"  # the install file name; P4 (inkling-ikv) will need its own
+
+
+def self_built_build_info(entry: dict[str, Any]) -> str:
+    """`/props` build_info and the backend's expected_build: `erisinky-<commit12>`."""
+    return f"{SELF_BUILT_NAME}-{entry['build']['commit12']}"
+
+
+def self_built_install_dir_name(entry: dict[str, Any]) -> str:
+    """Directory under ~/.qwen-coprocessor-stack/runtimes/: `erisinky-<binsha12>` (the binary's hash)."""
+    return f"{SELF_BUILT_NAME}-{entry['files'][0]['sha256'][:12].lower()}"
+
+
+def check_self_built_entry(entry: dict[str, Any], allowlist: dict[str, Any]) -> None:
+    """Refuse a `self-built` manifest entry that the schema alone cannot judge.
+
+    The schema checks shape (tier, kind, format, `build` fields, hex patterns). This checks what
+    JSON Schema cannot: the repo against the allowlist's `source_repos`, and the cross-field
+    identity rules. Called by `validate` for every self-built entry; `add-source-build` will call
+    it before writing one. Fails closed: a missing or malformed `source_repos` allows nothing.
+    """
+    eid = entry.get("id")
+
+    def refuse(why: str, step: str) -> ProvenanceError:
+        return ProvenanceError(f"refusing: self-built entry {eid!r}: {why}. Sanctioned next step: {step}.")
+
+    if entry.get("trust_tier") != "self-built":
+        raise refuse("trust_tier is not 'self-built'", "call this check only for self-built entries")
+    build = entry.get("build")
+    if not isinstance(build, dict):
+        raise refuse("no `build` object", "record the build facts with add-source-build")
+    if entry.get("kind") != "runtime":
+        raise refuse("kind is not 'runtime'", "self-built is for runtimes only")
+
+    repo = build.get("repo")
+    allowed = allowlist.get("source_repos")
+    if not isinstance(allowed, list) or not isinstance(repo, str) or repo not in allowed:
+        raise refuse(
+            f"build.repo {repo!r} is not in the allowlist source_repos {allowed!r}",
+            "add the repo to source_repos in scripts/ops/provenance/allowlist.json after review, "
+            "or use an already-allowlisted repo",
+        )
+
+    source = entry.get("source") or {}
+    commit, commit12 = build.get("commit"), build.get("commit12")
+    if source.get("repo") != repo:
+        raise refuse(f"source.repo {source.get('repo')!r} is not build.repo {repo!r}", "record the same repo in both")
+    if source.get("revision") != commit:
+        raise refuse(
+            f"source.revision {source.get('revision')!r} is not build.commit {commit!r}",
+            "record the built commit as the source revision",
+        )
+    if not isinstance(commit, str) or not isinstance(commit12, str) or commit12 != commit[:12]:
+        raise refuse(
+            f"build.commit12 {commit12!r} is not the first 12 characters of build.commit {commit!r}",
+            "derive commit12 from the commit; never from the binary hash",
+        )
+    pinned = (build.get("build_env") or {}).get("ERISINKY_COMMIT")
+    if pinned != commit:
+        raise refuse(
+            f"build_env.ERISINKY_COMMIT {pinned!r} is not build.commit {commit!r}",
+            "the commit embedded in build_info must be the commit recorded",
+        )
+    want_id = f"{SELF_BUILT_NAME}@{commit12}"
+    if eid != want_id:
+        raise refuse(f"manifest id must be {want_id!r}", "id is `erisinky@<commit12>`, the commit and not the binary hash")
+
+    files = entry.get("files")
+    if not isinstance(files, list) or len(files) != 1:
+        raise refuse(
+            f"files must hold exactly one entry (the binary), got {len(files) if isinstance(files, list) else files!r}",
+            "record only the binary's sha256 and size",
+        )
+    want_path = f"{SELF_BUILT_NAME}-{str(files[0].get('sha256', ''))[:12].lower()}/{SELF_BUILT_BINARY}"
+    if files[0].get("path") != want_path:
+        raise refuse(
+            f"files[0].path {files[0].get('path')!r} must be {want_path!r} (install dir named by the binary's sha256 prefix)",
+            "the install directory is erisinky-<binsha12>, never erisinky-<commit12>",
+        )
+
+
 def _select_entries(manifest: dict[str, Any], entry_id: str | None, select_all: bool) -> list[dict[str, Any]]:
     artifacts = manifest.get("artifacts", [])
     if entry_id:
@@ -846,6 +931,17 @@ def cmd_validate(args: argparse.Namespace) -> int:
         for e in errors:
             print(e, file=sys.stderr)
         return 1
+    # Self-built entries also need the allowlist (JSON Schema cannot read it). The allowlist is
+    # loaded only when such an entry exists, so every other manifest validates as before.
+    self_built = [a for a in manifest.get("artifacts", []) if a.get("trust_tier") == "self-built"]
+    if self_built:
+        try:
+            allowlist = load_allowlist(args.allowlist)
+            for entry in self_built:
+                check_self_built_entry(entry, allowlist)
+        except (ProvenanceError, ValueError) as exc:  # ValueError: allowlist is not JSON
+            print(str(exc), file=sys.stderr)
+            return 1
     print(f"OK: {manifest_path} valid against {schema_path}")
     return 0
 
@@ -2219,7 +2315,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="provenance.py", description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
 
-    sp = sub.add_parser("validate", parents=[common], help="validate models/MANIFEST.json against its schema")
+    sp = sub.add_parser("validate", parents=[common, allow], help="validate models/MANIFEST.json against its schema")
     sp.add_argument("--schema", default=str(DEFAULT_SCHEMA_PATH))
     sp.set_defaults(func=cmd_validate)
 

@@ -37,11 +37,11 @@
         "source": { "$ref": "#/definitions/source" },
         "format": {
           "type": "string",
-          "enum": ["safetensors", "gguf", "mlx", "zip"]
+          "enum": ["safetensors", "gguf", "mlx", "zip", "binary"]
         },
         "trust_tier": {
           "type": "string",
-          "enum": ["origin", "packager", "self-quantized"]
+          "enum": ["origin", "packager", "self-quantized", "self-built"]
         },
         "derived_from": { "type": ["string", "null"] },
         "derived_from_files": {
@@ -78,7 +78,8 @@
           "additionalProperties": { "type": "array", "items": { "type": "string" } }
         },
         "notes": { "type": "string" },
-        "overlay": { "$ref": "#/definitions/overlay" }
+        "overlay": { "$ref": "#/definitions/overlay" },
+        "build": { "$ref": "#/definitions/build" }
       },
       "allOf": [
         {
@@ -114,6 +115,37 @@
         },
         {
           "dependentRequired": { "derived_from": ["derived_from_files"] }
+        },
+        {
+          "if": {
+            "required": ["trust_tier"],
+            "properties": { "trust_tier": { "enum": ["self-built"] } }
+          },
+          "then": {
+            "required": ["build"],
+            "properties": {
+              "kind": { "enum": ["runtime"] },
+              "format": { "enum": ["binary"] },
+              "source": {
+                "required": ["revision"],
+                "properties": {
+                  "host": { "enum": ["local"] },
+                  "revision": { "pattern": "^[0-9a-f]{40}$" }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": { "required": ["build"] },
+          "then": { "properties": { "trust_tier": { "enum": ["self-built"] } } }
+        },
+        {
+          "if": {
+            "required": ["format"],
+            "properties": { "format": { "enum": ["binary"] } }
+          },
+          "then": { "properties": { "trust_tier": { "enum": ["self-built"] } } }
         }
       ]
     },
@@ -152,6 +184,62 @@
         "path": { "type": "string", "minLength": 1 },
         "sha256": { "type": ["string", "null"] },
         "size": { "type": ["integer", "null"] }
+      }
+    },
+    "build": {
+      "type": "object",
+      "required": [
+        "repo",
+        "commit",
+        "commit12",
+        "rustc_vV",
+        "cargo_V",
+        "cargo_lock_sha256",
+        "remap_targets",
+        "link_args",
+        "target_dir",
+        "build_command",
+        "build_env",
+        "macos_sdk",
+        "ld_v",
+        "clt_pkg_version",
+        "reproduced_on"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "repo": { "type": "string", "minLength": 1 },
+        "commit": { "type": "string", "pattern": "^[0-9a-f]{40}$" },
+        "commit12": { "type": "string", "pattern": "^[0-9a-f]{12}$" },
+        "rustc_vV": { "type": "string", "minLength": 1 },
+        "cargo_V": { "type": "string", "minLength": 1 },
+        "cargo_lock_sha256": { "type": "string", "pattern": "^[0-9a-fA-F]{64}$" },
+        "remap_targets": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "link_args": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "target_dir": { "type": "string", "minLength": 1 },
+        "build_command": { "type": "string", "minLength": 1 },
+        "build_env": {
+          "type": "object",
+          "required": ["ERISINKY_COMMIT"],
+          "properties": {
+            "ERISINKY_COMMIT": { "type": "string", "pattern": "^[0-9a-f]{40}$" }
+          }
+        },
+        "macos_sdk": { "type": "string", "minLength": 1 },
+        "ld_v": { "type": "string", "minLength": 1 },
+        "clt_pkg_version": { "type": "string", "minLength": 1 },
+        "reproduced_on": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string", "minLength": 1 }
+        }
       }
     },
     "overlay": {
