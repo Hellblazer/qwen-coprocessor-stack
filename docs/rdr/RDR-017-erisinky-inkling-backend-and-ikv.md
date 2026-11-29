@@ -110,21 +110,36 @@ What the engine is:
 The chat template (T):
 
 - Tools render first as `<|message_system|>tool_declare<|content_xml|>` plus the
-  tool specs as compact, key-sorted JSON (T:23-38).
+  tool specs as compact JSON in which every object, at any depth, has its keys
+  sorted (T:23-38; the sort is T:36).
 - A `Thinking effort level: X` system message goes before the first non-system
   message; the default is 0.9 (T:4-21, T:45-47). The CLI maps `none`..`xhigh` the
   same way (`E src/main.rs:138-144`).
 - Assistant turns render reasoning as `<|message_model|><|content_thinking|>...`,
   text as `<|content_text|>`, and each tool call as
   `<|message_model|>NAME<|content_invoke_tool_json|>{"name":NAME,"args":{...}}<|end_message|>`
-  with `args` re-serialized key-sorted and compact; a JSON-string `arguments` is
-  rejected (T:71-120). Every assistant turn ends with
-  `<|content_model_end_sampling|>` (T:124-125), which is also the EOS token
-  (id 200006 in the GGUF vocab).
-- Tool results render as `<|message_tool|>NAME<|content_text|>...`, with NAME
-  looked up from the matching `tool_call_id` (T:51-64).
+  with `args` re-serialized compact and with only its top-level keys sorted, by
+  case-sensitive code point (T:116-117). Nested objects keep the order they were
+  written in. A repeated key keeps its first position and its last value. A
+  JSON-string `arguments` is rejected (T:71-120). An assistant message's `name`
+  labels its header and must equal the name of each of its calls (T:65, T:103).
+  Every assistant turn ends with `<|content_model_end_sampling|>` (T:124-125),
+  which is also the EOS token (id 200006 in the GGUF vocab).
+- Tool results render as `<|message_tool|>NAME<|content_text|>...`. NAME is the
+  tool message's own `name` when it has one (T:52). Otherwise it comes from
+  `tool_call_id`: the names of every call with that id, across the whole
+  conversation, are joined in message order, then call order (T:55-63).
+- JSON numbers keep their source text and print as Python prints them, so tool
+  schemas and arguments render exactly as T renders them: `1.0` stays `1.0`, and
+  an integer of any size keeps all its digits.
 - There is no generation prompt: the model emits `<|message_model|>` itself,
   which the CLI renderer swallows (`E src/session.rs:152`).
+- The server cuts the rendered prompt into template text and message text. It
+  tokenizes template text with special-token parsing on, and message text
+  (content, reasoning, tool-result text, names, call arguments, tool
+  declarations) with it off. A control marker such as `<|end_message|>` inside
+  content therefore stays plain text. llama.cpp's server parses special tokens
+  in the whole prompt, so the two differ here (Decision 11).
 
 What qwen-code sends (Q):
 
@@ -209,7 +224,10 @@ reuse (P4).
    - A Rust renderer for exactly T: tool declaration, effort placement, tool
      result headers, assistant reasoning, content, canonical tool-call `args`,
      the closing `<|content_model_end_sampling|>`. Incoming `arguments` strings
-     are parsed and re-emitted key-sorted, which is what T requires (T:106-117).
+     are parsed and re-emitted with their top-level keys sorted, which is what T
+     requires (T:106-117). The renderer returns the prompt as template text and
+     message text, which the server tokenizes differently (see The chat template
+     (T)).
    - Output parsing: thinking becomes `delta.reasoning_content`, text becomes
      `delta.content`, each `<|content_invoke_tool_json|>` block becomes one
      `tool_calls` entry whose `arguments` is the `args` object re-serialized
@@ -222,7 +240,7 @@ reuse (P4).
      request `reasoning_effort` or `reasoning.effort` when present, else the
      server's `--effort` flag.
    - Prefix reuse: the engine thread keeps the committed token list. Each
-     request is rendered and tokenized, the longest common prefix with the
+     request is rendered and tokenized (with the template/message split above), the longest common prefix with the
      committed list is found, and only the suffix is prefilled. Two checkpoints
      per live context (end of the last prompt, end of the last generation) hold
      `Engine::snapshot()` output (about 164 MiB each); a request that diverges
@@ -360,7 +378,17 @@ engine trait, then the real engine. Gates:
   errors, non-ASCII arguments), the Rust renderer's token ids equal the ids of
   T rendered by a reference Jinja implementation that supports T's
   `{% generation %}` tag (`transformers` in a throwaway venv on the laptop) and
-  tokenized by `Tokenizer::encode`. Falsified by any mismatch.
+  tokenized by `Tokenizer::encode`, both sides with the same template/message
+  split (the reference text is cut at the Rust segment boundaries, which is
+  allowed only when the two texts are byte-equal). G1a runs in two modes.
+  Request mode sends the fixtures through the request path the server uses (126
+  fixtures). Renderer-direct mode sends 24 fixtures straight to the renderer, for
+  the constructs the request layer refuses (image and audio parts, numeric
+  effort and others). A conversation that T itself refuses passes when the Rust
+  side refuses with T's message. Falsified by any mismatch in either mode.
+  Result, 2026-11-29 (erisinky `06cfb7d`, bead gj36.2.9): request mode 126 of 126
+  PASS, renderer-direct mode 24 of 24 PASS. The non-vacuity check, a reference
+  with one character changed, FAILs as required in both modes.
 - G1b, server equals CLI. For one rendered agent prompt, greedy decode through
   `serve-openai` and through `inkling run --raw --greedy -f` produces identical
   tokens for 256 positions. Falsified by any difference. A second check,
@@ -368,7 +396,12 @@ engine trait, then the real engine. Gates:
   dump, applies, since `llama.cpp@b12649-macos-arm64` loads the Q4_K_M (Key
   discovery, 017-research-7); its
   bound is upstream's published parity (61/61 argmax, worst KL 0.0026 on decode;
-  25/25, worst 0.0069 after a 2,379-token prefill; `E README.md:150`).
+  25/25, worst 0.0069 after a 2,379-token prefill; `E README.md:150`). The
+  dumper `tools/ref_logits.cpp` is built against the llama.cpp b12649 headers
+  from the manifested `llama.cpp@b12649-xcframework` (bead z5od, PR #167), and
+  linked against the manifested b12649 macOS dylibs of
+  `llama.cpp@b12649-macos-arm64`. The 240 `llama_*` declarations in those
+  headers equal the exports of that dylib.
 - G1c, prefix reuse. On a captured 10-turn conversation, decoding after
   incremental prefill (including one forced rollback) and after full re-prefill
   agree on argmax at 63 of 64 positions or better, worst KL at most 0.01. The two
@@ -566,6 +599,12 @@ whether the model ever emits `<|content_invoke_tool_text|>`.
   *Source: `otool -l target/release/inkling` (LC_BUILD_VERSION); `ld -v` and the SDK list on both hosts, 2026-11-28 (017-research-12)*
 - **✅ Verified** (spike) — The binary also carries absolute object-file paths in its linker debug map (N_OSO entries): the Rust toolchain install path and the target directory. `--remap-path-prefix` does not change them. With only the toolchain install path changed, the hash changed; with `-C link-arg=-Wl,-S` both builds gave the same hash (8a0cdf4497b9e278) and no debug-map entries.
   *Source: `nm -a target/release/inkling`; gate round 2 spike, 2026-11-28 (017-research-13)*
+- **✅ Verified** (source search) — The P1 renderer (erisinky `06cfb7d`) follows T
+  on argument sorting (top level only; tool declarations sorted at every depth),
+  on tool and assistant names, and on number text. It tokenizes template text
+  with special tokens parsed and message text without. G1a passed on 2026-11-29:
+  126 of 126 in request mode, 24 of 24 in renderer-direct mode.
+  *Source: erisinky `src/openai/render.rs`, `request.rs`, `convert.rs`, `parse.rs`, `tools/g1a_compare.sh`; beads gj36.2.7, gj36.2.9; T2 `qwen-coprocessor-stack_rdr/017-research-17`*
 
 ## Consequences
 
@@ -623,7 +662,9 @@ At P4 entry the server gains a `SegmentSource` hook (a trait with a no-op defaul
    in E's library with that source.
    - Segments: the content of `tool` and `user` messages at or above 1,024
      tokens. The template puts a special token on both sides of message content
-     (T:76), so the content tokenizes the same alone as in place.
+     (T:76), and the server tokenizes message text as its own segment with
+     special-token parsing off (Decision 11). The content therefore tokenizes
+     the same alone as in place, whatever it holds.
    - Key: sha256 of the exact content bytes from the request, plus the GGUF
      sha256 from the manifest, a framing id (`msg-content:v1`), and the codec.
      Never a path or mtime. A miss can never mount a different version of a file.
@@ -693,7 +734,7 @@ data; changing them needs Sam.
 ## Decisions (Sam, 2026-11-28)
 
 Each was put to Sam one at a time in session pyrrho with the options and the
-recommendation the draft carried; his choice is recorded as given.
+recommendation the draft carried; his choice is recorded as given (Decision 11 was made on the P1 review findings).
 
 1. **Where the server code lives:** in `Hellblazer/erisinky`, as `src/openai.rs`
    and an `inkling serve-openai` subcommand, for P1-P3. P4 draws cartridge code
@@ -730,9 +771,22 @@ recommendation the draft carried; his choice is recorded as given.
 10. **P4 scope:** deferred within this RDR (2026-11-28, after gate round 1
     finding S7). Entry conditions and the gate text are under Deferred:
     .ikv segment reuse (P4); Decision 9's tightened gates apply there.
+11. **P1 renderer rules (Sam, 2026-11-28, on review A and critique A of the P1
+    code; beads gj36.2.7, gj36.2.8):**
+    - JSON numbers keep their source text and print as Python does, so no value
+      is changed by a float conversion.
+    - A message's `name` is read and passed to the renderer, as T uses it
+      (T:52, T:65, T:103).
+    - The server tokenizes message text with special-token parsing off and
+      template text with it on, so control markers in content stay text. This
+      differs from llama.cpp's server default. The G1a reference tokenization
+      follows it.
+    - G1a gains a renderer-direct mode for the template branches that no HTTP
+      body reaches (image, audio, numeric effort, non-text parts).
 
 ## Revision History
 
 - 2026-11-28: Gate round 3 — PASSED (0 Critical, 11 Significant, 0 ship-blocker(s)); blob `6138bd6c42cc`; critique `qwen-coprocessor-stack_rdr/017-gate-critique-2026-11-28-r3`.
 - 2026-11-28: Accepted (Sam). Residual dispositions: N3 -> qwen-coprocessor-stack-akqn; S2, S6, RUSTFLAGS literal equality, add-source-build inputs -> qwen-coprocessor-stack-dogv; S3a, S3b, S5 -> qwen-coprocessor-stack-ht6q; S4 -> qwen-coprocessor-stack-z7dk; FC1 -> qwen-coprocessor-stack-z5od; FC2 -> qwen-coprocessor-stack-z33i.
 - 2026-11-28: Amended (Sam): laptop-only. Decision 3, item 2, G2a, the P2 entry condition and Consequences now use two clean laptop builds instead of a hellmini rebuild; finding 017-research-16 added.
+- 2026-11-29: Amended (wording to match reviewed P1 code, Sam's standing grant). Sections changed: Context (The chat template (T)), Decision item 1 (renderer, prefix reuse), Approach P1 (G1a, G1b), Key discoveries, Deferred item 6 (Segments), Decisions (11 added). Finding 017-research-17.
