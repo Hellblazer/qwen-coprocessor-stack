@@ -299,6 +299,11 @@ print(runtimes + "/erisinky-" + entry["files"][0]["sha256"][:12].lower() + "/ink
   fi
   INKLING_EXE="$out"
 }
+# The install path must be .../erisinky-<hex>/inkling, the shape INKLING_PAT keys on: a server started from
+# anywhere else could be neither seen nor reaped by this script.
+inkling_exe_shape_ok(){
+  printf '%s' "$INKLING_EXE" | grep -Eq '/erisinky-[0-9a-f]+/inkling$'
+}
 # RDR-016 gate for inkling-mac: the binary is a file of INKLING_MANIFEST_ID and hashes to its manifested
 # sha256 (small, so it is hashed at every spawn); the GGUF is a file of INKLING_GGUF_ID at its manifested
 # size (never hashed here: 17 GB). The count of 2 is the non-vacuity assert, as in coder_prov_ok.
@@ -306,7 +311,7 @@ inkling_prov_ok(){
   local n=0 sz rc
   PROV_REASON=""
   inkling_resolve_bin || return 1
-  printf '%s' "$INKLING_EXE" | grep -Eq '/erisinky-[0-9a-f]+/inkling$' \
+  inkling_exe_shape_ok \
     || { PROV_REASON="$INKLING_EXE is not under an erisinky-<hex>/ install directory (INKLING_PAT could not see the server)"; return 1; }
   [ -f "$INKLING_EXE" ] || { PROV_REASON="missing $INKLING_EXE"; return 1; }
   py_bounded "$PROV" check-path "$INKLING_EXE" --manifest "$PROV_MANIFEST" --host mac --id "$INKLING_MANIFEST_ID" --verify-sha256 \
@@ -357,10 +362,10 @@ start_inkling(){
   local other
   if ! inkling_prov_ok; then
     if [ "$PROVENANCE_ENFORCE" = 0 ]; then
-      if [ -x "$INKLING_EXE" ] && [ -f "$INKLING_GGUF" ]; then
+      if [ -x "$INKLING_EXE" ] && [ -f "$INKLING_GGUF" ] && inkling_exe_shape_ok; then
         log "PROVENANCE BYPASS (QWEN_PROVENANCE_ENFORCE=0): $PROV_REASON — launching inkling-mac anyway"
       else
-        inkling_refuse gate "$PROV_REASON (QWEN_PROVENANCE_ENFORCE=0 cannot launch what is not there)"; return 0
+        inkling_refuse gate "$PROV_REASON (QWEN_PROVENANCE_ENFORCE=0 cannot launch what is not there, or a server INKLING_PAT could not see or reap)"; return 0
       fi
     else
       inkling_refuse gate "$PROV_REASON (fix the manifest: /qwen-stack:provenance; or QWEN_PROVENANCE_ENFORCE=0 to bypass, logged)"; return 0
@@ -397,21 +402,32 @@ inkling_tick(){
     ensure_mlx 8086 inkling-mac INKLING_PID INKLING_DEADLINE start_inkling "$INKLING_MIN_FREE_GB" inkling_up
   fi
 }
+# inkling_health_code: the HTTP status of /health (200 serving, 503 loading), 000 when nothing answers.
+inkling_health_code(){
+  curl -s -o /dev/null --max-time 5 -w '%{http_code}' http://localhost:8086/health 2>/dev/null
+}
 # A server that outlived the previous keepalive may be mid-request, where the readiness completion
-# cannot answer. Adopt it with a fresh load budget, but only when the process listening on :8086 is one
-# INKLING_PAT recognises: a healthy server of some other kind on that port is not ours to track.
+# cannot answer, or still loading (/health answers 503 until the model is in): a restart mid-load must
+# not leave it untracked, because the probe-failure streak would then reap it. Adopt it with a fresh load
+# budget, as coder-mac does through /v1/models. Only when the process listening on :8086 is one INKLING_PAT
+# recognises: some other server on that port is not ours to track.
 inkling_adopt(){
-  local listener
+  local listener code
   [ "$INKLING_ENABLED" = 1 ] || return 0
-  uph 8086 || return 0
   listener=$(lsof -tiTCP:8086 -sTCP:LISTEN 2>/dev/null | head -1)
+  [ -n "$listener" ] || return 0
   case " $(pgrep -f "$INKLING_PAT" 2>/dev/null | tr '\n' ' ') " in
-    *" ${listener:-none} "*) ;;
-    *) log "something other than inkling-mac answers :8086 (listener ${listener:-unknown}) — not adopting"; return 0 ;;
+    *" $listener "*) ;;
+    *) log "something other than inkling-mac holds :8086 (listener $listener) — not adopting"; return 0 ;;
+  esac
+  code=$(inkling_health_code)
+  case "$code" in
+    200) log "inkling-mac already serving (pid $listener) — adopting; readiness budget ${LOAD_BUDGET}s" ;;
+    503) log "inkling-mac already loading (pid $listener, /health 503) — adopting; load budget ${LOAD_BUDGET}s" ;;
+    *)   log "inkling-mac listener $listener answers /health with ${code:-nothing} — not adopting"; return 0 ;;
   esac
   INKLING_PID=$listener
   INKLING_DEADLINE=$(( $(date +%s) + LOAD_BUDGET ))
-  log "inkling-mac already serving (pid $INKLING_PID) — adopting; readiness budget ${LOAD_BUDGET}s"
 }
 inkling_shutdown(){
   if [ "$INKLING_ENABLED" = 1 ]; then reap_pat "$INKLING_PAT" inkling-mac; fi

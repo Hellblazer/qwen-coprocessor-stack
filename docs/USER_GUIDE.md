@@ -869,14 +869,16 @@ What the slot does:
   is checked by manifested size only (never hashed at spawn), and both must pass.
   A missing file, a wrong size, a changed byte or an unknown id logs `REFUSING`
   and leaves the slot down. `QWEN_PROVENANCE_ENFORCE=0` logs `PROVENANCE BYPASS`
-  and launches anyway, but not when there is no binary or GGUF to run.
+  and launches anyway, but not when there is no binary or GGUF to run, or the
+  binary is outside an `erisinky-<hex>/` directory (the pattern could not see it).
 - **One engine at a time.** While any other `inkling` engine process runs (a CLI
   run, a bench out of a build tree) the slot refuses with `REFUSING ... another
   inkling engine is running (pid N)`.
 - **Reap and adopt by one pattern.** The slot's processes are found by
   `.*/erisinky-[0-9a-f]+/inkling serve-openai .*--port 8086( |$)`: any install
   directory, port 8086 only. A server that outlived the previous keepalive is
-  adopted; a shutdown reaps it.
+  adopted, serving or still loading (`/health` 200 or 503), when the pattern
+  recognises its process; a shutdown reaps it.
 - **Memory floor.** A respawn is deferred, with a log line, while reclaimable
   RAM is under `INKLING_MIN_FREE_GB` (default 27: 16.3 weights, 4 parked-context
   cap, 1.6 prefill scratch, 4 KV at 128K, 0.5 checkpoints).

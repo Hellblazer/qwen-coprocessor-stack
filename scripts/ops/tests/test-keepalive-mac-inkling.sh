@@ -22,8 +22,8 @@ hasnt()  { if grep -qF -- "$2" "$3" 2>/dev/null; then echo "FAIL $1: [$2] found 
 
 # --- extract -------------------------------------------------------------------------------
 : > "$tmp/fns.sh"
-for f in py_bounded inkling_prov_timeout inkling_resolve_bin inkling_prov_ok inkling_other_engine inkling_refuse \
-         inkling_up start_inkling inkling_tick inkling_adopt inkling_shutdown; do
+for f in py_bounded inkling_prov_timeout inkling_resolve_bin inkling_exe_shape_ok inkling_prov_ok inkling_other_engine inkling_refuse \
+         inkling_up start_inkling inkling_tick inkling_health_code inkling_adopt inkling_shutdown; do
   sed -n "/^$f(){\$/,/^}\$/p" "$ka" >> "$tmp/fns.sh"
   grep -q "^$f(){\$" "$tmp/fns.sh" || { echo "FAIL: $f not found in $ka"; exit 1; }
 done
@@ -79,7 +79,8 @@ chmod +x "$tmp/stub-inkling"
 PYTHON=$(command -v python3)
 PROV="$REPO_ROOT/scripts/ops/provenance/provenance.py"
 PROV_MANIFEST="$tmp/MANIFEST.json"
-read -r BINSHA12 GGUF_SIZE < <("$PYTHON" - "$REPO_ROOT/models/MANIFEST.json" "$PROV_MANIFEST" "$tmp/stub-inkling" <<'EOF'
+# The fixture script goes to a file first: a heredoc inside < <(...) is mis-parsed by /bin/bash 3.2 (launchd's shell).
+cat > "$tmp/mkfix.py" <<'EOF'
 import hashlib, json, sys
 real, out, binary = sys.argv[1:]
 sha = hashlib.sha256(open(binary, "rb").read()).hexdigest()
@@ -90,7 +91,10 @@ fake = {"id": "erisinky@abcdef012345", "kind": "runtime", "status": "verified", 
 json.dump({"schema_version": 1, "artifacts": [fake, gguf]}, open(out, "w"))
 print(sha[:12], gguf["files"][0]["size"])
 EOF
-)
+fixout=$("$PYTHON" "$tmp/mkfix.py" "$REPO_ROOT/models/MANIFEST.json" "$PROV_MANIFEST" "$tmp/stub-inkling")
+read -r BINSHA12 GGUF_SIZE <<EOF
+$fixout
+EOF
 [ -n "${BINSHA12:-}" ] && [ "${GGUF_SIZE:-0}" -gt 0 ] || { echo "FAIL: fixture build produced nothing (vacuous run)"; exit 1; }
 RT="$HOME/.qwen-coprocessor-stack/runtimes"
 mkbin() { rm -rf "$RT"; mkdir -p "$RT/erisinky-$BINSHA12"; cp "$tmp/stub-inkling" "$RT/erisinky-$BINSHA12/inkling"; }
@@ -259,6 +263,13 @@ has "the bypass still refuses when there is no binary to run" "REFUSING to launc
 expect "and spawns nothing" 0 "$([ -f "$STUB_OUT" ] && echo 1 || echo 0)"
 INKLING_MANIFEST_ID="erisinky@abcdef012345"
 
+# under the bypass an INKLING_BIN outside erisinky-<hex>/ is refused: INKLING_PAT could not see or reap that server
+reset; PROVENANCE_ENFORCE=0; INKLING_BIN="$tmp/elsewhere/inkling"; mkdir -p "$tmp/elsewhere"; cp "$tmp/stub-inkling" "$INKLING_BIN"; start_inkling; wait 2>/dev/null
+has "the bypass refuses a binary outside erisinky-<hex>/" "REFUSING to launch inkling-mac" "$LOGF"
+hasnt "and does not log a bypass" "PROVENANCE BYPASS" "$LOGF"
+expect "and spawns nothing" 0 "$([ -f "$STUB_OUT" ] && echo 1 || echo 0)"
+INKLING_BIN=""
+
 # one engine at a time: refuse while any other inkling engine runs, bypass or not
 reset; PGREP_ALL="501 4242"; PGREP_OURS="501"; start_inkling
 has "another engine logs REFUSING" "REFUSING to launch inkling-mac — another inkling engine is running (pid 4242)" "$LOGF"
@@ -293,14 +304,17 @@ guard_single() { CALLS="$CALLS|guard:$*"; }
 ensure_mlx()   { CALLS="$CALLS|ensure:$*"; }
 reap_pat()     { CALLS="$CALLS|reap:$*"; }
 uph()          { CALLS="$CALLS|uph:$*"; [ "${SERVING:-0}" = 1 ]; }
-lsof()         { echo 4711; }
+LISTENER=4711; HCODE=200; rm -f "$tmp/probes"
+lsof()         { echo x >> "$tmp/probes"; [ -z "$LISTENER" ] || echo "$LISTENER"; }
+curl()         { echo x >> "$tmp/probes"; case "$*" in *http://localhost:8086/health*) printf "%s" "$HCODE" ;; *) return 7 ;; esac; }
 pgrep()        { CALLS="$CALLS|pgrep:$*"; [ "${ALIVE:-0}" = 1 ] || return 1; [ -z "${PGREP_OUT:-}" ] || echo $PGREP_OUT; return 0; }
 INKLING_OFF_FILE="$tmp/inkling-mac.off"; rm -f "$INKLING_OFF_FILE"
 SERVING=0; ALIVE=0
 
 INKLING_ENABLED=0; CALLS=""; INKLING_PID=0
-inkling_tick; inkling_shutdown; SERVING=1; ALIVE=1; inkling_adopt; touch "$INKLING_OFF_FILE"; inkling_tick; rm -f "$INKLING_OFF_FILE"
+inkling_tick; inkling_shutdown; SERVING=1; ALIVE=1; PGREP_OUT=4711; inkling_adopt; touch "$INKLING_OFF_FILE"; inkling_tick; rm -f "$INKLING_OFF_FILE"
 expect "INKLING_ENABLED=0: tick, shutdown and adopt touch nothing (no pgrep, no reap, no probe)" "" "$CALLS"
+expect "INKLING_ENABLED=0: no lsof and no /health request either" 0 "$([ -f "$tmp/probes" ] && echo 1 || echo 0)"
 expect "INKLING_ENABLED=0: no pid adopted" 0 "$INKLING_PID"
 SERVING=0; ALIVE=0
 
@@ -314,17 +328,29 @@ expect "off-file, running: reaps by INKLING_PAT and does not ensure" "|pgrep:-f 
 expect "off-file reap clears pid and deadline" "0/0" "$INKLING_PID/$INKLING_DEADLINE"
 rm -f "$INKLING_OFF_FILE"; ALIVE=0
 
-SERVING=1; ALIVE=1; PGREP_OUT=4711; INKLING_PID=0; INKLING_DEADLINE=0; CALLS=""; inkling_adopt
-expect "enabled, a server already on :8086: adopted with its pid" 4711 "$INKLING_PID"
+ALIVE=1; PGREP_OUT=4711; LISTENER=4711; HCODE=200; INKLING_PID=0; INKLING_DEADLINE=0; rlog; inkling_adopt
+expect "enabled, a serving server (/health 200) on :8086: adopted with its pid" 4711 "$INKLING_PID"
 expect "adoption arms a readiness budget" 1 "$([ "$INKLING_DEADLINE" -gt "$(date +%s)" ] && echo 1 || echo 0)"
 has "adoption is logged" "inkling-mac already serving (pid 4711)" "$LOGF"
-PGREP_OUT=999; INKLING_PID=0; rlog; inkling_adopt
-expect "a listener INKLING_PAT does not recognise is not adopted" 0 "$INKLING_PID"
-has "and says so" "something other than inkling-mac answers :8086" "$LOGF"
-PGREP_OUT=""; INKLING_PID=0; inkling_adopt
+HCODE=503; INKLING_PID=0; INKLING_DEADLINE=0; rlog; inkling_adopt
+expect "a server still loading (/health 503) is adopted too (a restart mid-load must not reap it)" 4711 "$INKLING_PID"
+expect "and gets the load deadline, as coder gets through /v1/models" 1 "$([ "$INKLING_DEADLINE" -gt "$(( $(date +%s) + LOAD_BUDGET - 5 ))" ] && echo 1 || echo 0)"
+has "the loading adoption is logged" "inkling-mac already loading (pid 4711, /health 503)" "$LOGF"
+HCODE=000; INKLING_PID=0; INKLING_DEADLINE=0; rlog; inkling_adopt
+expect "a recognised listener that does not answer /health is not adopted" 0 "$INKLING_PID"
+HCODE=500; INKLING_PID=0; inkling_adopt
+expect "a recognised listener answering /health 500 is not adopted" 0 "$INKLING_PID"
+for HCODE in 200 503; do
+  PGREP_OUT=999; INKLING_PID=0; INKLING_DEADLINE=0; rlog; inkling_adopt
+  expect "a listener INKLING_PAT does not recognise is not adopted (/health $HCODE)" "0/0" "$INKLING_PID/$INKLING_DEADLINE"
+  has "and says so (/health $HCODE)" "something other than inkling-mac holds :8086" "$LOGF"
+done
+HCODE=200; PGREP_OUT=""; INKLING_PID=0; inkling_adopt
 expect "a listener with no inkling process at all is not adopted" 0 "$INKLING_PID"
-SERVING=0; PGREP_OUT=4711; INKLING_PID=0; CALLS=""; inkling_adopt
+LISTENER=""; PGREP_OUT=4711; INKLING_PID=0; rlog; inkling_adopt
 expect "enabled, nothing on :8086: nothing adopted" 0 "$INKLING_PID"
+hasnt "and nothing is logged" "adopt" "$LOGF"
+LISTENER=4711
 CALLS=""; inkling_shutdown
 expect "enabled shutdown reaps by INKLING_PAT" "|reap:$INKLING_PAT inkling-mac" "$CALLS"
 INKLING_ENABLED=0
