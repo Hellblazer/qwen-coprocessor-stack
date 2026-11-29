@@ -11,15 +11,23 @@ Run: python3 -m unittest discover -s scripts/ops/provenance/tests
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
+import http.client
 import io
 import json
+import os
+import shutil
+import subprocess
 import sys
 import tarfile
 import tempfile
+import threading
+import time
 import unittest
 import zipfile
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -4059,6 +4067,788 @@ class SelfBuiltSchemaTests(ProvenanceTestCase):
                 self.assertNotIn("build", entry)
         print(f"self-built entries examined in the real manifest: {examined}")
         self.assertEqual(self.run_main(["validate"]), 0)
+
+
+class HttpGetJsonTimeoutTests(ProvenanceTestCase):
+    """`_http_get_json` keeps add-runtime's behaviour unless a caller passes a timeout."""
+
+    def _route(self, path: str, body: bytes = b"{}") -> str:
+        self.server.routes[path] = lambda: Response(200, {}, body)
+        return f"{self.server.base_url}{path}"
+
+    def test_no_timeout_argument_means_urlopen_gets_none(self) -> None:
+        url = self._route("/timeout-default")
+        real = prov.urllib.request.urlopen
+        with mock.patch.object(prov.urllib.request, "urlopen", wraps=real) as spy:
+            self.assertEqual(prov._http_get_json(url, {}), {})
+        self.assertEqual(len(spy.call_args_list), 1)
+        self.assertNotIn("timeout", spy.call_args.kwargs)
+
+    def test_timeout_argument_reaches_urlopen(self) -> None:
+        url = self._route("/timeout-passed")
+        real = prov.urllib.request.urlopen
+        with mock.patch.object(prov.urllib.request, "urlopen", wraps=real) as spy:
+            prov._http_get_json(url, {}, timeout=7)
+        self.assertEqual(spy.call_args.kwargs.get("timeout"), 7)
+
+
+class RustflagsNormalizeTests(unittest.TestCase):
+    """RUSTFLAGS are compared by meaning (remap targets, link args), never as a string (dogv)."""
+
+    A = "--remap-path-prefix=/Users/a/wt=/build/erisinky --remap-path-prefix=/Users/a/.cargo=/cargo -C link-arg=-Wl,-S"
+    B = "--remap-path-prefix=/private/tmp/other/checkout=/build/erisinky --remap-path-prefix=/opt/cargo-home=/cargo -C link-arg=-Wl,-S"
+
+    def test_different_source_sides_with_same_targets_compare_equal(self) -> None:
+        self.assertNotEqual(self.A, self.B)
+        self.assertEqual(prov.normalize_rustflags(self.A), prov.normalize_rustflags(self.B))
+        self.assertTrue(prov.rustflags_equivalent(self.A, self.B))
+
+    def test_different_targets_compare_unequal(self) -> None:
+        other = self.B.replace("=/cargo", "=/elsewhere")
+        self.assertFalse(prov.rustflags_equivalent(self.A, other))
+
+    def test_different_link_args_compare_unequal(self) -> None:
+        self.assertFalse(prov.rustflags_equivalent(self.A, self.A.replace("-Wl,-S", "-Wl,-x")))
+
+    def test_order_and_spelling_do_not_matter(self) -> None:
+        spelled = (
+            "-Clink-arg=-Wl,-S --remap-path-prefix /Users/z/.cargo=/cargo --remap-path-prefix=/Users/z/wt=/build/erisinky"
+        )
+        self.assertTrue(prov.rustflags_equivalent(self.A, spelled))
+
+    def test_remap_splits_on_the_last_equals(self) -> None:
+        norm = prov.normalize_rustflags("--remap-path-prefix=/Users/a=b/wt=/build/erisinky")
+        self.assertEqual(norm.remap_targets, ("/build/erisinky",))
+
+    def test_split_is_on_the_space_character_only_like_cargo(self) -> None:
+        # cargo 1.95.0 splits RUSTFLAGS on the ASCII space and nothing else. Runs of spaces, and
+        # leading or trailing ones, give the same tokens as single spaces.
+        single = prov.normalize_rustflags("--remap-path-prefix=/a=/build/erisinky -C link-arg=-Wl,-S")
+        spaced = prov.normalize_rustflags("  --remap-path-prefix=/a=/build/erisinky   -C  link-arg=-Wl,-S  ")
+        self.assertEqual(spaced, single)
+        self.assertEqual(single.remap_targets, ("/build/erisinky",))
+        self.assertEqual(single.link_args, ("-Wl,-S",))
+
+    def test_other_whitespace_and_control_characters_are_refused_and_named(self) -> None:
+        # Cargo does not split on these, so rustc would get one argument that holds them: nothing
+        # remapped, nothing stripped. Tab, newline, CR, VT, FF, US, NUL, DEL, NBSP, em space.
+        for sep in ("\t", "\n", "\r", "\x0b", "\x0c", "\x1f", "\x00", "\x7f", "\xa0", "\u2003"):
+            with self.subTest(sep=sep):
+                with self.assertRaises(prov.ProvenanceError) as cm:
+                    prov.normalize_rustflags(f"--remap-path-prefix=/a=/build/erisinky{sep}-C link-arg=-Wl,-S")
+                self.assertIn(repr(f"--remap-path-prefix=/a=/build/erisinky{sep}-C"), str(cm.exception))
+                self.assertIn("whitespace or control character", str(cm.exception))
+
+    def test_trailing_newline_is_refused(self) -> None:
+        with self.assertRaises(prov.ProvenanceError):
+            prov.normalize_rustflags("--remap-path-prefix=/a=/build/erisinky -C link-arg=-Wl,-S\n")
+
+    def test_codegen_spellings_are_equivalent(self) -> None:
+        self.assertEqual(prov.normalize_rustflags("-Clink-arg=-Wl,-S"), prov.normalize_rustflags("-C link-arg=-Wl,-S"))
+        self.assertEqual(prov.normalize_rustflags("-Cfoo=1"), prov.normalize_rustflags("-C foo=1"))
+
+    def test_quote_and_backslash_tokens_are_refused_and_named(self) -> None:
+        # shlex would strip these quotes; cargo passes them to rustc and ld literally, so a quoted
+        # flag is not the flag it looks like.
+        for tok in (
+            "'-Wl,-S'",
+            "-Wl,-S\"",
+            "--remap-path-prefix='/a=/build/erisinky'",
+            "--remap-path-prefix=/a=/build/erisinky\\",
+            "link-arg=\"-Wl,-S\"",
+        ):
+            with self.subTest(tok=tok):
+                with self.assertRaises(prov.ProvenanceError) as cm:
+                    prov.normalize_rustflags(f"-C link-arg=-Wl,-S {tok}")
+                self.assertIn(repr(tok), str(cm.exception))
+                self.assertIn("quote or backslash", str(cm.exception))
+
+    def test_quoted_link_arg_in_the_spaced_spelling_is_refused(self) -> None:
+        with self.assertRaises(prov.ProvenanceError) as cm:
+            prov.normalize_rustflags("-C link-arg='-Wl,-S'")
+        self.assertIn("\"link-arg='-Wl,-S'\"", str(cm.exception))
+
+    def test_unrecognised_flags_are_reported_not_dropped(self) -> None:
+        norm = prov.normalize_rustflags(self.A + " -C opt-level=3 -C target-cpu=native")
+        self.assertEqual(norm.other, ("-C opt-level=3", "-C target-cpu=native"))
+        self.assertEqual(norm.link_args, ("-Wl,-S",))
+
+    def test_malformed_input_is_refused(self) -> None:
+        for bad in (
+            "--remap-path-prefix",  # no value
+            "--remap-path-prefix=nosep",  # no FROM=TO
+            "--remap-path-prefix==/build/erisinky",  # empty FROM
+            "--remap-path-prefix=/x=",  # empty TO
+            "-C",  # no codegen option
+            "-C link-arg=",  # empty link arg
+            "'unterminated",  # shlex error
+        ):
+            with self.subTest(bad=bad):
+                with self.assertRaises(prov.ProvenanceError):
+                    prov.normalize_rustflags(bad)
+
+
+@unittest.skipIf(
+    sys.version_info < (3, 11),
+    "add-source-build reads rust-toolchain.toml with tomllib (3.11+); the 3.12 CI leg runs these",
+)
+class SourceBuildTests(ProvenanceTestCase):
+    """`add-source-build` (RDR-017 item 2, bead gj36.3.4).
+
+    The worktree is a throwaway git repo; the GitHub commit route is the shared FakeServer; the
+    manifest is a temp file. Every refusal asserts its own message (a bare rc 1 passes for any
+    unrelated failure) and that the manifest and its directory are exactly as they were.
+    """
+
+    REPO = "Hellblazer/erisinky"
+    BINARY = b"FAKE-MACH-O-INKLING-SOURCE-BUILD-" * 64
+    FLAGS = (
+        "--remap-path-prefix=/Users/fixture/wt=/build/erisinky "
+        "--remap-path-prefix=/Users/fixture/.cargo=/cargo -C link-arg=-Wl,-S"
+    )
+    TOOLCHAIN = '[toolchain]\nchannel = "1.95.0"\n'
+    RUSTC_VV = (
+        "rustc 1.95.0 (59807616e 2026-04-14)\nbinary: rustc\ncommit-hash: 59807616e\n"
+        "commit-date: 2026-04-14\nhost: aarch64-apple-darwin\nrelease: 1.95.0\nLLVM version: 21.1.0"
+    )
+    BUILD_COMMAND = "cargo build --release --locked --offline --target-dir /tmp/erisinky-build/target"
+
+    def setUp(self) -> None:
+        td = tempfile.TemporaryDirectory()
+        self.addCleanup(td.cleanup)
+        self.tmp = Path(td.name)
+        self.wt = self.tmp / "wt"
+        self.commit = self.make_worktree(self.wt)
+        self.binary = self.tmp / "inkling"
+        self.binary.write_bytes(self.BINARY)
+        self.out = self.tmp / "out"
+        self.out.mkdir()
+        self.manifest = str(self.out / "MANIFEST.json")
+        Path(self.manifest).write_text(json.dumps({"schema_version": 1, "artifacts": []}, indent=2) + "\n")
+        self.register_commit(self.commit)
+
+    # -- fixtures -----------------------------------------------------------
+
+    def git(self, cwd: Path, *argv: str) -> str:
+        env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        env.update(
+            GIT_CONFIG_GLOBAL=os.devnull,
+            GIT_CONFIG_NOSYSTEM="1",
+            GIT_AUTHOR_NAME="t",
+            GIT_AUTHOR_EMAIL="t@example.invalid",
+            GIT_COMMITTER_NAME="t",
+            GIT_COMMITTER_EMAIL="t@example.invalid",
+            GIT_AUTHOR_DATE="2026-01-01T00:00:00Z",
+            GIT_COMMITTER_DATE="2026-01-01T00:00:00Z",
+        )
+        proc = subprocess.run(
+            ["git", "-C", str(cwd), "-c", "commit.gpgsign=false", *argv],
+            capture_output=True, text=True, check=True, env=env,
+        )
+        return proc.stdout.strip()
+
+    def make_worktree(self, path: Path, toolchain: str | None = None, files: dict[str, str] | None = None) -> str:
+        """A repo with one commit; the commit is unique per test (marker file) so route state never leaks."""
+        path.mkdir()
+        self.git(path, "init", "-q")
+        (path / "marker.txt").write_text(self.id())
+        tc = self.TOOLCHAIN if toolchain is None else toolchain
+        if tc != "":
+            (path / "rust-toolchain.toml").write_text(tc)
+        for name, text in (files or {}).items():
+            (path / name).write_text(text)
+        self.git(path, "add", "-A")
+        self.git(path, "commit", "-q", "-m", "fixture")
+        return self.git(path, "rev-parse", "HEAD")
+
+    def register_commit(self, sha: str, repo: str | None = None, body: dict | None = None) -> None:
+        payload = json.dumps({"sha": sha} if body is None else body).encode()
+        self.server.routes[f"/repos/{repo or self.REPO}/commits/{sha}"] = (
+            lambda b=payload: (lambda: Response(200, {}, b))
+        )()
+
+    def facts(self, **over) -> dict:
+        base = {
+            "host": "fixture-mac",
+            "commit": self.commit,
+            "clean": True,
+            "rustc_vV": self.RUSTC_VV,
+            "cargo_V": "cargo 1.95.0 (f2d3ce0bd 2026-03-21)",
+            "cargo_lock_sha256": "c" * 64,
+            "rustflags": self.FLAGS,
+            "target_dir": "/tmp/erisinky-build/target",
+            "erisinky_commit": self.commit,
+            "macos_sdk": "26.2",
+            "ld_v": "@(#)PROGRAM:ld PROJECT:ld-1230.1",
+            "clt_pkg_version": "26.2.0.0.1.1764812424",
+            "binary": {
+                "path": "/tmp/erisinky-build/target/release/inkling",
+                "sha256": hashlib.sha256(self.BINARY).hexdigest(),
+                "size": len(self.BINARY),
+            },
+        }
+        base.update(over)
+        return base
+
+    def argv(self, *, facts=None, commit=None, repo=None, worktree=None, binary=None, extra=()) -> list[str]:
+        facts_path = self.tmp / "facts.json"
+        facts_path.write_text(facts if isinstance(facts, str) else json.dumps(self.facts() if facts is None else facts))
+        return [
+            "add-source-build",
+            "--repo", repo or self.REPO,
+            "--commit", commit or self.commit,
+            "--worktree", str(worktree or self.wt),
+            "--binary", str(binary or self.binary),
+            "--facts", str(facts_path),
+            "--build-command", self.BUILD_COMMAND,
+            "--host", "mac",
+            "--manifest", self.manifest,
+            "--allowlist", REAL_ALLOWLIST,
+            "--gh-api-base", self.server.base_url,
+            *extra,
+        ]
+
+    def snapshot(self) -> tuple[bytes, list[str]]:
+        return Path(self.manifest).read_bytes(), sorted(os.listdir(self.out))
+
+    def assertRefuses(self, needle: str, **kw) -> str:
+        before = self.snapshot()
+        with self.assertLogs("provenance", level="ERROR") as cm:
+            rc = self.run_main(self.argv(**kw))
+        text = "\n".join(cm.output)
+        self.assertEqual(rc, 1, text)
+        self.assertIn("refusing:", text)
+        self.assertIn(needle, text)
+        self.assertEqual(self.snapshot(), before, "a refused add-source-build must not touch the manifest")
+        return text
+
+    def run_ok(self, **kw) -> dict:
+        rc = self.run_main(self.argv(**kw))
+        self.assertEqual(rc, 0)
+        return json.loads(Path(self.manifest).read_text())
+
+    # -- the passing case ---------------------------------------------------
+
+    def test_valid_build_is_recorded_and_the_manifest_validates(self) -> None:
+        manifest = self.run_ok(extra=("--notes", "fixture build"))
+        self.assertEqual(len(manifest["artifacts"]), 1)
+        entry = manifest["artifacts"][0]
+        self.assertRegex(entry.pop("verified_at"), r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$")
+        binsha = hashlib.sha256(self.BINARY).hexdigest()
+        self.assertEqual(
+            entry,
+            {
+                "id": f"erisinky@{self.commit[:12]}",
+                "kind": "runtime",
+                "status": "verified",
+                "source": {"host": "local", "repo": self.REPO, "revision": self.commit},
+                "format": "binary",
+                "trust_tier": "self-built",
+                "build": {
+                    "repo": self.REPO,
+                    "commit": self.commit,
+                    "commit12": self.commit[:12],
+                    "rustc_vV": self.RUSTC_VV,
+                    "cargo_V": "cargo 1.95.0 (f2d3ce0bd 2026-03-21)",
+                    "cargo_lock_sha256": "c" * 64,
+                    "remap_targets": ["/build/erisinky", "/cargo"],
+                    "link_args": ["-Wl,-S"],
+                    "target_dir": "/tmp/erisinky-build/target",
+                    "build_command": self.BUILD_COMMAND,
+                    "build_env": {"ERISINKY_COMMIT": self.commit},
+                    "macos_sdk": "26.2",
+                    "ld_v": "@(#)PROGRAM:ld PROJECT:ld-1230.1",
+                    "clt_pkg_version": "26.2.0.0.1.1764812424",
+                    "reproduced_on": ["fixture-mac"],
+                },
+                "files": [
+                    {"path": f"erisinky-{binsha[:12]}/inkling", "sha256": binsha, "size": len(self.BINARY)}
+                ],
+                "verified_on": ["mac"],
+                "notes": "fixture build",
+            },
+        )
+        # The two shared checks, called directly on what was written.
+        allowlist = prov.load_allowlist(REAL_ALLOWLIST)
+        prov.check_self_built_entry(entry, allowlist)
+        self.assertEqual(prov.check_self_built_manifest(manifest["artifacts"]), [])
+        self.assertEqual(self.run_main(["validate", "--manifest", self.manifest, "--allowlist", REAL_ALLOWLIST]), 0)
+        self.assertEqual(sorted(os.listdir(self.out)), ["MANIFEST.json"], "no temp file may be left behind")
+
+    def test_build_host_paths_that_differ_record_the_same_targets(self) -> None:
+        other = (
+            "--remap-path-prefix=/private/tmp/some/other/checkout=/build/erisinky "
+            "--remap-path-prefix=/opt/home/cargo=/cargo -C link-arg=-Wl,-S"
+        )
+        manifest = self.run_ok(facts=self.facts(rustflags=other))
+        build = manifest["artifacts"][0]["build"]
+        self.assertEqual(build["remap_targets"], ["/build/erisinky", "/cargo"])
+        self.assertEqual(build["link_args"], ["-Wl,-S"])
+
+    def test_alternate_flag_spellings_are_accepted(self) -> None:
+        spelled = (
+            "--remap-path-prefix /Users/fixture/wt=/build/erisinky "
+            "--remap-path-prefix /Users/fixture/.cargo=/cargo -Clink-arg=-Wl,-S"
+        )
+        manifest = self.run_ok(facts=self.facts(rustflags=spelled))
+        self.assertEqual(manifest["artifacts"][0]["build"]["link_args"], ["-Wl,-S"])
+
+    def test_existing_entries_are_kept(self) -> None:
+        keep = {
+            "id": "keep-me", "kind": "model", "status": "verified",
+            "source": {"host": "huggingface", "repo": "Qwen/x", "revision": "0" * 40},
+            "format": "gguf", "trust_tier": "origin",
+            "files": [{"path": "a.gguf", "sha256": "1" * 64, "size": 1}], "verified_on": ["mac"],
+        }
+        Path(self.manifest).write_text(json.dumps({"schema_version": 1, "artifacts": [keep]}))
+        manifest = self.run_ok()
+        self.assertEqual([a["id"] for a in manifest["artifacts"]], ["keep-me", f"erisinky@{self.commit[:12]}"])
+        self.assertEqual(manifest["artifacts"][0], keep)
+
+    # -- refusal 1: repo not in source_repos ---------------------------------
+
+    def test_repo_not_in_source_repos_refused(self) -> None:
+        self.register_commit(self.commit, repo="someone/else")
+        self.assertRefuses("source_repos", repo="someone/else")
+
+    # -- refusal 2: commit shape, HEAD ----------------------------------------
+
+    def test_commit_not_40_hex_refused(self) -> None:
+        self.assertRefuses("40 lowercase hex", commit=self.commit[:12], facts=self.facts(commit=self.commit[:12]))
+
+    def test_uppercase_commit_refused(self) -> None:
+        up = self.commit.upper()
+        self.assertRefuses("40 lowercase hex", commit=up, facts=self.facts(commit=up))
+
+    def test_worktree_head_not_the_commit_refused(self) -> None:
+        (self.wt / "more.txt").write_text("later")
+        self.git(self.wt, "add", "-A")
+        self.git(self.wt, "commit", "-q", "-m", "later")
+        self.assertRefuses("HEAD", commit=self.commit)
+
+    def test_worktree_that_is_not_a_repo_refused(self) -> None:
+        plain = self.tmp / "plain"
+        plain.mkdir()
+        self.assertRefuses("HEAD", worktree=plain)
+
+    # -- refusal 3: dirty tree --------------------------------------------------
+
+    def test_modified_tracked_file_refused(self) -> None:
+        (self.wt / "marker.txt").write_text("edited")
+        self.assertRefuses("not clean")
+
+    def test_untracked_file_refused(self) -> None:
+        (self.wt / "stray.txt").write_text("untracked")
+        self.assertRefuses("not clean")
+
+    def test_worktree_that_is_a_subdirectory_of_a_repo_refused(self) -> None:
+        # HEAD is the commit and the tree is clean from inside it, but build-facts.sh requires the top level.
+        (self.wt / "sub").mkdir()
+        self.assertRefuses("top level", worktree=self.wt / "sub")
+
+    def test_worktree_reached_through_a_symlink_is_still_its_own_top_level(self) -> None:
+        link = self.tmp / "wt-link"
+        link.symlink_to(self.wt)
+        manifest = self.run_ok(worktree=link)
+        self.assertEqual(len(manifest["artifacts"]), 1)
+
+    def test_git_environment_cannot_redirect_the_worktree_checks(self) -> None:
+        # With GIT_DIR pointing at another repo, an unscrubbed `git -C <wt>` would read that
+        # repo's HEAD and refuse; the checks must read the worktree they were given.
+        decoy = self.tmp / "decoy"
+        self.assertNotEqual(self.make_worktree(decoy, files={"decoy.txt": "x"}), self.commit)
+        with mock.patch.dict(os.environ, {"GIT_DIR": str(decoy / ".git")}):
+            manifest = self.run_ok()
+        self.assertEqual(manifest["artifacts"][0]["build"]["commit"], self.commit)
+
+    # -- refusal 4: GitHub does not know the commit -------------------------------
+
+    def test_commit_missing_on_github_refused(self) -> None:
+        del self.server.routes[f"/repos/{self.REPO}/commits/{self.commit}"]
+        self.assertRefuses("GitHub")
+
+    def test_github_answering_another_sha_refused(self) -> None:
+        self.register_commit(self.commit, body={"sha": "f" * 40})
+        self.assertRefuses("GitHub")
+
+    def test_github_answering_200_with_a_body_that_is_not_json_refused(self) -> None:
+        self.server.routes[f"/repos/{self.REPO}/commits/{self.commit}"] = lambda: Response(200, {}, b"<html>not json</html>")
+        self.assertRefuses("GitHub")
+
+    def test_github_response_cut_short_refused(self) -> None:
+        # http.client.IncompleteRead is an HTTPException and not an OSError; FakeServer cannot cut a
+        # body short, so the fetch itself raises it.
+        with mock.patch.object(prov, "fetch_gh_commit", side_effect=http.client.IncompleteRead(b"{", 10)):
+            self.assertRefuses("GitHub")
+
+    def test_github_that_stalls_is_refused_after_the_timeout(self) -> None:
+        release = threading.Event()
+        self.addCleanup(release.set)
+
+        def stalled() -> Response:
+            release.wait(5)
+            return Response(200, {}, json.dumps({"sha": self.commit}).encode())
+
+        self.server.routes[f"/repos/{self.REPO}/commits/{self.commit}"] = stalled
+        start = time.monotonic()
+        with mock.patch.object(prov, "GH_COMMIT_TIMEOUT_S", 0.3):
+            text = self.assertRefuses("GitHub")
+        self.assertLess(time.monotonic() - start, 4.0, "the request must give up at its timeout, not wait for the server")
+        self.assertIn("timed out", text)
+
+    def test_github_timeout_is_what_the_command_passes(self) -> None:
+        seen = []
+        real = prov.fetch_gh_commit
+
+        def spy(base, repo, sha, headers, timeout=None):
+            seen.append(timeout)
+            return real(base, repo, sha, headers, timeout=timeout)
+
+        with mock.patch.object(prov, "fetch_gh_commit", spy):
+            self.run_ok()
+        self.assertEqual(seen, [prov.GH_COMMIT_TIMEOUT_S])
+        self.assertEqual(prov.GH_COMMIT_TIMEOUT_S, 30)
+
+    def test_manifest_changed_while_waiting_for_github_refused_and_the_other_write_kept(self) -> None:
+        other = {"schema_version": 1, "artifacts": [{"id": "written-meanwhile"}]}
+        payload = json.dumps({"sha": self.commit}).encode()
+
+        def racing() -> Response:
+            Path(self.manifest).write_text(json.dumps(other))
+            return Response(200, {}, payload)
+
+        self.server.routes[f"/repos/{self.REPO}/commits/{self.commit}"] = racing
+        with self.assertLogs("provenance", level="ERROR") as cm:
+            rc = self.run_main(self.argv())
+        self.assertEqual(rc, 1)
+        self.assertIn("changed", "\n".join(cm.output))
+        self.assertEqual(json.loads(Path(self.manifest).read_text()), other)
+        self.assertEqual(sorted(os.listdir(self.out)), ["MANIFEST.json"])
+
+    # -- refusal 5: rust-toolchain.toml at the commit -------------------------------
+
+    def _with_toolchain(self, toolchain: str) -> None:
+        shutil.rmtree(self.wt)
+        self.commit = self.make_worktree(self.wt, toolchain=toolchain)
+        self.register_commit(self.commit)
+
+    def test_toolchain_pinning_another_channel_refused(self) -> None:
+        self._with_toolchain('[toolchain]\nchannel = "1.94.0"\n')
+        self.assertRefuses("1.95.0")
+
+    def test_toolchain_file_missing_at_commit_refused(self) -> None:
+        self._with_toolchain("")
+        self.assertRefuses("rust-toolchain.toml not found at commit")
+
+    def test_toolchain_without_channel_refused(self) -> None:
+        self._with_toolchain('[toolchain]\ncomponents = ["clippy"]\n')
+        self.assertRefuses("pins channel None")
+
+    def test_toolchain_that_is_not_a_table_refused(self) -> None:
+        self._with_toolchain('toolchain = "1.95.0"\n')
+        self.assertRefuses("pins channel None")
+
+    def test_toolchain_that_is_not_toml_refused(self) -> None:
+        self._with_toolchain("[toolchain\nchannel = ")
+        self.assertRefuses("is not valid TOML")
+
+    def test_a_working_tree_edit_of_the_toolchain_file_does_not_hide_the_committed_pin(self) -> None:
+        # Committed at 1.94.0, then the file is "fixed" in the working tree: the tree is dirty,
+        # so the dirt is refused. Once the edit is reverted the committed 1.94.0 is refused.
+        self._with_toolchain('[toolchain]\nchannel = "1.94.0"\n')
+        (self.wt / "rust-toolchain.toml").write_text(self.TOOLCHAIN)
+        text = self.assertRefuses("not clean")
+        self.assertNotIn("1.94.0", text)
+        # Reset the tree: now the committed 1.94.0 must be what is refused.
+        self.git(self.wt, "checkout", "--", "rust-toolchain.toml")
+        self.assertRefuses("1.94.0")
+
+    # -- refusal 6: rustc in the facts -----------------------------------------------
+
+    def test_facts_rustc_other_version_refused(self) -> None:
+        old = self.RUSTC_VV.replace("1.95.0", "1.94.1")
+        self.assertRefuses("1.95.0", facts=self.facts(rustc_vV=old))
+
+    def test_facts_rustc_banner_disagreeing_with_release_line_refused(self) -> None:
+        mixed = self.RUSTC_VV.replace("rustc 1.95.0 (", "rustc 1.94.1 (")
+        self.assertRefuses("1.95.0", facts=self.facts(rustc_vV=mixed))
+
+    def test_facts_rustc_release_line_disagreeing_with_banner_refused(self) -> None:
+        mixed = self.RUSTC_VV.replace("release: 1.95.0", "release: 1.94.1")
+        self.assertRefuses("1.95.0", facts=self.facts(rustc_vV=mixed))
+
+    def test_facts_rustc_nightly_of_the_pinned_number_refused(self) -> None:
+        nightly = self.RUSTC_VV.replace("rustc 1.95.0 (", "rustc 1.95.0-nightly (").replace(
+            "release: 1.95.0", "release: 1.95.0-nightly"
+        )
+        self.assertRefuses("1.95.0", facts=self.facts(rustc_vV=nightly))
+
+    # -- refusals 7-9: RUSTFLAGS ---------------------------------------------------------
+
+    def test_rustflags_without_build_remap_refused(self) -> None:
+        flags = "--remap-path-prefix=/Users/fixture/.cargo=/cargo -C link-arg=-Wl,-S"
+        self.assertRefuses("/build/erisinky", facts=self.facts(rustflags=flags))
+
+    def test_rustflags_with_look_alike_build_target_refused(self) -> None:
+        flags = self.FLAGS.replace("=/build/erisinky", "=/build/erisinky-x")
+        self.assertRefuses("/build/erisinky", facts=self.facts(rustflags=flags))
+
+    def test_rustflags_without_cargo_remap_refused(self) -> None:
+        flags = "--remap-path-prefix=/Users/fixture/wt=/build/erisinky -C link-arg=-Wl,-S"
+        self.assertRefuses("/cargo", facts=self.facts(rustflags=flags))
+
+    def test_rustflags_without_strip_link_arg_refused(self) -> None:
+        flags = self.FLAGS.replace(" -C link-arg=-Wl,-S", "")
+        self.assertRefuses("-Wl,-S", facts=self.facts(rustflags=flags))
+
+    def test_rustflags_with_a_different_link_arg_refused(self) -> None:
+        flags = self.FLAGS.replace("-Wl,-S", "-Wl,-x")
+        self.assertRefuses("-Wl,-S", facts=self.facts(rustflags=flags))
+
+    def test_rustflags_remap_target_in_the_source_side_does_not_count(self) -> None:
+        # /build/erisinky only appears as the FROM side: the target is /elsewhere.
+        flags = (
+            "--remap-path-prefix=/build/erisinky=/elsewhere --remap-path-prefix=/cargo=/elsewhere "
+            "--remap-path-prefix=/x=/y -C link-arg=-Wl,-S"
+        )
+        self.assertRefuses("/build/erisinky", facts=self.facts(rustflags=flags))
+
+    def test_rustflags_with_an_unrecorded_flag_refused(self) -> None:
+        self.assertRefuses("target-cpu", facts=self.facts(rustflags=self.FLAGS + " -C target-cpu=native"))
+
+    def test_rustflags_null_refused(self) -> None:
+        self.assertRefuses("rustflags is null", facts=self.facts(rustflags=None))
+
+    def test_rustflags_malformed_refused(self) -> None:
+        self.assertRefuses("rustflags", facts=self.facts(rustflags="--remap-path-prefix"))
+
+    # -- quotes: cargo does not strip them, so a quoted RUSTFLAGS is a different build ------------
+
+    def test_quoted_link_arg_refused(self) -> None:
+        flags = self.FLAGS.replace("-C link-arg=-Wl,-S", "-C link-arg='-Wl,-S'")
+        self.assertRefuses("quote or backslash", facts=self.facts(rustflags=flags))
+
+    def test_quoted_remap_target_refused(self) -> None:
+        flags = self.FLAGS.replace("=/build/erisinky", "='/build/erisinky'")
+        text = self.assertRefuses("quote or backslash", facts=self.facts(rustflags=flags))
+        self.assertIn("='/build/erisinky'", text)
+
+    def test_fully_quoted_rustflags_refused_and_nothing_written(self) -> None:
+        flags = "--remap-path-prefix='/a=/build/erisinky' --remap-path-prefix='/h=/cargo' -C link-arg='-Wl,-S'"
+        text = self.assertRefuses("quote or backslash", facts=self.facts(rustflags=flags))
+        self.assertIn("'/a=/build/erisinky'", text)
+
+    def test_rustflags_not_separated_by_spaces_refused_through_the_command(self) -> None:
+        # The round-2 blocker: cargo does not split on these, so a build with such RUSTFLAGS was
+        # neither remapped nor stripped, yet the text parsed as if it had been.
+        cases = {
+            "tab": self.FLAGS.replace(" ", "\t"),
+            "newline": self.FLAGS.replace(" ", "\n"),
+            "unit separator": self.FLAGS.replace(" ", "\x1f"),
+            "no-break space": self.FLAGS.replace(" ", "\xa0"),
+            "tab inside -C<TAB>link-arg": self.FLAGS.replace("-C link-arg", "-C\tlink-arg"),
+            "trailing newline": self.FLAGS + "\n",
+        }
+        for name, flags in cases.items():
+            with self.subTest(case=name):
+                self.assertRefuses("whitespace or control character", facts=self.facts(rustflags=flags))
+
+    def test_backslash_in_rustflags_refused(self) -> None:
+        flags = self.FLAGS.replace("/Users/fixture/wt", "/Users/fixture\\ wt")
+        self.assertRefuses("quote or backslash", facts=self.facts(rustflags=flags))
+
+    # -- exactly the pinned remap targets and link args --------------------------------------------
+
+    def test_third_remap_target_refused(self) -> None:
+        flags = self.FLAGS + " --remap-path-prefix=/x=/evil"
+        self.assertRefuses("/evil", facts=self.facts(rustflags=flags))
+
+    def test_extra_link_arg_refused(self) -> None:
+        flags = self.FLAGS + " -C link-arg=-fuse-ld=/tmp/evil"
+        self.assertRefuses("-fuse-ld=/tmp/evil", facts=self.facts(rustflags=flags))
+
+    def test_repeated_pinned_flags_are_not_extra(self) -> None:
+        flags = self.FLAGS + " --remap-path-prefix=/other/wt=/build/erisinky -C link-arg=-Wl,-S"
+        manifest = self.run_ok(facts=self.facts(rustflags=flags))
+        self.assertEqual(manifest["artifacts"][0]["build"]["remap_targets"], ["/build/erisinky", "/cargo"])
+
+    def test_stored_remap_targets_and_link_args_are_sorted_and_deduplicated(self) -> None:
+        flags = (
+            "--remap-path-prefix=/a=/cargo --remap-path-prefix=/b=/build/erisinky --remap-path-prefix=/c=/cargo "
+            "-C link-arg=-Wl,-S -Clink-arg=-Wl,-S"
+        )
+        build = self.run_ok(facts=self.facts(rustflags=flags))["artifacts"][0]["build"]
+        self.assertEqual(build["remap_targets"], ["/build/erisinky", "/cargo"])
+        self.assertEqual(build["link_args"], ["-Wl,-S"])
+
+    # -- refusal 10: target dir ---------------------------------------------------------
+
+    def test_target_dir_other_than_the_pinned_path_refused(self) -> None:
+        self.assertRefuses("/tmp/erisinky-build/target", facts=self.facts(target_dir="/tmp/other/target"))
+
+    def test_target_dir_null_refused(self) -> None:
+        self.assertRefuses("/tmp/erisinky-build/target", facts=self.facts(target_dir=None))
+
+    # -- refusal 11: the binary and the facts ---------------------------------------------
+
+    def test_facts_binary_hash_not_the_binarys_refused(self) -> None:
+        bad = self.facts()
+        bad["binary"]["sha256"] = "0" * 64
+        self.assertRefuses("sha256", facts=bad)
+
+    def test_facts_binary_hash_in_upper_case_is_the_same_hash(self) -> None:
+        good = self.facts()
+        good["binary"]["sha256"] = good["binary"]["sha256"].upper()
+        manifest = self.run_ok(facts=good)
+        self.assertEqual(manifest["artifacts"][0]["files"][0]["sha256"], hashlib.sha256(self.BINARY).hexdigest())
+
+    def test_binary_changed_after_the_facts_were_taken_refused(self) -> None:
+        facts = self.facts()
+        self.binary.write_bytes(self.BINARY + b"X")
+        self.assertRefuses("sha256", facts=facts)
+
+    def test_facts_binary_size_not_the_binarys_refused(self) -> None:
+        bad = self.facts()
+        bad["binary"]["size"] += 1
+        self.assertRefuses("size", facts=bad)
+
+    def test_facts_commit_not_the_commit_refused(self) -> None:
+        self.assertRefuses("facts commit", facts=self.facts(commit="a" * 40))
+
+    def test_facts_from_a_dirty_build_refused(self) -> None:
+        self.assertRefuses("clean", facts=self.facts(clean=False))
+
+    def test_facts_without_a_baked_in_commit_refused(self) -> None:
+        self.assertRefuses("facts erisinky_commit", facts=self.facts(erisinky_commit=None))
+
+    def test_facts_with_another_baked_in_commit_refused(self) -> None:
+        self.assertRefuses("facts erisinky_commit", facts=self.facts(erisinky_commit="b" * 40))
+
+    def test_facts_missing_a_field_refused(self) -> None:
+        facts = self.facts()
+        del facts["macos_sdk"]
+        self.assertRefuses("macos_sdk", facts=facts)
+
+    def test_facts_with_the_old_flat_hash_field_names_refused(self) -> None:
+        facts = self.facts()
+        del facts["binary"]
+        facts["sha256"] = hashlib.sha256(self.BINARY).hexdigest()
+        facts["size"] = len(self.BINARY)
+        self.assertRefuses("binary", facts=facts)
+
+    def test_facts_not_json_refused(self) -> None:
+        self.assertRefuses("facts", facts="this is not json")
+
+    def test_facts_not_an_object_refused(self) -> None:
+        self.assertRefuses("facts", facts="[1, 2]")
+
+    def test_binary_missing_refused(self) -> None:
+        self.assertRefuses("binary", binary=self.tmp / "no-such-binary")
+
+    def test_binary_that_is_a_symlink_refused(self) -> None:
+        link = self.tmp / "link-to-inkling"
+        link.symlink_to(self.binary)
+        self.assertRefuses("symlink", binary=link)
+
+    # -- the command and the id ---------------------------------------------------------------
+
+    def test_empty_build_command_refused(self) -> None:
+        argv = self.argv()
+        argv[argv.index("--build-command") + 1] = "   "
+        before = self.snapshot()
+        with self.assertLogs("provenance", level="ERROR") as cm:
+            rc = self.run_main(argv)
+        self.assertEqual(rc, 1)
+        self.assertIn("build-command", "\n".join(cm.output))
+        self.assertEqual(self.snapshot(), before)
+
+    def test_build_command_is_required(self) -> None:
+        argv = self.argv()
+        i = argv.index("--build-command")
+        del argv[i : i + 2]
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            self.run_main(argv)
+
+    def test_host_other_than_mac_is_not_accepted(self) -> None:
+        argv = self.argv()
+        argv[argv.index("--host") + 1] = "box"
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            self.run_main(argv)
+
+    # -- the manifest as a whole -----------------------------------------------------------------
+
+    def test_entry_for_the_same_commit_already_recorded_refused(self) -> None:
+        self.run_ok()
+        self.assertRefuses("already")
+
+    def test_same_binary_from_another_commit_refused_by_the_cross_entry_check(self) -> None:
+        # Entry A exists. Commit B builds byte-identical output: same install dir, so the
+        # cross-entry check must refuse it (and the manifest keeps only A).
+        self.run_ok()
+        a_manifest = self.snapshot()
+        (self.wt / "more.txt").write_text("b")
+        self.git(self.wt, "add", "-A")
+        self.git(self.wt, "commit", "-q", "-m", "b")
+        commit_b = self.git(self.wt, "rev-parse", "HEAD")
+        self.register_commit(commit_b)
+        text = self.assertRefuses(
+            "share", commit=commit_b, facts=self.facts(commit=commit_b, erisinky_commit=commit_b)
+        )
+        self.assertIn("install dir", text)
+        self.assertEqual(self.snapshot(), a_manifest)
+
+    def test_existing_entry_squatting_the_install_namespace_refused(self) -> None:
+        binsha = hashlib.sha256(self.BINARY).hexdigest()
+        squatter = {
+            "id": "squatter", "kind": "runtime", "status": "verified",
+            "source": {"host": "github", "repo": "ggml-org/llama.cpp", "revision": "b1", "asset": "x.zip"},
+            "format": "zip", "trust_tier": "origin",
+            "files": [{"path": f"erisinky-{binsha[:12]}/inkling", "sha256": "2" * 64, "size": 3}],
+            "verified_on": ["mac"],
+        }
+        Path(self.manifest).write_text(json.dumps({"schema_version": 1, "artifacts": [squatter]}))
+        self.assertRefuses("reserved")
+
+    def test_entry_failing_the_schema_refused(self) -> None:
+        self.assertRefuses("schema", facts=self.facts(cargo_lock_sha256="not-a-hash"))
+
+    def test_the_shared_entry_check_is_the_one_called(self) -> None:
+        # check_self_built_entry is the one place the allowlist, id and path rules live; if the
+        # command stopped calling it, the calls list would be empty.
+        calls = []
+        real = prov.check_self_built_entry
+
+        def spy(entry, allowlist):
+            calls.append(entry["id"])
+            return real(entry, allowlist)
+
+        with mock.patch.object(prov, "check_self_built_entry", spy):
+            self.run_ok()
+        self.assertEqual(calls, [f"erisinky@{self.commit[:12]}"])
+
+    def test_the_shared_manifest_check_is_the_one_called(self) -> None:
+        with mock.patch.object(prov, "check_self_built_manifest", lambda artifacts: ["refusing: injected problem"]):
+            self.assertRefuses("injected problem")
+
+    # -- atomic write ---------------------------------------------------------------------------
+
+    def test_a_failed_replace_leaves_the_manifest_and_directory_untouched(self) -> None:
+        before = self.snapshot()
+        with mock.patch.object(prov.os, "replace", side_effect=OSError("disk full")):
+            with self.assertRaises(OSError):
+                self.run_main(self.argv())
+        self.assertEqual(self.snapshot(), before)
+
+    def test_manifest_keeps_its_permissions(self) -> None:
+        os.chmod(self.manifest, 0o640)
+        self.run_ok()
+        self.assertEqual(os.stat(self.manifest).st_mode & 0o777, 0o640)
+
+    def test_manifest_created_when_absent(self) -> None:
+        os.unlink(self.manifest)
+        manifest = self.run_ok()
+        self.assertEqual(len(manifest["artifacts"]), 1)
+        self.assertEqual(sorted(os.listdir(self.out)), ["MANIFEST.json"])
 
 
 if __name__ == "__main__":
