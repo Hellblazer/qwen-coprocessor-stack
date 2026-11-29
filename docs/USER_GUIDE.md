@@ -889,8 +889,10 @@ What the slot does:
   `-c`/`--ctx` and `--effort` with values; nothing else (`-m=PATH`, a positional
   argument, another flag, a path with a space are all refused). The binary on
   disk is then hashed and the GGUF size-checked as at spawn, and the binary must
-  not be newer than the process (`ps -o lstart=`; a start time that cannot be
-  parsed refuses). A server that fails the gate is not adopted, and the gate
+  not have changed after the process started (its change time, `stat -f %c`,
+  against `ps -o lstart=`; ctime, not mtime, because `cp -p` and `rsync -t`
+  restore the mtime and nothing can set the ctime; a start time or change time
+  that cannot be read refuses). A server that fails the gate is not adopted, and the gate
   and the tick's normal path never kill it (the off-file below is the one
   exception). The keepalive logs `ALERT inkling-mac adopt gate: <reason>`, retries after 60 s and then every
   300 s, repeats the alert for the same cause hourly, and does nothing else about
@@ -900,10 +902,21 @@ What the slot does:
   passes`. The off-file is the exception to "never killed": with
   `~/.qwen-coprocessor-stack/inkling-mac.off` present the tick stops any server
   `INKLING_PAT` matches, a refused one included, because that is an operator
-  stop. The hash is of the file at the install path; the start-time check is what catches
+  stop. The hash is of the file at the install path; the change-time check is what catches
   a server started from a binary that was replaced afterwards. With `QWEN_PROVENANCE_ENFORCE=0` a
   failed gate logs `PROVENANCE BYPASS` and the server is managed anyway. A
   shutdown reaps the slot's server, but not one the gate refused.
+  **After `INKLING_MANIFEST_ID` changes** (a new binary, a new install directory),
+  the old server's `argv0` is no longer the manifested binary, so the gate refuses
+  it and it is not replaced: the tick leaves it alone. To swap in the new binary,
+  `touch ~/.qwen-coprocessor-stack/inkling-mac.off`, wait one tick (the old server
+  is stopped), `rm` the file, and the slot respawns from the new entry.
+- **A foreign listener.** A process on :8086 that `INKLING_PAT` does not match (a
+  hand-run build-tree engine, any other server) is outside what the keepalive
+  launches or adopts. It is not gated, not reported up, not signalled, and no
+  engine is started beside it. The keepalive logs `ALERT inkling-mac: foreign
+  listener on :8086 (pid N, <argv0>) is not gated` at start, again for a new pid,
+  and then hourly while it stays.
 - **Memory floor.** A respawn is deferred, with a log line, while reclaimable
   RAM is under `INKLING_MIN_FREE_GB` (default 27: 16.3 weights, 4 parked-context
   cap, 1.6 prefill scratch, 4 KV at 128K, 0.5 checkpoints).

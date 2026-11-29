@@ -2623,6 +2623,42 @@ class VerifyTests(ProvenanceTestCase):
 # --------------------------------------------------------------------------
 
 
+def full_self_built_entry(binary: bytes, **overrides) -> dict:
+    """A complete self-built entry that passes the schema and check_self_built_entry (real recipe values)."""
+    commit = sha1_commit("erisinky-fixture-commit")
+    sha = hashlib.sha256(binary).hexdigest()
+    base = {
+        "id": f"erisinky@{commit[:12]}",
+        "kind": "runtime",
+        "status": "verified",
+        "source": {"host": "local", "repo": "Hellblazer/erisinky", "revision": commit},
+        "format": "binary",
+        "trust_tier": "self-built",
+        "build": {
+            "repo": "Hellblazer/erisinky",
+            "commit": commit,
+            "commit12": commit[:12],
+            "rustc_vV": "rustc 1.95.0 (59807616e 2026-04-14)\nbinary: rustc\nhost: aarch64-apple-darwin\nrelease: 1.95.0",
+            "cargo_V": "cargo 1.95.0 (f2d3ce0bd 2026-03-21)",
+            "cargo_lock_sha256": "c" * 64,
+            "remap_targets": ["/build/erisinky", "/cargo"],
+            "link_args": ["-Wl,-S"],
+            "target_dir": "/tmp/erisinky-build/target",
+            "build_command": "cargo build --release --locked --offline --target-dir /tmp/erisinky-build/target",
+            "build_env": {"ERISINKY_COMMIT": commit},
+            "macos_sdk": "26.2",
+            "ld_v": "@(#)PROGRAM:ld PROJECT:ld-1230.1",
+            "clt_pkg_version": "26.2.0.0.1.1764812424",
+            "reproduced_on": ["laptop"],
+        },
+        "files": [{"path": f"erisinky-{sha[:12]}/inkling", "sha256": sha, "size": len(binary)}],
+        "verified_on": ["mac"],
+        "verified_at": "2026-11-29T00:00:00Z",
+    }
+    base.update(overrides)
+    return base
+
+
 class CheckPathVerifySha256Tests(unittest.TestCase):
     """`check-path --verify-sha256` hashes the file at PATH; the default path stays hash-free.
 
@@ -2641,20 +2677,7 @@ class CheckPathVerifySha256Tests(unittest.TestCase):
         self.write_manifest()
 
     def entry(self, **overrides) -> dict:
-        base = {
-            "id": "erisinky@abcdef012345",
-            "kind": "runtime",
-            "status": "verified",
-            "source": {"host": "local", "repo": "Hellblazer/erisinky", "revision": "a" * 40},
-            "format": "binary",
-            "trust_tier": "self-built",
-            "files": [
-                {"path": f"erisinky-{self.good_sha[:12]}/inkling", "sha256": self.good_sha, "size": len(self.GOOD)}
-            ],
-            "verified_on": ["mac"],
-        }
-        base.update(overrides)
-        return base
+        return full_self_built_entry(self.GOOD, **overrides)
 
     def write_manifest(self, *entries: dict) -> None:
         entries = entries or (self.entry(),)
@@ -2694,7 +2717,7 @@ class CheckPathVerifySha256Tests(unittest.TestCase):
         # Kills: --print-id emitted before the hash check (a caller reading stdout would see an id for a refused file).
         good = self.put("a/inkling", self.GOOD)
         rc, out, _ = self.run_check(good, "--verify-sha256", "--print-id")
-        self.assertEqual((rc, out.strip()), (0, "erisinky@abcdef012345"))
+        self.assertEqual((rc, out.strip()), (0, self.entry()["id"]))
         bad = self.put("b/inkling", self.GOOD[:-1] + b"X")
         rc, out, _ = self.run_check(bad, "--verify-sha256", "--print-id")
         self.assertEqual((rc, out), (1, ""))
@@ -2734,9 +2757,17 @@ class CheckPathVerifySha256Tests(unittest.TestCase):
         self.assertEqual(self.run_check(self.put("inkling", self.GOOD), "--verify-sha256")[0], 0)
 
     def test_hashes_the_matched_file_not_files_zero(self) -> None:
-        # Kills: hard-coding files[0]. The entry lists a decoy first; PATH matches the second file.
-        e = self.entry()
-        e["files"].insert(0, {"path": "decoy.bin", "sha256": "0" * 64, "size": 3})
+        # Kills: hard-coding files[0]. The entry lists a decoy first; PATH matches the second file. A
+        # self-built entry holds exactly one file, so this is a packager runtime entry outside the
+        # erisinky-*/ namespace (--verify-sha256 still serves those).
+        e = {
+            "id": "runtime@decoy", "kind": "runtime", "status": "verified", "format": "binary",
+            "trust_tier": "packager", "verified_on": ["mac"],
+            "files": [
+                {"path": "decoy.bin", "sha256": "0" * 64, "size": 3},
+                {"path": "bin/inkling", "sha256": self.good_sha, "size": len(self.GOOD)},
+            ],
+        }
         self.write_manifest(e)
         self.assertEqual(self.run_check(self.put("inkling", self.GOOD), "--verify-sha256")[0], 0)
 
@@ -2940,6 +2971,77 @@ class CheckPathVerifySha256Tests(unittest.TestCase):
         self.write_manifest(self.entry(), other)
         self.assertRefusedWith(self.put("inkling", self.GOOD), "ambiguous")
 
+    # -- the serve path checks the entry, not only the file (gj36.3.9 S2) -----
+
+    def forged(self, **overrides) -> dict:
+        """The critic's entry: not self-built, a model, at an erisinky-<sha12>/inkling path."""
+        e = {
+            "id": "erisinky@aaaaaaaaaaaa", "kind": "model", "status": "verified", "format": "gguf",
+            "trust_tier": "origin", "verified_on": ["mac"],
+            "files": [{"path": f"erisinky-{self.good_sha[:12]}/inkling", "sha256": self.good_sha, "size": len(self.GOOD)}],
+        }
+        e.update(overrides)
+        return e
+
+    def test_forged_entry_in_the_install_namespace_refused(self) -> None:
+        # Kills: trusting the path and the hash alone. An origin-tier model entry at erisinky-<sha12>/inkling
+        # passed rc 0 before; validate refuses it, and the serve path must too.
+        self.write_manifest(self.forged())
+        path = self.put("inkling", self.GOOD)
+        self.assertEqual(self.run_check(path)[0], 0)  # without the flag nothing changes
+        self.assertRefusedWith(path, "not tier self-built")
+
+    def test_forged_entry_matched_by_local_path_in_the_namespace_refused(self) -> None:
+        # Kills: looking only at files[].path. check-path also matches local_path for non-self-built tiers.
+        e = self.forged()
+        e["files"] = [{"path": "inkling-copy.gguf", "local_path": f"erisinky-{self.good_sha[:12]}/inkling",
+                       "sha256": self.good_sha, "size": len(self.GOOD)}]
+        self.write_manifest(e)
+        self.assertRefusedWith(self.put("inkling", self.GOOD), "not tier self-built")
+
+    def test_self_built_entry_with_a_wrong_rustc_refused(self) -> None:
+        # Kills: check_self_built_entry not being run on the serve path. rustc 1.61.0 passed check-path
+        # --verify-sha256 and (before this fix) check_self_built_entry too.
+        e = self.entry()
+        e["build"]["rustc_vV"] = e["build"]["rustc_vV"].replace("1.95.0", "1.61.0")
+        self.write_manifest(e)
+        path = self.put("inkling", self.GOOD)
+        self.assertEqual(self.run_check(path)[0], 0)
+        self.assertRefusedWith(path, "rustc")
+
+    def test_self_built_entry_with_a_weakened_recipe_refused(self) -> None:
+        # Kills: running only the rustc rule. link_args was already pinned by check_self_built_entry.
+        e = self.entry()
+        e["build"]["link_args"] = []
+        self.write_manifest(e)
+        self.assertRefusedWith(self.put("inkling", self.GOOD), "link_args")
+
+    def test_self_built_entry_failing_the_schema_refused(self) -> None:
+        # Kills: skipping the schema check. notes must be a string; check_self_built_entry does
+        # not look at it.
+        e = self.entry(notes=123)
+        self.write_manifest(e)
+        self.assertRefusedWith(self.put("inkling", self.GOOD), "schema")
+
+    def test_valid_self_built_entry_still_passes_and_prints_its_id(self) -> None:
+        # Kills: an entry check that refuses a good entry.
+        rc, out, errors = self.run_check(self.put("inkling", self.GOOD), "--verify-sha256", "--print-id")
+        self.assertEqual((rc, errors, out.strip()), (0, [], self.entry()["id"]))
+
+    def test_an_unreadable_allowlist_refuses_closed(self) -> None:
+        # Kills: treating a missing allowlist as "nothing to check".
+        with mock.patch.object(prov, "DEFAULT_ALLOWLIST_PATH", self.tmp / "no-such-allowlist.json"):
+            self.assertRefusedWith(self.put("inkling", self.GOOD), "allowlist")
+
+    def test_the_entry_check_is_reached_only_through_the_flag(self) -> None:
+        # Kills: running the entry check on the cheap path (it would break callers that pass neither flag).
+        e = self.entry()
+        e["build"]["rustc_vV"] = "rustc 0.0.1"
+        self.write_manifest(e)
+        with mock.patch.object(prov, "check_self_built_entry", side_effect=AssertionError("entry check without the flag")):
+            self.assertEqual(self.run_check(self.put("inkling", self.GOOD))[0], 0)
+            self.assertEqual(self.run_check(self.put("inkling", self.GOOD), "--size", str(len(self.GOOD)))[0], 0)
+
     # -- default behaviour is untouched ------------------------------------
 
     def test_without_the_flag_the_file_is_never_opened_or_hashed(self) -> None:
@@ -2959,7 +3061,7 @@ class CheckPathVerifySha256Tests(unittest.TestCase):
             for p in paths:
                 with self.subTest(path=p):
                     self.assertEqual(self.run_check(p), (0, "", []))
-                    self.assertEqual(self.run_check(p, "--print-id"), (0, "erisinky@abcdef012345\n", []))
+                    self.assertEqual(self.run_check(p, "--print-id"), (0, self.entry()["id"] + "\n", []))
 
     def test_namespace_without_the_attribute_behaves_as_without_the_flag(self) -> None:
         # cmd_status (and any other caller) builds its own Namespace with no verify_sha256 field.
@@ -3909,7 +4011,7 @@ class SelfBuiltSchemaTests(ProvenanceTestCase):
             "repo": "Hellblazer/erisinky",
             "commit": self.COMMIT,
             "commit12": self.commit12(),
-            "rustc_vV": "rustc 1.95.0 (59807616e 2026-04-14)\nbinary: rustc\nhost: aarch64-apple-darwin",
+            "rustc_vV": "rustc 1.95.0 (59807616e 2026-04-14)\nbinary: rustc\nhost: aarch64-apple-darwin\nrelease: 1.95.0",
             "cargo_V": "cargo 1.95.0 (f2d3ce0bd 2026-03-21)",
             "cargo_lock_sha256": "c" * 64,
             "remap_targets": ["/build/erisinky", "/cargo"],
@@ -3969,6 +4071,31 @@ class SelfBuiltSchemaTests(ProvenanceTestCase):
     def test_full_self_built_entry_validates(self) -> None:
         rc, text = self.validate(self.self_built_entry())
         self.assertEqual(rc, 0, text)
+
+    def test_entry_with_another_rustc_refused(self) -> None:
+        # The entry check pins the compiler as add-source-build does (SOURCE_BUILD_RUSTC), so a hand-edited
+        # entry cannot record 1.61.0. Kills: dropping the rustc rule from check_self_built_entry.
+        vv = self.build_object()["rustc_vV"].replace("1.95.0", "1.61.0")
+        self.assertRefused(self.self_built_entry(build=self.build_object(rustc_vV=vv)), "rustc")
+
+    def test_entry_whose_banner_and_release_disagree_refused(self) -> None:
+        # Kills: reading only the banner (or only the release line).
+        banner_only = self.build_object()["rustc_vV"].replace("release: 1.95.0", "release: 1.94.0")
+        self.assertRefused(self.self_built_entry(build=self.build_object(rustc_vV=banner_only)), "rustc")
+        release_only = self.build_object()["rustc_vV"].replace("rustc 1.95.0", "rustc 1.94.0")
+        self.assertRefused(self.self_built_entry(build=self.build_object(rustc_vV=release_only)), "rustc")
+
+    def test_entry_with_no_release_line_or_no_rustc_refused(self) -> None:
+        # Kills: a default that lets a missing field through.
+        self.assertRefused(self.self_built_entry(build=self.build_object(rustc_vV="rustc 1.95.0 (x)")), "rustc")
+        build = self.build_object()
+        del build["rustc_vV"]
+        self.assertRefused(self.self_built_entry(build=build), "rustc")
+
+    def test_entry_check_and_add_source_build_use_the_same_rustc_constant(self) -> None:
+        # Kills: a second literal that drifts from SOURCE_BUILD_RUSTC.
+        with mock.patch.object(prov, "SOURCE_BUILD_RUSTC", "1.96.0"):
+            self.assertRefused(self.self_built_entry(), "rustc")
 
     def test_uppercase_binary_sha_still_names_install_dir_by_lowercase_prefix(self) -> None:
         entry = self.self_built_entry()
@@ -4278,6 +4405,20 @@ class SelfBuiltSchemaTests(ProvenanceTestCase):
                 ["register", "--id", "x", "--format", "gguf", "--trust-tier", "self-built",
                  "--derived-from", "a/b@" + "0" * 40, "--root", "/tmp"]
             )
+
+    def test_add_runtime_cannot_write_a_self_built_entry(self) -> None:
+        # M2 (gj36.3.9): "add-runtime cannot write one". Neither the tier, the format nor the build object
+        # is an add-runtime option, and the entry it writes is a packager/origin zip runtime. Kills: giving
+        # add-runtime a --trust-tier or --format flag.
+        import contextlib
+
+        for extra in (["--trust-tier", "self-built"], ["--format", "binary"], ["--build-command", "x"]):
+            with self.subTest(extra=extra), contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                prov.build_parser().parse_args(["add-runtime", "--tag", "b1", *extra])
+        sub = next(a for a in prov.build_parser()._actions if isinstance(a, argparse._SubParsersAction))
+        options = {o for a in sub.choices["add-runtime"]._actions for o in a.option_strings}
+        self.assertFalse({"--trust-tier", "--format", "--build-command", "--rustc"} & options, options)
+        self.assertNotIn("self-built", Path(prov.__file__).read_text().split("def cmd_add_runtime")[1].split("def ")[0])
 
     def test_register_cannot_write_binary_format(self) -> None:
         import contextlib
@@ -5042,6 +5183,14 @@ class SourceBuildTests(SourceBuildFixture, ProvenanceTestCase):
         # Reset the tree: now the committed 1.94.0 must be what is refused.
         self.git(self.wt, "checkout", "--", "rust-toolchain.toml")
         self.assertRefuses("1.94.0")
+
+    def test_python_without_tomllib_refused_with_the_version_reason(self) -> None:
+        # M2 (gj36.3.9): the ImportError path of the toolchain read. A None entry in sys.modules makes
+        # `import tomllib` raise ImportError, as on the 3.9 system python. Kills: letting the ImportError
+        # escape as a traceback, or recording a build the toolchain pin was never checked for.
+        with mock.patch.dict(sys.modules, {"tomllib": None}):
+            text = self.assertRefuses("needs Python 3.11 or later")
+        self.assertIn("tomllib", text)
 
     # -- refusal 6: rustc in the facts -----------------------------------------------
 
