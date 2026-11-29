@@ -158,8 +158,10 @@ the official zip; `--patch` not found on disk.
 `--overlay-dir` file to the named run's own output, not just to "some
 successful run of the right repo/workflow": the run must have `conclusion:
 success` on workflow path `.github/workflows/llama-vulkan-patched.yml`; its
-`head_sha` must resolve as a real commit on `--overlay-repo` (recorded on the
-entry); the run's artifact list must contain one named
+`head_sha` must resolve as a real commit on `--overlay-repo` and be reachable
+from a branch or tag of it (recorded on the entry; GitHub also answers for a
+commit that exists only in another fork of the network, so the lookup alone is
+not enough); the run's artifact list must contain one named
 `--overlay-artifact` (default `ggml-vulkan-<tag>-patched`) that is not
 expired; and that artifact's zip, downloaded via the GitHub API, must contain
 `ggml-vulkan.dll` and `PATCHED-BUILD.txt` matching the local `--overlay-dir`
@@ -266,9 +268,13 @@ itself, since `add-source-build` calls it before it runs the schema);
 `ERISINKY_COMMIT`, or it is not `build.commit`; the `id` is not
 `erisinky@<commit12>`; `files` does not hold exactly one entry, or its path is
 not `erisinky-<binsha12>/inkling`; `build.builds`, when present, is not a list of
-`{host, worktree}` records (absolute worktree paths, two records never sharing a
-path, compared lowercased), or `reproduced_on` is not the records' distinct
-hosts in the order they first appear. Only documented keys are allowed: on the
+`{host, worktree}` records (absolute worktree paths with no NUL character, two
+records never sharing a path, compared lowercased; a `note`, when present, is
+one to 500 characters with something other than whitespace in it and no
+control, bidi, zero-width or line-break character, a newline included), or
+`reproduced_on` is not the records' distinct hosts in the order they first
+appear; `verified_on` holds anything but `mac` (the binary is a laptop one: a
+`box` entry would let `check-path --host box` serve it). Only documented keys are allowed: on the
 entry (`id kind status source format trust_tier build files verified_on
 verified_at notes`), on `source` (`host repo revision`) and on `files[0]`
 (`path sha256 size`). So `local_path`, `hf_security`, `source.url`,
@@ -280,10 +286,28 @@ at least one is self-built (duplicate ids with no self-built entry are left
 as they were); two self-built entries sharing `commit12`, `files[0].path` or the
 install dir; and any other entry whose `path` or `local_path` has a directory
 segment starting `erisinky-` (compared lowercased, since APFS is
-case-insensitive): that namespace belongs to the self-built install dirs.
+case-insensitive): that namespace belongs to the self-built install dirs. A path
+ending in a separator names the directory itself and is refused, and so is a final
+segment spelled exactly like an install dir, `erisinky-<12 hex>`; any other file
+name may contain the word (`erisinky-notes.txt`).
 
-`check-path` never reads `local_path` on a self-built entry, so a hand-edited
-manifest cannot make the tier vouch for another file's basename.
+`check-path` and `verify` never read `local_path` on a self-built entry, so a
+hand-edited manifest, which neither of them validates, cannot make the tier vouch
+for another file's basename or hash.
+
+`install-path` prints where a self-built entry's binary is installed, from the same
+function that `validate` holds `files[0].path` to:
+
+```bash
+$P install-path --id erisinky@<commit12> [--runtimes-dir ~/.qwen-coprocessor-stack/runtimes]
+# erisinky-<binsha12>/inkling, or <runtimes-dir>/erisinky-<binsha12>/inkling
+```
+
+It refuses an id that is missing, an entry that is not self-built and a hash that is
+not 64 hex (it becomes a directory name). It prints the path and checks nothing about
+the file: `check-path --verify-sha256` does that. `keepalive-mac.sh` still spells the
+same formula out in `inkling_resolve_bin`; switching it to `install-path` is bead
+zteb's remaining keepalive work.
 
 The allowlist is read only when the manifest has a self-built entry, so every
 other manifest validates as before.
@@ -296,7 +320,8 @@ does not run these checks and still gates on membership, status and size only,
 by path or basename, unless `--verify-sha256` is passed (gj36.3.6): that hashes the
 local file and compares it with the manifest, for files up to 512 MiB; the
 cap is on size alone, so a GGUF under 512 MiB, such as a small mmproj, is hashed
-too. This narrows the window and does not close it, and it is not a substitute for `verify`: hashing a descriptor and then exec'ing the path stays racy for a regular file renamed over or rewritten after the hash, and only the final path component is checked, so a symlinked directory is followed. The keepalive wiring is gj36.3.7.
+too. This narrows the window and does not close it, and it is not a substitute for `verify`: hashing a descriptor and then exec'ing the path stays racy for a regular file renamed over or rewritten after the hash, and only the final path component is checked, so a symlinked directory is followed. `keepalive-mac.sh` runs it on the inkling
+binary at every spawn (`inkling_prov_ok`); the coder-box keepalive does not use it.
 
 #### `add-source-build`
 
@@ -308,7 +333,10 @@ $P add-source-build --repo Hellblazer/erisinky --commit <40-hex> --worktree <wt>
 
 Takes `--manifest`, `--allowlist`, `--schema` and `--gh-api-base` like the other
 commands, `--notes` (the entry's) and `--note TEXT` (stored on this build's
-`builds` record, for what the record cannot show; see "What the record attests"). There is no `--id`: the id is `erisinky@<commit12>` and
+`builds` record, for what the record cannot show; see "What the record attests"). A
+note is 1 to 500 characters and is refused if it holds a newline or any other
+control, bidi, zero-width or line-break character; the schema and the shared check
+hold a hand-written note to the same limits. There is no `--id`: the id is `erisinky@<commit12>` and
 the shared check refuses any other. `--host` is `mac` (the binary is a macOS one,
 and `verified_on` allows only `mac` and `box`). `--build-command` is required:
 `build-facts.sh` cannot know it. The command needs Python 3.11 or later (it
@@ -334,8 +362,8 @@ a refusal that needs the network comes last:
 
 1. `--build-command` is not empty, and `--commit` is 40 lowercase hex.
 2. `--binary` is a regular file and not a symlink.
-3. The facts file is a JSON object with every field above, `clean` is `true`, and
-   `binary.sha256` is 64 hex. An older note named flat `sha256`, `size`,
+3. The facts file is a JSON object with every field above, `clean` is `true`,
+   `worktree` has no NUL character, and `binary.sha256` is 64 hex. An older note named flat `sha256`, `size`,
    `sdk_version` and `ld_version` fields; those are not read.
 4. The facts' `commit` is `--commit`, and the facts' `worktree` is `--worktree`
    (equal realpaths, or the same directory by `os.path.samefile`): the facts
@@ -367,12 +395,17 @@ a refusal that needs the network comes last:
     second commit that builds a byte-identical binary shares the install dir and
     is refused).
 15. GitHub's `/repos/<repo>/commits/<commit>` answers with that sha, within 30
-    seconds. A timeout, a reset, a 200 whose body is not JSON and a cut-short
-    response are refusals, not tracebacks. (This lookup also resolves commits that
-    exist only in another fork of the repo's network; it is the same check the
-    overlay path makes.)
+    seconds, and the commit is reachable from a branch or tag of `<repo>` itself.
+    The lookup alone also resolves a commit that exists only in another fork of
+    the repo's network, so the command then compares the commit against the
+    default branch, the other branches and the tags (the first page of each
+    listing, at most 50 compares, `compare/<ref>...<commit>` with status
+    `identical` or `behind`). A timeout, a reset, a 200 whose body is not JSON, a
+    cut-short response, a failed ref listing and a commit on no ref are refusals,
+    not tracebacks. The overlay path makes the same two checks on a run's
+    `head_sha`.
 16. The manifest read again just before the write is the one read at the start.
-    The lookup in step 15 can take a while; if another writer changed the file
+    The lookups in step 15 can take a while; if another writer changed the file
     meanwhile, nothing is written and the other change stays.
 
 RUSTFLAGS are compared by meaning, never as a string. The string is split on
@@ -410,7 +443,8 @@ $P record-reproduction --id erisinky@<commit12> --worktree <wt2> --binary <bin2>
 ```
 
 Takes `--manifest`, `--allowlist` and `--schema`, and `--note TEXT`, stored on
-the new `builds` record. `--host` is `mac`, the only
+the new `builds` record (same limits as for `add-source-build`: 1 to 500
+characters, no control, bidi, zero-width or line-break character). `--host` is `mac`, the only
 choice, as for `add-source-build`; the host that is recorded is the facts'. No
 network and no build. It refuses, writing nothing, in this order:
 
@@ -456,13 +490,30 @@ inputs and a byte-equal binary, attest exactly that. They do not attest:
   were taken in and the command checks it is `--worktree`, but a binary hashed
   in one place and moved into another checkout's target dir is not seen;
 - that no ignored file was present in the checkout: `git status` does not list
-  them (and `build-facts.sh` runs `git status --porcelain` without `--ignored`).
+  them (and `build-facts.sh` runs `git status --porcelain` without `--ignored`);
+- that the facts are true. The facts file is unauthenticated JSON: nothing signs it
+  and `build-facts.sh` is not run by the command. A hand-edited facts file, with the
+  right `worktree`, `clean`, toolchain and binary hash, passes every check above, so
+  the checks catch an honest mistake (the wrong checkout, a stale facts file, a dirty
+  tree), not a person who means to deceive;
+- that the build used the recorded `RUSTFLAGS` and `ERISINKY_COMMIT`. The facts'
+  `rustflags` and `erisinky_commit` are read from the shell environment that ran
+  `build-facts.sh`, not from the build: a build made under other values, with the
+  facts taken in a shell holding the pinned ones, is not seen. Run `build-facts.sh` in
+  the shell that ran the build.
 
 `--note` is how the person making the build says what the record cannot show,
 for example `--note "pinned target dir removed before build"`. It is the
 recorder's claim, stored beside the build it is about; nothing checks it.
 The facts' `worktree` closes one gap only: the facts came from the checkout
 passed as `--worktree`, not from some other tree.
+
+A recorded `worktree` that no longer exists is compared by key only: its path,
+lowercased and without a trailing `/`. The `os.path.samefile` comparison, which
+sees a firmlink such as `/System/Volumes/Data<path>` as the same directory, needs
+both directories to exist and answers "different" for a missing one. So a second
+build in a checkout recreated at a deleted checkout's exact path is "same
+checkout", and one at another spelling of that path is not recognised.
 
 ### Drift and CI
 
@@ -487,7 +538,11 @@ that touch `models/**` or the tool. No schedule (cost discipline).
   unmanifested/unverified paths (and refuses if the manifest is malformed or
   `python3` is missing — only a well-formed empty manifest is "bootstrap");
   `write_state()` records the manifest ids. The keepalive log line starts
-  with `REFUSING to launch coder-box —` and names the reason.
+  with `REFUSING to launch coder-box —` and names the reason. The Mac keepalive,
+  `scripts/ops/keepalive-mac.sh`, gates the same way with `--host mac`: the coder
+  (`check-path --size`) and, for inkling, the binary (`check-path --verify-sha256`,
+  at every spawn) and the GGUF (`--size`), refusing a launch the manifest does not
+  cover.
   **3 a.m. escape hatch:** the keepalive runs under launchd, so an env var in
   your shell does nothing — either `launchctl setenv QWEN_PROVENANCE_ENFORCE 0`
   then `launchctl kickstart -k gui/$(id -u)/com.qwen.coprocessor-keepalive`,

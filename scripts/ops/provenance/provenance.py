@@ -324,6 +324,8 @@ def _validate(
             errors.append(f"{path}: value {instance!r} does not match pattern {schema['pattern']!r}")
         if "minLength" in schema and len(instance) < schema["minLength"]:
             errors.append(f"{path}: length {len(instance)} < minLength {schema['minLength']}")
+        if "maxLength" in schema and len(instance) > schema["maxLength"]:
+            errors.append(f"{path}: length {len(instance)} > maxLength {schema['maxLength']}")
 
     if isinstance(instance, dict):
         props: dict[str, Any] = schema.get("properties", {})
@@ -512,6 +514,13 @@ def check_self_built_entry(entry: dict[str, Any], allowlist: dict[str, Any]) -> 
         raise refuse(
             f"files[0].{key} is not permitted on a self-built entry", "remove it; only path, sha256, size"
         )
+    # A laptop binary: `box` would let `check-path --host box` match it.
+    verified_on = entry.get("verified_on")
+    if verified_on is not None and (not isinstance(verified_on, list) or any(h != "mac" for h in verified_on)):
+        raise refuse(
+            f"verified_on is {verified_on!r}; a self-built runtime is verified on mac only",
+            "record verified_on as [\"mac\"]",
+        )
     env = build.get("build_env")
     if not isinstance(env, dict) or set(env) != {"ERISINKY_COMMIT"}:
         raise refuse("build_env must hold ERISINKY_COMMIT and nothing else", "record only the pinned commit")
@@ -560,6 +569,16 @@ def check_self_built_entry(entry: dict[str, Any], allowlist: dict[str, Any]) -> 
                 raise refuse(
                     f"build.builds[{i}].worktree {rec['worktree']!r} is not an absolute path",
                     "record the realpath of the build worktree",
+                )
+            if "\0" in rec["worktree"]:
+                raise refuse(
+                    f"build.builds[{i}].worktree contains a NUL character",
+                    "record the realpath of the build worktree",
+                )
+            if "note" in rec and (problem := note_problem(rec["note"])):
+                raise refuse(
+                    f"build.builds[{i}].note {problem}",
+                    "record one plain-text sentence of at most 500 characters, or no note",
                 )
             key = _worktree_key(rec["worktree"])
             if key in first_at:
@@ -640,9 +659,25 @@ def _worktree_key(p: Any) -> str:
     return str(p or "").lower().rstrip("/") or "/"
 
 
+_INSTALL_DIR_NAME_RE = re.compile(rf"^{re.escape(SELF_BUILT_DIR_PREFIX)}[0-9a-f]{{12}}$")
+
+
 def _under_reserved_dir(p: Any) -> bool:
-    segments = [seg for seg in _norm_path(p).split("/") if seg][:-1]  # directory segments only
-    return any(seg.startswith(SELF_BUILT_DIR_PREFIX) for seg in segments)
+    """Is `p` inside the self-built install namespace (`erisinky-*/`)?
+
+    Every directory segment counts. The last segment counts too when it is a directory (the path
+    ends in a separator) or is spelled exactly like an install dir, `erisinky-<12 hex>`: a bare
+    file of that name is still the namespace. Any other last segment is a file name and may
+    contain the word (`erisinky-notes.txt`).
+    """
+    norm = _norm_path(p)
+    segments = [seg for seg in norm.split("/") if seg]
+    if not segments:
+        return False
+    directories = segments if norm.endswith("/") else segments[:-1]
+    if any(seg.startswith(SELF_BUILT_DIR_PREFIX) for seg in directories):
+        return True
+    return not norm.endswith("/") and bool(_INSTALL_DIR_NAME_RE.match(segments[-1]))
 
 
 def check_self_built_manifest(artifacts: list[dict[str, Any]]) -> list[str]:
@@ -1510,6 +1545,57 @@ def fetch_gh_commit(
     return _http_get_json(f"{gh_api_base}/repos/{repo}/commits/{sha}", headers, timeout)
 
 
+# GitHub answers /commits/{sha} for any commit in the repo's fork network, so a commit pushed only
+# to another fork passes that lookup. Reachability from a branch or tag of the repo itself is the
+# check that means "published on R" (bead ty5r). At most this many refs are compared per commit.
+GH_REF_CHECK_LIMIT = 50
+_GH_CONTAINED_STATUSES = ("identical", "behind")  # compare(ref...sha): the sha is the ref's tip or an ancestor
+
+
+def find_gh_ref_containing(
+    gh_api_base: str, repo: str, sha: str, headers: dict[str, str], timeout: float | None = None
+) -> str | None:
+    """The first branch or tag of `repo` that contains commit `sha`, or None.
+
+    Order: the default branch, the other branches, then the tags (the first page of each listing,
+    100 refs), at most GH_REF_CHECK_LIMIT compares. A compare that fails (404 for a commit the
+    ref's network does not hold) counts as "does not contain"; the listings failing raises
+    ProvenanceError, because that is not an answer.
+    """
+    repo_doc = _http_get_json(f"{gh_api_base}/repos/{repo}", headers, timeout)
+    default = repo_doc.get("default_branch") if isinstance(repo_doc, dict) else None
+    branches = _http_get_json(f"{gh_api_base}/repos/{repo}/branches?per_page=100", headers, timeout)
+    tags = _http_get_json(f"{gh_api_base}/repos/{repo}/tags?per_page=100", headers, timeout)
+
+    def names(listing: Any) -> list[str]:
+        if not isinstance(listing, list):
+            return []
+        return [r["name"] for r in listing if isinstance(r, dict) and isinstance(r.get("name"), str) and r["name"]]
+
+    refs: list[str] = [default] if isinstance(default, str) and default else []
+    for name in names(branches) + names(tags):
+        if name not in refs:
+            refs.append(name)
+    for ref in refs[:GH_REF_CHECK_LIMIT]:
+        url = f"{gh_api_base}/repos/{repo}/compare/{urllib.parse.quote(ref, safe='/')}...{sha}?per_page=1"
+        try:
+            doc = _http_get_json(url, headers, timeout)
+        except ProvenanceError:
+            continue
+        if isinstance(doc, dict) and doc.get("status") in _GH_CONTAINED_STATUSES:
+            return ref
+    return None
+
+
+def not_on_a_ref_message(repo: str, sha: str) -> str:
+    return (
+        f"commit {sha} is not reachable from a branch or tag of {repo} (checked the first "
+        f"{GH_REF_CHECK_LIMIT} refs, default branch first); GitHub also answers for a commit that "
+        f"exists only in another fork of the network. Sanctioned next step: push the commit to a "
+        f"branch or tag of {repo}, then re-run."
+    )
+
+
 def fetch_gh_run_artifacts(gh_api_base: str, repo: str, run_id: int, headers: dict[str, str]) -> dict[str, Any]:
     return _http_get_json(f"{gh_api_base}/repos/{repo}/actions/runs/{run_id}/artifacts", headers)
 
@@ -1689,10 +1775,16 @@ def _apply_overlay(
             )
         try:
             fetch_gh_commit(args.gh_api_base, args.overlay_repo, head_sha, headers)
+            on_ref = find_gh_ref_containing(args.gh_api_base, args.overlay_repo, head_sha, headers)
         except ProvenanceError as exc:
             raise ProvenanceError(
                 f"refusing: run {args.overlay_repo}#{overlay_run_id} head_sha "
                 f"{head_sha} is not a commit on {args.overlay_repo}: {exc}"
+            )
+        if on_ref is None:
+            raise ProvenanceError(
+                f"refusing: run {args.overlay_repo}#{overlay_run_id} head_sha "
+                + not_on_a_ref_message(args.overlay_repo, head_sha)
             )
 
         # Tie the LOCAL --overlay-dir file to this run's own output, not just
@@ -2030,6 +2122,8 @@ def _load_build_facts(path: str | Path) -> dict[str, Any]:
             "field 'worktree' is missing or not an absolute path (facts from an older build-facts.sh do not "
             "name the worktree they came from)"
         )
+    if "\0" in facts["worktree"]:
+        raise bad("field 'worktree' contains a NUL character")
     if facts.get("clean") is not True:
         raise bad("`clean` is not true: the build was made from a tree with uncommitted changes")
     for key in ("rustflags", "target_dir", "erisinky_commit"):
@@ -2106,12 +2200,29 @@ def _require_facts_from_worktree(
         )
 
 
+NOTE_MAX = 500  # characters; mirrored by `maxLength` on build.builds[].note in models/manifest.schema.json
+_NOTE_REFUSED_CATEGORIES = ("Cc", "Cf", "Zl", "Zp")  # control (newline, tab, NUL), format (bidi, zero-width), separators
+
+
+def note_problem(note: Any) -> str | None:
+    """Why a build record's note cannot be stored, or None. The text ends up in a file people read."""
+    if not isinstance(note, str) or not note.strip():
+        return "is empty"
+    if len(note) > NOTE_MAX:
+        return f"is {len(note)} characters, more than the {NOTE_MAX} allowed"
+    for ch in note:
+        if unicodedata.category(ch) in _NOTE_REFUSED_CATEGORIES:
+            return f"holds a control, bidi, zero-width or line-break character (U+{ord(ch):04X})"
+    return None
+
+
 def _clean_note(note: str | None, refuse: Callable[[str, str], ProvenanceError]) -> str | None:
-    """`--note TEXT` for a build record: None when not given, refused when empty."""
+    """`--note TEXT` for a build record: None when not given, refused when empty, overlong or unsafe."""
     if note is None:
         return None
-    if not note.strip():
-        raise refuse("--note is empty", "pass the sentence to record, or leave --note out")
+    problem = note_problem(note.strip())
+    if problem:
+        raise refuse(f"--note {problem}", "pass one plain-text sentence of at most 500 characters, or leave --note out")
     return note.strip()
 
 
@@ -2298,8 +2409,9 @@ def cmd_add_source_build(args: argparse.Namespace) -> int:
     # GitHub last: the commit must be published on the fork. A local refusal never costs a request.
     # ProvenanceError: an HTTP error or an unreachable host. OSError covers a read that timed out
     # or a reset, ValueError a 200 that is not JSON, HTTPException a malformed response.
+    gh_headers = build_gh_headers()
     try:
-        gh_commit = fetch_gh_commit(args.gh_api_base, repo, commit, build_gh_headers(), timeout=GH_COMMIT_TIMEOUT_S)
+        gh_commit = fetch_gh_commit(args.gh_api_base, repo, commit, gh_headers, timeout=GH_COMMIT_TIMEOUT_S)
     except (ProvenanceError, OSError, ValueError, http.client.HTTPException) as exc:
         raise refuse(
             f"GitHub has no usable answer for commit {commit} in {repo} ({exc})",
@@ -2309,6 +2421,21 @@ def cmd_add_source_build(args: argparse.Namespace) -> int:
         raise refuse(
             f"GitHub answered {gh_commit.get('sha') if isinstance(gh_commit, dict) else gh_commit!r} for commit {commit} in {repo}",
             "check the repo and commit and re-run",
+        )
+    # That lookup also answers for a commit that exists only in another fork of the network.
+    try:
+        on_ref = find_gh_ref_containing(args.gh_api_base, repo, commit, gh_headers, timeout=GH_COMMIT_TIMEOUT_S)
+    except (ProvenanceError, OSError, ValueError, http.client.HTTPException) as exc:
+        raise refuse(
+            f"GitHub has no usable answer for the refs of {repo} ({exc})",
+            "check the network, then re-run",
+        ) from exc
+    if on_ref is None:
+        raise refuse(
+            f"commit {commit} is not reachable from a branch or tag of {repo} (checked the first "
+            f"{GH_REF_CHECK_LIMIT} refs, default branch first); GitHub also answers for a commit "
+            "that exists only in another fork of the network",
+            f"push the commit to a branch or tag of {repo}, then re-run",
         )
 
     # The lookup above can take up to the timeout. Another writer may have changed the manifest
@@ -2811,6 +2938,37 @@ def _check_served_entry(entry: dict[str, Any], matched_file: dict[str, Any]) -> 
     check_self_built_entry(entry, allowlist)
 
 
+def cmd_install_path(args: argparse.Namespace) -> int:
+    """Print where a self-built entry's binary is installed: `erisinky-<binsha12>/inkling`.
+
+    The one implementation of the install-dir formula (`self_built_install_dir_name`), for callers
+    that must not repeat it (bead zteb). `--runtimes-dir DIR` prefixes the directory the runtimes
+    live in. It reads the entry and prints; it does not check that the binary is there or valid:
+    `check-path --verify-sha256` does that. It refuses anything that is not a self-built entry
+    with a 64-hex sha256, because the hash becomes a directory name.
+    """
+    manifest = load_manifest(args.manifest)
+    entry = next((a for a in manifest.get("artifacts", []) if a.get("id") == args.id), None)
+    if entry is None:
+        raise ProvenanceError(f"refusing: no manifest entry with id {args.id!r}. Sanctioned next step: pass the id of a self-built entry.")
+    if entry.get("trust_tier") != "self-built":
+        raise ProvenanceError(
+            f"refusing: entry {args.id!r} is not self-built; install-path is for self-built runtimes. "
+            "Sanctioned next step: pass a self-built entry's id."
+        )
+    files = entry.get("files")
+    sha = files[0].get("sha256") if isinstance(files, list) and files and isinstance(files[0], dict) else None
+    if not isinstance(sha, str) or not _SHA256_RE.fullmatch(sha):
+        raise ProvenanceError(
+            f"refusing: entry {args.id!r} files[0].sha256 {sha!r} is not 64 hex. "
+            "Sanctioned next step: repair the entry (`validate` names the problem)."
+        )
+    rel = f"{self_built_install_dir_name(entry)}/{SELF_BUILT_BINARY}"
+    runtimes = args.runtimes_dir
+    print(f"{runtimes.rstrip('/')}/{rel}" if runtimes else rel)
+    return 0
+
+
 def cmd_check_path(args: argparse.Namespace) -> int:
     """Cheap membership+status+size gate -- the keepalive's per-respawn check.
 
@@ -2937,7 +3095,9 @@ def cmd_verify(args: argparse.Namespace) -> int:
             # Adopted entries (cmd_adopt) record the HF path in `path` but
             # the on-disk name in `local_path` -- verify against whichever
             # one is actually the served filename.
-            disk_path = f.get("local_path") or path
+            # A self-built entry has no local_path (validate refuses one); verify does not validate,
+            # so it must not honour one either, as check-path does not.
+            disk_path = path if entry.get("trust_tier") == "self-built" else (f.get("local_path") or path)
             key = disk_path.replace("\\", "/").lower()
             actual = got.get(key)
             if actual is None:
@@ -3421,6 +3581,15 @@ def build_parser() -> argparse.ArgumentParser:
         "component is checked, so a symlinked directory is followed.",
     )
     sp.set_defaults(func=cmd_check_path)
+
+    sp = sub.add_parser(
+        "install-path",
+        parents=[common],
+        help="print a self-built entry's install path, erisinky-<binsha12>/inkling (optionally under --runtimes-dir)",
+    )
+    sp.add_argument("--id", required=True, help="the self-built entry, erisinky@<commit12>")
+    sp.add_argument("--runtimes-dir", help="the directory the runtimes live in; prefixed to the path")
+    sp.set_defaults(func=cmd_install_path)
 
     sp = sub.add_parser("list", parents=[common], help="list manifest entries")
     sp.add_argument("--json", action="store_true")

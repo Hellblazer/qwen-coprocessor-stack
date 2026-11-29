@@ -18,13 +18,17 @@ here=$(cd "$(dirname "$0")" && pwd)
 ka="$here/../keepalive-coprocessor.sh"
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
+# A function the main loop calls but the extraction left out prints "command not found" and the
+# run carries on (bead fmv1: probe_note_sig, 49 lines); a variable it reads but the test never set
+# prints "unbound variable". Keep a copy of stderr and fail at the end if either appears.
+exec 2> >(tee "$tmp/stderr" >&2)
 sed -n -e '/^py_bounded() {/,/^}$/p' -e '/^prov_timeout() {/,/^}$/p' -e '/^boxlen() {/,/^}$/p' \
        -e '/^prov_gate() {/,/^}$/p' -e '/^json_esc() {/,/^}$/p' -e '/^write_state() {/,/^}$/p' \
        -e '/^prov_reason_class() {/,/^}$/p' -e '/^prov_mark() {/,/^}$/p' -e '/^prov_ids_clear() {.*}$/p' -e '/^ownerpid() {.*}$/p' \
        -e '/^adopt_provenance() {/,/^}$/p' -e '/^prov_adopt_retry() {/,/^}$/p' -e '/^adopt() {/,/^}$/p' \
-       -e '/^start_coder() {/,/^}$/p' "$ka" > "$tmp/fns.sh"
+       -e '/^start_coder() {/,/^}$/p' -e '/^probe_note_sig() {/,/^}$/p' "$ka" > "$tmp/fns.sh"
 for f in py_bounded prov_timeout boxlen prov_gate json_esc write_state prov_reason_class prov_mark prov_ids_clear ownerpid \
-         adopt_provenance prov_adopt_retry adopt start_coder; do
+         adopt_provenance prov_adopt_retry adopt start_coder probe_note_sig; do
   grep -q "^$f() {" "$tmp/fns.sh" || { echo "FAIL: $f not found in $ka"; exit 1; }
 done
 grep -q 'overlay check-path' "$tmp/fns.sh" || { echo "FAIL: prov_gate block truncated"; exit 1; }
@@ -96,6 +100,7 @@ PROV_ADOPT_ALERT=""; PROV_ADOPT_ALERT_T=0; PROV_FAIL_STREAK=0; PROV_RETRY_AT=0
 PROV_RETRY_FIRST=60; PROV_RETRY_EVERY=300; PROV_REGATE_EVERY=3600; LAUNCHED_AT=""; LAUNCHED_PID=""
 PREFLIGHT_ENFORCE=1; PREFLIGHT_REFUSED=0; PREFLIGHT_ALERT=""; LAUNCH_DEAD=0; GPU_FAILS=0; MAX_GPU_RETRIES=2
 GUARDS_DOWN=0; CYC=0; PIDCHECK_EVERY=15; GPUCHK_EVERY=45; OWNERPID_DARK=0; RECLAIMS=0
+PROBE_STALL_MAX=5; PROBE_STALLS=0; PROBE_OFF=0; PROBE_RELAUNCHES=0; PROBE_HELD=0   # probe_note_sig reads these
 . "$tmp/fns.sh"
 log() { echo "$*" >> "$tmp/log"; }
 gpu_check() {
@@ -403,5 +408,14 @@ expect "gate_class: not-run is none" "not-run/none" "$(field provenance.gate)/$(
 expect "classifier: could not stat" "transient"  "$(prov_reason_class 'could not stat C:\x')"
 expect "classifier: timed out"      "transient"  "$(prov_reason_class 'manifest read timed out after 20s')"
 expect "classifier: anything else"  "definitive" "$(prov_reason_class 'model not verified: size mismatch')"
+
+/bin/sleep 0.5   # let the stderr copy catch up (sleep is stubbed above)
+if grep -Eq 'command not found|unbound variable' "$tmp/stderr"; then
+  echo "FAIL: the extracted functions ran into a missing command or variable:"
+  grep -E 'command not found|unbound variable' "$tmp/stderr" | sed -e 's|^[^ ]*/fns.sh: ||' -e 's|^[^ ]*/loop.sh: ||' | sort | uniq -c
+  fails=$((fails + 1))
+else
+  echo "ok   no command or variable was missing from the extracted functions"
+fi
 
 [ "$fails" -eq 0 ] && echo "all passed" || { echo "$fails failed"; exit 1; }
