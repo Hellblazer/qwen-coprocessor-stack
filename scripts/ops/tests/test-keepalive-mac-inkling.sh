@@ -23,13 +23,14 @@ hasnt()  { if grep -qF -- "$2" "$3" 2>/dev/null; then echo "FAIL $1: [$2] found 
 # --- extract -------------------------------------------------------------------------------
 : > "$tmp/fns.sh"
 for f in py_bounded inkling_prov_timeout inkling_resolve_bin inkling_exe_shape_ok inkling_prov_ok inkling_other_engine inkling_refuse \
-         inkling_up start_inkling inkling_tick inkling_health_code inkling_adopt inkling_shutdown; do
+         inkling_up start_inkling inkling_tick inkling_health_code inkling_py_timeout inkling_log_overrides inkling_realpath \
+         inkling_argv_ok inkling_stale_ok inkling_adopt_gate inkling_gate_listener inkling_adopt inkling_shutdown; do
   sed -n "/^$f(){\$/,/^}\$/p" "$ka" >> "$tmp/fns.sh"
   grep -q "^$f(){\$" "$tmp/fns.sh" || { echo "FAIL: $f not found in $ka"; exit 1; }
 done
 sed -n '/^ensure_mlx() {$/,/^}$/p' "$ka" > "$tmp/ens.sh"
 grep -q 'PROBE_FAILS_MAX' "$tmp/ens.sh" || { echo "FAIL: ensure_mlx block not found in $ka"; exit 1; }
-grep -E '^(INKLING_[A-Z_]+|PROV_MANIFEST|PROV_PY_TIMEOUT|CODER_PAT|REASON_PAT|VISION_PAT)=' "$ka" \
+grep -E '^(INKLING_[A-Z_]+|PROV_MANIFEST|PROV_PY_TIMEOUT|PROV_PY_TIMEOUT_DEFAULT|CODER_PAT|REASON_PAT|VISION_PAT)=' "$ka" \
   | sed 's/[[:space:]]*#.*$//' > "$tmp/cfg.sh"
 grep -q '^INKLING_PAT=' "$tmp/cfg.sh" || { echo "FAIL: INKLING_PAT line not found in $ka"; exit 1; }
 
@@ -97,14 +98,16 @@ $fixout
 EOF
 [ -n "${BINSHA12:-}" ] && [ "${GGUF_SIZE:-0}" -gt 0 ] || { echo "FAIL: fixture build produced nothing (vacuous run)"; exit 1; }
 RT="$HOME/.qwen-coprocessor-stack/runtimes"
-mkbin() { rm -rf "$RT"; mkdir -p "$RT/erisinky-$BINSHA12"; cp "$tmp/stub-inkling" "$RT/erisinky-$BINSHA12/inkling"; }
+BIN_EPOCH=1700000000; BIN_TOUCH=$(date -j -f %s "$BIN_EPOCH" +%Y%m%d%H%M.%S)   # the binary's mtime, fixed, for the stale-image cases
+mkbin() { rm -rf "$RT"; mkdir -p "$RT/erisinky-$BINSHA12"; cp "$tmp/stub-inkling" "$RT/erisinky-$BINSHA12/inkling"; touch -t "$BIN_TOUCH" "$RT/erisinky-$BINSHA12/inkling"; }
 mkgguf() { rm -f "$tmp/Inkling-2-Mini-Q4_K_M.gguf"; truncate -s "$GGUF_SIZE" "$tmp/Inkling-2-Mini-Q4_K_M.gguf"; }
 mkbin; mkgguf
 INKLING_MANIFEST_ID="erisinky@abcdef012345"
 INKLING_BIN=""                       # derive from the manifest, the production default
 INKLING_GGUF="$tmp/Inkling-2-Mini-Q4_K_M.gguf"
 INKLING_RUNTIMES_DIR="$RT"
-MIN_FREE_GB=6; PROVENANCE_ENFORCE=1; PROV_REASON=""; INKLING_REFUSED=""; LOAD_BUDGET=900; PROV_PY_TIMEOUT=20; INKLING_EXE=""
+MIN_FREE_GB=6; PROVENANCE_ENFORCE=1; PROV_REASON=""; INKLING_REFUSED=""; LOAD_BUDGET=900; PROV_PY_TIMEOUT=20; PROV_PY_TIMEOUT_DEFAULT=20; INKLING_EXE=""
+INKLING_GATE_PID=0; INKLING_GATE_STATE=""; INKLING_GATE_T=0; INKLING_GATE_RETRY_AT=0; INKLING_GATE_STREAK=0; INKLING_GATE_ALERT=""; INKLING_GATE_ALERT_T=0
 . "$tmp/fns.sh"
 LOGF="$tmp/log.txt"; : > "$LOGF"
 log() { echo "$*" >> "$LOGF"; }
@@ -261,6 +264,7 @@ expect "the bypass launches the tampered binary" 1 "$([ -f "$STUB_OUT" ] && echo
 reset; PROVENANCE_ENFORCE=0; INKLING_MANIFEST_ID="erisinky@unset"; start_inkling
 has "the bypass still refuses when there is no binary to run" "REFUSING to launch inkling-mac" "$LOGF"
 expect "and spawns nothing" 0 "$([ -f "$STUB_OUT" ] && echo 1 || echo 0)"
+has "and the refusal says an unreadable manifest also needs INKLING_BIN set" "with an unreadable manifest it also needs INKLING_BIN set" "$LOGF"
 INKLING_MANIFEST_ID="erisinky@abcdef012345"
 
 # under the bypass an INKLING_BIN outside erisinky-<hex>/ is refused: INKLING_PAT could not see or reap that server
@@ -308,19 +312,35 @@ LISTENER=4711; HCODE=200; rm -f "$tmp/probes"
 lsof()         { echo x >> "$tmp/probes"; [ -z "$LISTENER" ] || echo "$LISTENER"; }
 curl()         { echo x >> "$tmp/probes"; case "$*" in *http://localhost:8086/health*) printf "%s" "$HCODE" ;; *) return 7 ;; esac; }
 pgrep()        { CALLS="$CALLS|pgrep:$*"; [ "${ALIVE:-0}" = 1 ] || return 1; [ -z "${PGREP_OUT:-}" ] || echo $PGREP_OUT; return 0; }
+PSCALLS="$tmp/pscalls"; rm -f "$PSCALLS"
+ps()           { case "$*" in *lstart=*) printf '%s\n' "$PS_LSTART" ;; *) echo x >> "$PSCALLS"; printf '%s\n' "$PS_OUT" ;; esac; }
+lstart()       { date -j -f %s "$1" "+%a %b %e %H:%M:%S %Y"; }   # ps -o lstart= format for an epoch
+pscount()      { if [ -f "$PSCALLS" ]; then wc -l < "$PSCALLS" | tr -d ' '; else echo 0; fi; }
+good()         { PS_OUT="$RT/erisinky-$BINSHA12/inkling serve-openai -m $INKLING_GGUF -c 131072 --effort 0.9 --port 8086 --host 127.0.0.1"; PS_LSTART=$(lstart $((BIN_EPOCH + 500))); }
+greset()       { INKLING_GATE_PID=0; INKLING_GATE_STATE=""; INKLING_GATE_T=0; INKLING_GATE_RETRY_AT=0; INKLING_GATE_STREAK=0
+                 INKLING_GATE_ALERT=""; INKLING_GATE_ALERT_T=0; INKLING_PID=0; INKLING_DEADLINE=0; PROVENANCE_ENFORCE=1
+                 CALLS=""; rm -f "$PSCALLS"; rlog; mkbin; mkgguf; good; LISTENER=4711; ALIVE=1; PGREP_OUT=4711; HCODE=200; SECONDS=1000; }
+tamper()       { printf 'X' | dd of="$RT/erisinky-$BINSHA12/inkling" bs=1 seek=20 count=1 conv=notrunc 2>/dev/null; touch -t "$BIN_TOUCH" "$RT/erisinky-$BINSHA12/inkling"; }
 INKLING_OFF_FILE="$tmp/inkling-mac.off"; rm -f "$INKLING_OFF_FILE"
 SERVING=0; ALIVE=0
+mkbin; mkgguf
+unset SECONDS   # a plain variable from here on, so the retry and hourly cases can set the clock and the gate run time cannot move it
 
-INKLING_ENABLED=0; CALLS=""; INKLING_PID=0
+# INKLING_ENABLED=0: no ps, lsof, pgrep, curl or python call from any entry point
+INKLING_ENABLED=0; CALLS=""; INKLING_PID=0; keepPY=$PYTHON; PYTHON="$tmp/py-record"; rm -f "$tmp/py-calls"
+INKLING_GATE_STATE=""; INKLING_GATE_PID=0; PS_OUT="x"
 inkling_tick; inkling_shutdown; SERVING=1; ALIVE=1; PGREP_OUT=4711; inkling_adopt; touch "$INKLING_OFF_FILE"; inkling_tick; rm -f "$INKLING_OFF_FILE"
 expect "INKLING_ENABLED=0: tick, shutdown and adopt touch nothing (no pgrep, no reap, no probe)" "" "$CALLS"
 expect "INKLING_ENABLED=0: no lsof and no /health request either" 0 "$([ -f "$tmp/probes" ] && echo 1 || echo 0)"
+expect "INKLING_ENABLED=0: no ps call" 0 "$(pscount)"
+expect "INKLING_ENABLED=0: no python call" 0 "$([ -f "$tmp/py-calls" ] && echo 1 || echo 0)"
 expect "INKLING_ENABLED=0: no pid adopted" 0 "$INKLING_PID"
-SERVING=0; ALIVE=0
+PYTHON=$keepPY; SERVING=0; ALIVE=0
 
-INKLING_ENABLED=1; CALLS=""; inkling_tick
-expect "enabled tick: guard_single then ensure_mlx with the 27 GB floor and inkling_up" \
+INKLING_ENABLED=1; greset; LISTENER=""; ALIVE=0; CALLS=""; inkling_tick
+expect "enabled tick, nothing on :8086: guard_single then ensure_mlx with the 27 GB floor and inkling_up" \
   "|guard:$INKLING_PAT 8086 inkling-mac|ensure:8086 inkling-mac INKLING_PID INKLING_DEADLINE start_inkling 27 inkling_up" "$CALLS"
+expect "nothing on :8086: no ps call" 0 "$(pscount)"
 touch "$INKLING_OFF_FILE"; ALIVE=0; CALLS=""; inkling_tick
 expect "off-file, nothing running: nothing happens" "|pgrep:-f $INKLING_PAT" "$CALLS"
 ALIVE=1; CALLS=""; INKLING_PID=9; INKLING_DEADLINE=5; inkling_tick
@@ -328,32 +348,215 @@ expect "off-file, running: reaps by INKLING_PAT and does not ensure" "|pgrep:-f 
 expect "off-file reap clears pid and deadline" "0/0" "$INKLING_PID/$INKLING_DEADLINE"
 rm -f "$INKLING_OFF_FILE"; ALIVE=0
 
-ALIVE=1; PGREP_OUT=4711; LISTENER=4711; HCODE=200; INKLING_PID=0; INKLING_DEADLINE=0; rlog; inkling_adopt
+# startup adoption (the gate is exercised in depth below)
+greset; inkling_adopt
 expect "enabled, a serving server (/health 200) on :8086: adopted with its pid" 4711 "$INKLING_PID"
 expect "adoption arms a readiness budget" 1 "$([ "$INKLING_DEADLINE" -gt "$(date +%s)" ] && echo 1 || echo 0)"
 has "adoption is logged" "inkling-mac already serving (pid 4711)" "$LOGF"
-HCODE=503; INKLING_PID=0; INKLING_DEADLINE=0; rlog; inkling_adopt
+greset; HCODE=503; inkling_adopt
 expect "a server still loading (/health 503) is adopted too (a restart mid-load must not reap it)" 4711 "$INKLING_PID"
 expect "and gets the load deadline, as coder gets through /v1/models" 1 "$([ "$INKLING_DEADLINE" -gt "$(( $(date +%s) + LOAD_BUDGET - 5 ))" ] && echo 1 || echo 0)"
 has "the loading adoption is logged" "inkling-mac already loading (pid 4711, /health 503)" "$LOGF"
-HCODE=000; INKLING_PID=0; INKLING_DEADLINE=0; rlog; inkling_adopt
+greset; HCODE=000; inkling_adopt
 expect "a recognised listener that does not answer /health is not adopted" 0 "$INKLING_PID"
-HCODE=500; INKLING_PID=0; inkling_adopt
+greset; HCODE=500; inkling_adopt
 expect "a recognised listener answering /health 500 is not adopted" 0 "$INKLING_PID"
-for HCODE in 200 503; do
-  PGREP_OUT=999; INKLING_PID=0; INKLING_DEADLINE=0; rlog; inkling_adopt
-  expect "a listener INKLING_PAT does not recognise is not adopted (/health $HCODE)" "0/0" "$INKLING_PID/$INKLING_DEADLINE"
-  has "and says so (/health $HCODE)" "something other than inkling-mac holds :8086" "$LOGF"
+for code in 200 503; do
+  greset; PGREP_OUT=999; HCODE=$code; inkling_adopt
+  expect "a listener INKLING_PAT does not recognise is not adopted (/health $code)" "0/0" "$INKLING_PID/$INKLING_DEADLINE"
+  has "and says so (/health $code)" "something other than inkling-mac holds :8086" "$LOGF"
+  expect "and is not even asked for its command line (/health $code)" 0 "$(pscount)"
 done
-HCODE=200; PGREP_OUT=""; INKLING_PID=0; inkling_adopt
+greset; PGREP_OUT=""; inkling_adopt
 expect "a listener with no inkling process at all is not adopted" 0 "$INKLING_PID"
-LISTENER=""; PGREP_OUT=4711; INKLING_PID=0; rlog; inkling_adopt
+greset; LISTENER=""; inkling_adopt
 expect "enabled, nothing on :8086: nothing adopted" 0 "$INKLING_PID"
 hasnt "and nothing is logged" "adopt" "$LOGF"
-LISTENER=4711
-CALLS=""; inkling_shutdown
+
+# --- the adopt gate (bead mfe3): argv0 == INKLING_EXE, -m == the manifested GGUF, then inkling_prov_ok ---------
+chk_refuse() {  # $1 = case name, $2 = text the ALERT must carry; the tick must touch nothing
+  CALLS=""; rlog; inkling_tick
+  expect "$1: the tick runs no guard_single, ensure_mlx or reap" "" "$CALLS"
+  has "$1: ALERT is logged" "ALERT inkling-mac adopt gate: " "$LOGF"
+  has "$1: and names the cause" "$2" "$LOGF"
+  has "$1: and says the server is left running" "left running" "$LOGF"
+  expect "$1: the refusal is recorded for the pid" "refused/4711" "$INKLING_GATE_STATE/$INKLING_GATE_PID"
+  expect "$1: never adopted" "0/0" "$INKLING_PID/$INKLING_DEADLINE"
+}
+greset; inkling_tick
+expect "a manifested listener passes: guard_single and ensure_mlx run" \
+  "|guard:$INKLING_PAT 8086 inkling-mac|ensure:8086 inkling-mac INKLING_PID INKLING_DEADLINE start_inkling 27 inkling_up" "$CALLS"
+expect "the pass is recorded for the pid" "pass/4711" "$INKLING_GATE_STATE/$INKLING_GATE_PID"
+hasnt "a pass logs no ALERT" "ALERT" "$LOGF"
+SECONDS=$((SECONDS + 10)); inkling_tick
+expect "a passed pid is not re-gated within the hour (one ps call so far)" 1 "$(pscount)"
+SECONDS=$((SECONDS + 3600)); inkling_tick
+expect "it is re-gated after the hour (hourly re-gate)" 2 "$(pscount)"
+greset; inkling_tick; LISTENER=4712; PGREP_OUT=4712; SECONDS=$((SECONDS + 5)); inkling_tick
+expect "a new pid is re-gated at once" 2 "$(pscount)"
+expect "and the pass is recorded for the new pid" "pass/4712" "$INKLING_GATE_STATE/$INKLING_GATE_PID"
+
+greset; PS_OUT="/Users/x/.qwen-coprocessor-stack/runtimes/erisinky-aaaaaaaaaaaa/inkling serve-openai -m $INKLING_GGUF -c 131072 --port 8086"
+chk_refuse "argv0 in another install dir" "not $RT/erisinky-$BINSHA12/inkling"
+greset; PS_OUT="$RT/erisinky-$BINSHA12/inkling serve-openai -m /Volumes/x/Other-Model.gguf -c 131072 --port 8086"
+chk_refuse "a different -m GGUF" "not $INKLING_GGUF"
+greset; PS_OUT="$RT/erisinky-$BINSHA12/inkling serve-openai -c 131072 --port 8086"
+chk_refuse "no -m at all" "found 0"
+greset; PS_OUT=""
+chk_refuse "an unreadable command line" "cannot read the command line"
+greset; tamper
+chk_refuse "a tampered binary on disk" "sha256"
+greset; truncate -s $((GGUF_SIZE + 1)) "$INKLING_GGUF"
+chk_refuse "a wrong-size GGUF" "size"
+greset; INKLING_MANIFEST_ID="erisinky@unset"
+chk_refuse "an unknown manifest id" "erisinky@unset"
+INKLING_MANIFEST_ID="erisinky@abcdef012345"
+greset; PS_OUT="/elsewhere/inkling serve-openai -m $INKLING_GGUF"
+inkling_adopt
+expect "startup adoption refuses a listener that fails the gate: no pid" 0 "$INKLING_PID"
+has "and alerts" "ALERT inkling-mac adopt gate: " "$LOGF"
+expect "and never signals it (no reap, no guard)" "" "$CALLS"
+
+# --- argv: the engine's parser takes -m and --model as aliases and the last one wins (erisinky src/main.rs:128) ---
+G="$INKLING_GGUF"; E="$RT/erisinky-$BINSHA12/inkling"; T="--port 8086 --host 127.0.0.1"
+argv_refused() {  # $1 = case name, $2 = argv after the executable, $3 = text the ALERT must carry
+  greset; PS_OUT="$E $2"
+  chk_refuse "$1" "$3"
+}
+argv_passes() {   # $1 = case name, $2 = argv after the executable
+  greset; PS_OUT="$E $2"; CALLS=""; inkling_tick
+  expect "$1: accepted" "pass/4711" "$INKLING_GATE_STATE/$INKLING_GATE_PID"
+}
+argv_refused "-m GOOD -m EVIL"            "serve-openai -m $G -m /Volumes/x/Evil.gguf -c 131072 $T" "found 2"
+argv_refused "-m EVIL -m GOOD"            "serve-openai -m /Volumes/x/Evil.gguf -m $G -c 131072 $T" "found 2"
+argv_refused "-m GOOD --model EVIL"       "serve-openai -m $G --model /Volumes/x/Evil.gguf -c 131072 $T" "found 2"
+argv_refused "--model GOOD -m EVIL"       "serve-openai --model $G -m /Volumes/x/Evil.gguf -c 131072 $T" "found 2"
+argv_refused "-m GOOD -m GOOD (twice)"    "serve-openai -m $G -m $G -c 131072 $T" "found 2"
+argv_refused "--model EVIL alone"         "serve-openai --model /Volumes/x/Evil.gguf -c 131072 $T" "not $G"
+argv_refused "-m with no value (last)"    "serve-openai -c 131072 $T -m" "missing a value"
+argv_refused "--model with no value"      "serve-openai -m $G -c 131072 $T --model" "missing a value"
+argv_refused "-m GOOD then a bare -m"     "serve-openai -m $G -m" "missing a value"
+argv_refused "-m=GOOD"                    "serve-openai -m=$G -c 131072 $T" "unexpected argument"
+argv_refused "--model=GOOD"               "serve-openai --model=$G -c 131072 $T" "unexpected argument"
+argv_refused "a positional argument"      "serve-openai -m $G -c 131072 $T $G" "unexpected argument"
+argv_refused "an unlisted flag (--kv8)"   "serve-openai -m $G -c 131072 $T --kv8" "unexpected argument"
+argv_refused "an unlisted value flag"     "serve-openai -m $G -c 131072 $T --adapter /x/evil.ilora" "unexpected argument"
+argv_refused "another subcommand"         "run -m $G -c 131072 $T" "subcommand"
+argv_refused "--host 0.0.0.0"             "serve-openai -m $G -c 131072 --port 8086 --host 0.0.0.0" "host"
+argv_refused "--host given twice"         "serve-openai -m $G -c 131072 --port 8086 --host 127.0.0.1 --host 0.0.0.0" "host"
+argv_refused "--host 127.0.0.1 given twice"  "serve-openai -m $G -c 131072 --port 8086 --host 127.0.0.1 --host 127.0.0.1" "host"
+argv_refused "--port 8086 given twice"       "serve-openai -m $G -c 131072 --port 8086 --port 8086 --host 127.0.0.1" "port"
+argv_refused "--host with no value"       "serve-openai -m $G -c 131072 --port 8086 --host" "missing a value"
+argv_refused "--host=0.0.0.0"             "serve-openai -m $G -c 131072 --port 8086 --host=0.0.0.0" "unexpected argument"
+argv_refused "--port given twice"         "serve-openai -m $G -c 131072 --port 8086 --port 9999 --host 127.0.0.1" "port"
+argv_refused "a different --port"         "serve-openai -m $G -c 131072 --port 9999 --host 127.0.0.1" "port"
+argv_refused "no --port (the default is 8765)" "serve-openai -m $G -c 131072 --host 127.0.0.1" "port"
+argv_refused "--port=8086"                "serve-openai -m $G -c 131072 --port=8086 --host 127.0.0.1" "unexpected argument"
+argv_passes  "the keepalive's own launch line"   "serve-openai -m $G -c 131072 --effort 0.9 --port 8086 --host 127.0.0.1"
+argv_passes  "--model as the only model flag"    "serve-openai --model $G -c 131072 --effort 0.9 --port 8086 --host 127.0.0.1"
+argv_passes  "--host absent (the engine's default is 127.0.0.1)" "serve-openai -m $G -c 131072 --effort 0.9 --port 8086"
+argv_passes  "flags in another order"            "serve-openai --host 127.0.0.1 --port 8086 --ctx 131072 --model $G"
+
+# --- stale image: a binary newer than the process that runs it ---------------------------------------------------
+greset; PS_LSTART=$(lstart $((BIN_EPOCH - 1000)))
+chk_refuse "binary newer than the process start" "newer than"
+greset; PS_LSTART=$(lstart $((BIN_EPOCH - 1)))
+chk_refuse "binary one second newer than the process start" "newer than"
+greset; PS_LSTART=$(lstart "$BIN_EPOCH"); inkling_tick
+expect "binary mtime equal to the process start second: accepted" "pass/4711" "$INKLING_GATE_STATE/$INKLING_GATE_PID"
+greset; PS_LSTART=$(lstart $((BIN_EPOCH + 1))); inkling_tick
+expect "binary older than the process start: accepted" "pass/4711" "$INKLING_GATE_STATE/$INKLING_GATE_PID"
+greset; PS_LSTART="   $(lstart $((BIN_EPOCH + 500)))    "; inkling_tick
+expect "a start time padded with blanks, as ps prints it, is accepted" "pass/4711" "$INKLING_GATE_STATE/$INKLING_GATE_PID"
+greset; PS_LSTART="$(lstart $((BIN_EPOCH + 500)))   
+   "; inkling_tick
+expect "a start time followed by a blank line is accepted" "pass/4711" "$INKLING_GATE_STATE/$INKLING_GATE_PID"
+greset; PS_LSTART=$(lstart 1701777600); inkling_tick
+expect "a start time with a one-digit day (two blanks after the month) is accepted" "pass/4711" "$INKLING_GATE_STATE/$INKLING_GATE_PID"
+greset; stat() { return 1; }
+chk_refuse "an unreadable binary mtime (fails closed)" "cannot read the modification time"
+unset -f stat
+greset; PS_LSTART="not a date"
+chk_refuse "an unparseable process start time (fails closed)" "cannot parse the start time"
+greset; PS_LSTART=""
+chk_refuse "an empty process start time (fails closed)" "cannot parse the start time"
+greset; PS_LSTART="$(lstart $((BIN_EPOCH + 500))) trailing"
+chk_refuse "a start time with trailing text (fails closed)" "cannot parse the start time"
+
+# retry cadence: 60 s, then 300 s, one alert per cause and then hourly, silent in between
+greset; PS_OUT="/elsewhere/inkling serve-openai -m $INKLING_GGUF"; inkling_tick
+expect "first failure: retry in 60 s" 1060 "$INKLING_GATE_RETRY_AT"
+SECONDS=1010; rlog; inkling_tick
+expect "inside the retry window: no new gate run (one ps call)" 1 "$(pscount)"
+expect "and no log line" 0 "$(wc -l < "$LOGF" | tr -d ' ')"
+SECONDS=1061; rlog; inkling_tick
+expect "after 60 s: the gate runs again (two ps calls)" 2 "$(pscount)"
+expect "second failure: retry in 300 s" 1361 "$INKLING_GATE_RETRY_AT"
+hasnt "the same cause is not alerted again" "ALERT" "$LOGF"
+SECONDS=1362; inkling_tick
+expect "after 300 s: the gate runs again (three ps calls)" 3 "$(pscount)"
+expect "retry stays at 300 s" 1662 "$INKLING_GATE_RETRY_AT"
+SECONDS=4700; rlog; inkling_tick
+has "an hour after the first alert: ALERT again" "ALERT inkling-mac adopt gate: " "$LOGF"
+SECONDS=5100; rlog; inkling_tick
+hasnt "and not on the next gate run" "ALERT" "$LOGF"
+# a provenance failure carries the tool's timestamp in its reason: the same cause still alerts once
+greset; tamper; inkling_tick; SECONDS=1061; inkling_tick
+expect "a tampered binary alerts once across two gate runs (the timestamp is not part of the cause)" 1 "$(grep -c 'ALERT inkling-mac adopt gate' "$LOGF")"
+expect "and the gate did run twice" 2 "$(pscount)"
+# recovery
+greset; PS_OUT="/elsewhere/inkling serve-openai -m $INKLING_GGUF"; inkling_tick
+good; SECONDS=9000; rlog; inkling_tick
+expect "a fixed listener passes at the next gate run" "pass/4711" "$INKLING_GATE_STATE/$INKLING_GATE_PID"
+has "and the recovery is logged" "inkling-mac adopt gate now passes (pid 4711)" "$LOGF"
+# listener gone: state cleared, the tick manages :8086 again
+greset; PS_OUT="/elsewhere/inkling serve-openai -m $INKLING_GGUF"; inkling_tick; LISTENER=""; CALLS=""; SECONDS=1010; inkling_tick
+expect "the listener exits: refusal state cleared" "/0" "$INKLING_GATE_STATE/$INKLING_GATE_PID"
+expect "and the tick runs guard_single and ensure_mlx again" "|guard:$INKLING_PAT 8086 inkling-mac|ensure:8086 inkling-mac INKLING_PID INKLING_DEADLINE start_inkling 27 inkling_up" "$CALLS"
+# a listener INKLING_PAT does not recognise is not gated by the tick (not ours): no ps call, the tick goes on
+greset; PGREP_OUT=999; PS_OUT="/elsewhere/inkling serve-openai"; CALLS=""; inkling_tick
+expect "a foreign listener is not gated: no ps call" 0 "$(pscount)"
+expect "and the tick goes on as before" "|guard:$INKLING_PAT 8086 inkling-mac|ensure:8086 inkling-mac INKLING_PID INKLING_DEADLINE start_inkling 27 inkling_up" "$CALLS"
+# a refused server is not reaped by the shutdown trap; a gated one is
+greset; PS_OUT="/elsewhere/inkling serve-openai -m $INKLING_GGUF"; inkling_tick; CALLS=""; inkling_shutdown
+expect "shutdown does not reap a server the gate refused" "" "$CALLS"
+greset; inkling_tick; CALLS=""; inkling_shutdown
+expect "shutdown reaps a gated server by INKLING_PAT" "|reap:$INKLING_PAT inkling-mac" "$CALLS"
+# QWEN_PROVENANCE_ENFORCE=0: a failed gate logs the bypass and the server is managed as before
+greset; PROVENANCE_ENFORCE=0; tamper; inkling_tick
+has "the bypass is logged for an adopted server" "PROVENANCE BYPASS (QWEN_PROVENANCE_ENFORCE=0): adopted server not verified" "$LOGF"
+hasnt "and no ALERT" "ALERT" "$LOGF"
+expect "and the tick goes on to ensure_mlx" 1 "$(printf '%s' "$CALLS" | grep -c '|ensure:')"
+PROVENANCE_ENFORCE=1
+greset; CALLS=""; inkling_shutdown
 expect "enabled shutdown reaps by INKLING_PAT" "|reap:$INKLING_PAT inkling-mac" "$CALLS"
-INKLING_ENABLED=0
+INKLING_ENABLED=0; PROVENANCE_ENFORCE=1; mkbin; mkgguf; LISTENER=4711
+
+# --- overrides are logged (I1) ------------------------------------------------------------------------------------
+(PROV_MANIFEST="$REPO_ROOT/models/MANIFEST.json"; INKLING_MANIFEST_ID="erisinky@unset"; INKLING_BIN=""; rlog; inkling_log_overrides)
+hasnt "no override line when nothing is overridden" "override:" "$LOGF"
+(INKLING_MANIFEST_ID="erisinky@unset"; INKLING_BIN=""; PROV_MANIFEST="/x/forged.json"; rlog; inkling_log_overrides)
+has "PROV_MANIFEST from the environment is logged" "override: PROV_MANIFEST=/x/forged.json" "$LOGF"
+(PROV_MANIFEST="$REPO_ROOT/models/MANIFEST.json"; INKLING_BIN=""; INKLING_MANIFEST_ID="erisinky@abcdef012345"; rlog; inkling_log_overrides)
+has "INKLING_MANIFEST_ID from the environment is logged" "override: INKLING_MANIFEST_ID=erisinky@abcdef012345" "$LOGF"
+(PROV_MANIFEST="$REPO_ROOT/models/MANIFEST.json"; INKLING_MANIFEST_ID="erisinky@unset"; INKLING_BIN="/x/erisinky-abc/inkling"; rlog; inkling_log_overrides)
+has "INKLING_BIN from the environment is logged" "override: INKLING_BIN=/x/erisinky-abc/inkling" "$LOGF"
+expect "each override gets its own line" 3 "$( (PROV_MANIFEST=/m.json; INKLING_MANIFEST_ID=erisinky@a; INKLING_BIN=/b; rlog; inkling_log_overrides; grep -c 'override:' "$LOGF") )"
+expect "inkling_log_overrides is called once, at start" 1 "$(grep -c '^inkling_log_overrides$' "$ka")"
+
+# --- QWEN_PROV_PY_TIMEOUT of 0 or a non-number falls back to the default bound (S3) ---------------------------------------
+PROV_PY_TIMEOUT_DEFAULT=20
+for v in 0 00 abc "" -5 1.5 "3 4"; do
+  expect "a timeout of [$v] falls back to the default" 20 "$(PROV_PY_TIMEOUT="$v"; inkling_py_timeout)"
+done
+expect "a good timeout is kept" 7 "$(PROV_PY_TIMEOUT=7; inkling_py_timeout)"
+expect "the shipped default is 20" 20 "$(. "$tmp/cfg.sh"; echo "$PROV_PY_TIMEOUT_DEFAULT")"
+keepPY=$PYTHON; PYTHON="$tmp/py-sleep"; PROV_PY_TIMEOUT_DEFAULT=2
+for v in 0 abc; do
+  PROV_PY_TIMEOUT=$v; t0=$(date +%s); inkling_prov_ok 2>/dev/null; rc=$?; t1=$(date +%s)
+  expect "timeout [$v]: a hung interpreter is still bounded (cut at the default, 2 s here)" "1/1" "$rc/$([ $((t1 - t0)) -lt 10 ] && echo 1 || echo 0)"
+done
+PYTHON=$keepPY; PROV_PY_TIMEOUT=20; PROV_PY_TIMEOUT_DEFAULT=20
 
 # the wiring in the script itself (the functions above are only reached through these lines)
 has "main loop calls inkling_tick" "inkling_tick" "$ka"
