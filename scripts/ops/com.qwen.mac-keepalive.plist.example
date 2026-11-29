@@ -13,6 +13,17 @@
     <true/>
     <key>KeepAlive</key>
     <true/>
+    <!-- Environment for the keepalive. inkling-mac (RDR-017, :8086) is OFF unless INKLING_ENABLED is 1.
+         Turn it on only after models/MANIFEST.json holds a verified erisinky@<commit12> entry, then
+         also set INKLING_MANIFEST_ID to that id (the default, erisinky@unset, matches no entry, so an
+         enabled slot logs REFUSING and spawns nothing). Optional: INKLING_EFFORT (0.9),
+         INKLING_MIN_FREE_GB (27). Stop it without a restart: touch ~/.qwen-coprocessor-stack/inkling-mac.off.
+         coder-mac stays on unless CODER_MAC_ENABLED=0 is added here. -->
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>INKLING_ENABLED</key>
+        <string>0</string>
+    </dict>
     <key>StandardOutPath</key>
     <string>/Users/hal.hildebrand/.qwen-coprocessor-stack/logs/mac-keepalive.log</string>
     <key>StandardErrorPath</key>
