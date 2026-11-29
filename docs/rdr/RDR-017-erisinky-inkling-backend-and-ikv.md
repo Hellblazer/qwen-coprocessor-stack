@@ -18,7 +18,7 @@ related_issues: [qwen-coprocessor-stack-ijzg, qwen-coprocessor-stack-gajx]
 
 ## Status
 
-**Accepted (2026-11-28); P1 closed and P2 code merged (2026-11-29).** Sam asked for a plan before any code, covering the
+**Accepted (2026-11-28); P1 and P2 closed (2026-11-29).** Sam asked for a plan before any code, covering the
 backend and `.ikv` reuse together. Bead `ijzg` recorded the measurement that
 starts this: erisinky `4be5bed` with the LM Studio Q4_K_M
 (`inkling-2-mini-gguf@23c938b0`, verified on mac) decodes at 79-80 tok/s on the
@@ -29,8 +29,7 @@ accelerators, so the engine falls back to its slower prefill path; upstream's
 2,200 tok/s is an M5 Pro figure (`erisinky/README.md:55`, `:148`). When the RDR
 was written nothing was built. Sam's decisions on the open questions are recorded
 under Decisions (2026-11-28); the RDR passed the gate and was accepted that day.
-P1 closed on 2026-11-29 (see Phase 1). The P2 code is merged (items 2 to 4), gate
-G2a passed on 2026-11-29, and G2b to G2f have not run. On 2026-11-28, after gate round 1, Sam deferred P4 (`.ikv` reuse) within this RDR; see Decision 10 and the Deferred section.
+P1 closed on 2026-11-29 (see Phase 1). P2 closed the same day (see Phase 2): items 2 to 4 are merged, G2a to G2e passed, and G2f is a recorded measurement. P3 has not started. On 2026-11-28, after gate round 1, Sam deferred P4 (`.ikv` reuse) within this RDR; see Decision 10 and the Deferred section.
 
 ## Problem Statement
 
@@ -432,7 +431,7 @@ reuse (P4).
 
 3. **keepalive-mac slot `inkling-mac` on :8086**, modelled on coder-mac. Merged
    as PRs #177 and #179 (beads gj36.3.7, mfe3):
-   - `INKLING_ENABLED` defaults to 0 and stays 0 until P3 passes; with 0 the slot
+   - `INKLING_ENABLED` defaults to 0 in the script and stays 0 there until P3 passes (the live plist sets 1 and the off-file holds the slot down; see Consequences); with 0 the slot
      does not probe :8086, look for a process or reap one. `INKLING_MANIFEST_ID`
      defaults to `erisinky@unset`, which names no entry, so an enabled slot
      refuses, with `REFUSING` in the log, until a real `erisinky@<commit12>`
@@ -508,12 +507,14 @@ reuse (P4).
      chunk, `I DESIGN.md:16`), the 4 GiB parked-context cap from item 4, and
      about 0.49 GiB outside that cap (the live context's two checkpoints, 0.33
      GiB, and the live context's `tip` snapshot during a swap, 0.16 GiB). The sum
-     is 26.4, rounded up. G2f records the memory actually used at a full cap.
+     is 26.4, rounded up. G2f records the memory actually used (Phase 2, G2f).
    - Backend entry: `id inkling-mac`, `url http://localhost:8086/v1`,
      `tier remote`, `capacity heavy`, `weight 1`, `ctx_size 131072`,
      `modality text`, `pin_only true`, `expected_build erisinky-<commit12>`,
-     `no_schema true`, `no_tokenize true`. Not written yet (bead gj36.3.12): it
-     goes to the live config and an example under `config/`.
+     `no_schema true`, `no_tokenize true`. Written 2026-11-29 (bead gj36.3.12): in
+     the live config (backup `config.json.bak-pre-inkling-mac-2026-11-29`) and in
+     `config/coprocessor-pool-inkling-mac.example.json` (PR #183), field for field
+     equal.
 
 4. **Parked contexts** for interleaved sessions. With one live context, two
    qwen-code sessions alternating on the server would each re-prefill their
@@ -717,10 +718,10 @@ engine trait, then the real engine. Gates:
   (periodic prefill-chunk checkpoints) asked for. It is input for P2 or P3 and
   changes nothing in P1.
 
-**P2: Provenance and keepalive (this repo, items 2-4).**
+#### Phase 2 (CLOSED, 2026-11-29): Provenance and keepalive (this repo, items 2-4)
 
-Code reviewed and merged on 2026-11-29: items 2 and 3 as PRs #171 to #177 and #179 in this
-repo, item 4 as erisinky PR #7. The gates below have not been run.
+Closed on 2026-11-29, bead gj36.3. Code reviewed and merged the same day: items 2 and 3 as PRs #171 to #177 and #179 to #181 in this
+repo (the manifest entry is #181), the example config as #183, item 4 as erisinky PR #7. Results are under each gate. G2a to G2e passed; G2f is a measurement.
 
 Entry condition: none beyond P1. The earlier condition, hellmini installs approved to labrun before G2a, no longer applies: on 2026-11-28 Sam decided that G2a runs on the laptop only and hellmini returns to CI use (017-research-16).
 
@@ -764,16 +765,62 @@ Gates:
   server running, unadopted and not reaped. A listener that `INKLING_PAT` does
   not match is not gated; it is alerted about and left alone (item 3). Falsified
   by a launch or an adoption without a log line.
+  Result, 2026-11-29 (bead gj36.3.13): PASS. Offline,
+  `scripts/ops/tests/test-keepalive-mac-inkling.sh` logs `REFUSING` for a
+  one-byte change, a wrong-size GGUF and a missing file (465 checks pass at PR
+  #180). Live, a copy of the installed binary with byte 1500001 zeroed (same
+  size, 3,002,776 bytes) at `runtimes/erisinky-000000000000/inkling`, named
+  through `INKLING_BIN`, was refused at 08:19:40 with `sha256 mismatch` against
+  the manifested `3bb579f7...`; :8086 stayed closed and no engine ran. With
+  `QWEN_PROVENANCE_ENFORCE=0` added (08:20:38) the log shows `PROVENANCE BYPASS`
+  and then the spawn of the tampered copy (pid 85377). The window closed after
+  that one step: the 08:21:52 reload removed `INKLING_BIN` and the override, and
+  the copy was deleted. Every launch had a log line.
 - G2c, unattended start. Under launchd, not a login shell, a cold start reads
   the GGUF from `/Volumes/SanHell` and serves within `LOAD_BUDGET`. This is the
   TCC check: Full Disk Access is granted to `/bin/bash`, and it is not yet known
   whether a plain Mach-O exec'd by bash needs a grant of its own, the way
   `Python.app` did. Falsified by `Operation not permitted` or a silent hang.
+  Result, 2026-11-29 (bead gj36.3.14): PASS on a clean reload. `launchctl
+  bootstrap` at 08:21:52, the slot spawned at 08:21:56, and the first one-token
+  completion returned 200 at +35 s (`LOAD_BUDGET` is 900 s). There was no
+  `Operation not permitted` in `mac-keepalive.log` or `inkling-mac.log`; the
+  served binary was `runtimes/erisinky-3bb579f77731/inkling`. The first
+  attempt, a reload at 06:36, was the silent hang the gate names: the engine
+  (pid 10704) never opened the GGUF for 47 minutes (6 MB resident, only its log
+  open), and the gate's own interpreter lookup timed out. The bead records the
+  cause as macOS TCC, a pending consent or a lost grant for the reloaded job or
+  the new unsigned binary; it did not separate which. It ran only after Sam
+  granted access (the bead records it as Full Disk Access). For a fresh install
+  that means the binary, or the keepalive job that starts it, needs Full Disk
+  Access or a TCC consent before it can read the GGUF on `/Volumes/SanHell`, and
+  a missing grant shows no error. Whether a new install directory needs a new
+  grant was not tested. While the engine was blocked, the keepalive's other
+  children that read the same volume stalled too: vision-mac sat at 0% CPU in
+  `Pre-loading model` and was respawned every 900 s, so production vision was
+  down until the engine was stopped, and it recovered 42 s later.
 - G2d, supervisor. `qwen_backends` lists `inkling-mac` healthy with
   `expected_build`; the same server started from a different commit reports
   unhealthy. No supervisor source change. Falsified if either probe result is
   wrong or a code change turns out to be needed (then that change gets its own
   bead).
+  Result, 2026-11-29 (bead gj36.3.15): PASS, with no change under
+  `mcp-bridges/qwen-agent-server/src`. `qwen_backends` listed `inkling-mac`
+  healthy with `expected_build erisinky-234938483af0` (the first call, at 07:28,
+  still showed the cached unhealthy state from the slot's earlier off window).
+  During a 102,276-token prefill (252.6 s), `/health`, `/v1/models` and `/props`
+  answered within 0.27 s on all 369 probes (123 per route). Four controlled
+  streaming runs at `max_tokens` 16384 had no timeouts (the last: 50 rounds over
+  4,048 SSE chunks, max 3 ms). C's parent, `562d58c8d869`, built with its own
+  `ERISINKY_COMMIT` and hand-launched on :8086, reported
+  `build_info erisinky-562d58c8d869`; after the 30 s health TTL `qwen_backends`
+  listed `inkling-mac` unhealthy. Not attributed: two earlier streaming runs,
+  with no control probe and a host load average of 45-61, had 8 of 98 probes
+  over 1 s (decode ran at 35.7 and 36.7 tok/s against 54-68 in the clean runs).
+  They did not reproduce, so a server-side cause is not excluded. Aside:
+  `/health` `engine_heartbeat_age_ms` reaches about 232,000 during a long
+  prefill; it tracks the engine loop, not the accept thread, and the route still
+  answers in milliseconds.
 - G2e, interleaving. Two concurrent `qwen_spawn` sessions pinned to
   `inkling-mac`: after each session's first request, no request prefills more
   than its new suffix plus 2,048 tokens. Falsified by a full re-prefill of a
@@ -782,10 +829,50 @@ Gates:
   number, as in G1d, and do not gate (Sam, 2026-11-29, ask g2e-side-requests,
   option a). The check reads `prefilled_tokens`, `full_reprefill` and `swapped`
   from the request log and the swap lines (item 4).
+  Result, 2026-11-29 (bead gj36.3.16, live slot, park cap 4 GiB): PASS on
+  main-loop requests. Two `qwen_spawn` sessions pinned to `inkling-mac` ran at
+  once, twice. Run 1 had `write_authority` off, so edit and shell were denied
+  and its tasks did not complete; its traffic still counts. Run 2 completed both
+  tasks (pytest 6 and 7 passed). Gated requests: 29 (15 and 14), at contexts of
+  45.4K to 50.1K tokens. Excess over the new suffix was 0 on all 29, the largest
+  prefill was 625 tokens, none was a full re-prefill, there were no rollbacks,
+  and each switch had a swap line whose `prefill=` equalled the request's
+  `prefilled_tokens`. The parked store peaked at 4,267,657,464 bytes (99.4% of
+  the cap) and never passed it. Side requests: 0 seen, so 0 full re-prefills and
+  0 tokens, recorded as their own number as Sam ruled. That count is a log
+  proxy (the log holds no request bodies, so the z7dk classifier did not run)
+  over short runs of 8 to 10 requests, below compression thresholds. Not done:
+  the `--park-bytes 0` control arm and the eviction variant, both of which need
+  a relaunch. The store held leftovers from the G2d probes at the start, and
+  the three evictions in the window were those, not run-2 session contexts.
+  Finding for eza3: each session's first request prefilled its whole 45.4K to
+  45.5K prompt (63 to 78 s) although 41,937 tokens (system prompt and tools)
+  were shared with the live context, so a second session does not reuse the
+  shared head.
 - G2f, coexistence. With vision-mac, embed and rerank up and a 128K context
   filled, peak memory and `free_gb` are recorded, and the backstop defers a
   respawn when it should. This is a recorded measurement, not pass/fail; the
   number feeds Decision 6 and checks `INKLING_MIN_FREE_GB`, 27 by sum (item 3).
+  Result, 2026-11-29 (bead gj36.3.17; measurement, T2
+  `inkling-mac-coexistence-2026-11-29`). With vision-mac, embed and rerank up,
+  one request of 125,533 prompt tokens (`max_tokens` 16, context 131072; 303.8 s
+  of prompt at 413 tok/s, a full re-prefill) went to the live slot, which first
+  parked the live 47,796-token context (2.08 GB). The inkling process's sampled
+  footprint peaked at 12.58 GB (IOAccelerator 7.42 GB, large mallocs 4.79 GB for
+  two parked contexts); mapped weights are not in that figure and the first
+  40 s were not sampled, so it is a floor. System wired memory went from 6.19 GB
+  to a peak of 31.76 GB and back. The keepalive's `free_gb` went from 51.88 to a
+  minimum of 37.75, 10.7 GiB above the 27 floor; `memory_pressure` free went
+  from 78% to 59%. The keepalive log had no deferral and no memory warning.
+  Loading coder-mac (up in 40 s, footprint 42 GB) beside inkling, vision, embed
+  and rerank cannot reach the floor: `free_gb` read 49 and swap stood at 24.3 of
+  25.6 GB, because mapped weights count as reclaimable. The deferral was shown
+  with a raised floor instead: at 60 inkling spawned, and at 200 the keepalive
+  logged `inkling-mac down; reclaimable RAM < 200G -- deferring respawn (memory
+  backstop)` at 08:18:48 and on each tick, with :8086 closed. `coder-mac.off`
+  and the floor override were restored. For Decision 6: `free_gb` does not see
+  the pressure that mapped weights put on swap, so the backstop cannot be
+  counted on to defer when coder-mac is loaded.
 
 **P3: Battery (item 5).** Arm A uses effort 0.9, the template default that
 `gajx` ran under, so the comparison with run-013 isolates the runtime. Arm B,
@@ -998,7 +1085,17 @@ whether the model ever emits `<|content_invoke_tool_text|>`.
   will trail upstream's M5 figures. Decode is the measured win.
 - erisinky and coder-mac fit in memory together (about 27 GiB plus about 45 GB)
   but share 546 GB/s of bandwidth, so both slow down under concurrent load.
-  Measurements in this RDR run with coder-mac off.
+  Measurements in this RDR run with coder-mac off, except G2f, where both were
+  loaded and swap stood at 24.3 of 25.6 GB (bead gj36.3.17).
+- A `launchctl` reload of keepalive-mac restarts every child, not only
+  inkling-mac: vision, embed and rerank too (bead gj36.3.7 notes, 2026-11-29;
+  embed and rerank were back in 15 s). A first `bootstrap` right after `bootout`
+  can fail with rc 5; retry after a few seconds.
+- After the P2 gates, inkling-mac is left off by
+  `~/.qwen-coprocessor-stack/inkling-mac.off` (bead gj36.3.7 notes, 2026-11-29
+  08:25, on Sam's go). The live plist keeps `INKLING_ENABLED=1` and
+  `INKLING_MANIFEST_ID=erisinky@234938483af0`, and `rm` of the off-file serves
+  it. `coder-mac.off` stays in place, as it has been since 2026-10-14.
 
 ## Deferred: .ikv segment reuse (P4)
 
@@ -1161,3 +1258,4 @@ recommendation the draft carried; his choice is recorded as given (Decisions 11 
 - 2026-11-29: Wording (standing grant): Key discoveries records the first hellmini window from 017-research-14 (installs done, cross-host sha match, the single-buffer load failure fixed by bead 51cj) and drops the stale 'will be installed' and copy-for-benchmarks sentences; residual akqn (N3).
 - 2026-11-29: Amended (wording to match the reviewed P2 code, Sam's standing grant 3; PRs #171 to #177 and #179 in this repo and erisinky PR #7). Sections changed: Decision item 1 (`/health` counters, request log), items 2, 3 and 4, Bright line, Approach P2 (status, G2a, G2b, G2e, G2f), Consequences (memory figure). Carries residual dogv (S2, S6, RUSTFLAGS comparison, add-source-build inputs) and Sam's answer to ask g2e-side-requests (option a). Extended after PR #179 (bead mfe3): Sam chose to gate adoption, so item 3, the Bright line and G2b describe the adopt gate.
 - 2026-11-29: Amended (wording to match the P2 critique and its fixes, PR #180, bead gj36.3.9; Sam's standing grant 3 and his ask inkling-foreign-listener, option a). Sections changed: Status, Context (rust-toolchain), Bright line (scoped to what the keepalive launches and adopts; foreign listener alerted, not gated), item 2 (what `validate` and `check-path --verify-sha256` check, rustc pin, distinct remap targets), item 3 (foreign listener, ctime stale check, backend entry not yet written), Approach G2a (result: passed on `234938483af0`), G2b (one REFUSING line per cause, ctime).
+- 2026-11-29: Amended (P2 closed; Sam's standing grant 3). Sections changed: Status, Approach P2 (heading, results of G2b to G2f), Decision item 3 (`INKLING_ENABLED` default, backend entry written, memory figure), Consequences (G2f swap figure, reload and off-file facts). Bead gj36.3 and its children gj36.3.1 to gj36.3.17.
