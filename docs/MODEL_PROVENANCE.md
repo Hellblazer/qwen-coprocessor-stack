@@ -255,18 +255,38 @@ used for each other:
 
 `validate` refuses a self-built entry when: `build` is missing or `kind` is not
 `runtime`; `format` is not `binary` or `source.host` is not `local`;
-`build.repo` is not in `source_repos` (exact match; a missing `source_repos`
-allows nothing); `source.repo` is not `build.repo` or `source.revision` is not
-`build.commit`; `commit12` is not `commit[:12]`; `build_env.ERISINKY_COMMIT` is
-not `build.commit`; the `id` is not `erisinky@<commit12>`; `files` does not hold
-exactly one entry, or its path is not `erisinky-<binsha12>/inkling`. The
-allowlist is read only when the manifest has a self-built entry, so every other
-manifest validates as before.
+`build.repo` is not in `source_repos` (exact match against a list; a missing or
+non-list `source_repos` allows nothing); `source.repo` is not `build.repo` or
+`source.revision` is not `build.commit`; `commit` is not 40 lowercase hex,
+`commit12` not 12, or the binary's `sha256` not 64 hex (the check repeats these
+itself, since `add-source-build` will call it without a schema pass);
+`commit12` is not `commit[:12]`; `build_env` holds anything but
+`ERISINKY_COMMIT`, or it is not `build.commit`; the `id` is not
+`erisinky@<commit12>`; `files` does not hold exactly one entry, or its path is
+not `erisinky-<binsha12>/inkling`. Only documented keys are allowed: on the
+entry (`id kind status source format trust_tier build files verified_on
+verified_at notes`), on `source` (`host repo revision`) and on `files[0]`
+(`path sha256 size`). So `local_path`, `hf_security`, `source.url`,
+`source.asset`, `derived_from*`, `quantized_by`, `remote_code_*`,
+`missing_on_host` and `overlay` are refused.
+
+Across the manifest, `validate` also refuses: an id shared by two entries when
+at least one is self-built (duplicate ids with no self-built entry are left
+as they were); two self-built entries sharing `commit12`, `files[0].path` or the
+install dir; and any other entry whose `path` or `local_path` has a directory
+segment starting `erisinky-` (compared lowercased, since APFS is
+case-insensitive): that namespace belongs to the self-built install dirs.
+
+`check-path` never reads `local_path` on a self-built entry, so a hand-edited
+manifest cannot make the tier vouch for another file's basename.
+
+The allowlist is read only when the manifest has a self-built entry, so every
+other manifest validates as before.
 
 Not checked here: `target_dir`, `remap_targets` and `link_args` are recorded but
 not compared (the RUSTFLAGS and target-dir refusals belong to
 `add-source-build`); `check-path` does not run these checks and still gates on
-membership, status and size only.
+membership, status and size only, by path or basename (gj36.3.6 and gj36.3.7).
 
 ### Drift and CI
 
