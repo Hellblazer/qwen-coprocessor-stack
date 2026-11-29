@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import contextlib
 import hashlib
+import http.client
 import io
 import json
 import os
@@ -21,6 +22,8 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import threading
+import time
 import unittest
 import zipfile
 from pathlib import Path
@@ -4066,6 +4069,29 @@ class SelfBuiltSchemaTests(ProvenanceTestCase):
         self.assertEqual(self.run_main(["validate"]), 0)
 
 
+class HttpGetJsonTimeoutTests(ProvenanceTestCase):
+    """`_http_get_json` keeps add-runtime's behaviour unless a caller passes a timeout."""
+
+    def _route(self, path: str, body: bytes = b"{}") -> str:
+        self.server.routes[path] = lambda: Response(200, {}, body)
+        return f"{self.server.base_url}{path}"
+
+    def test_no_timeout_argument_means_urlopen_gets_none(self) -> None:
+        url = self._route("/timeout-default")
+        real = prov.urllib.request.urlopen
+        with mock.patch.object(prov.urllib.request, "urlopen", wraps=real) as spy:
+            self.assertEqual(prov._http_get_json(url, {}), {})
+        self.assertEqual(len(spy.call_args_list), 1)
+        self.assertNotIn("timeout", spy.call_args.kwargs)
+
+    def test_timeout_argument_reaches_urlopen(self) -> None:
+        url = self._route("/timeout-passed")
+        real = prov.urllib.request.urlopen
+        with mock.patch.object(prov.urllib.request, "urlopen", wraps=real) as spy:
+            prov._http_get_json(url, {}, timeout=7)
+        self.assertEqual(spy.call_args.kwargs.get("timeout"), 7)
+
+
 class RustflagsNormalizeTests(unittest.TestCase):
     """RUSTFLAGS are compared by meaning (remap targets, link args), never as a string (dogv)."""
 
@@ -4094,9 +4120,37 @@ class RustflagsNormalizeTests(unittest.TestCase):
         norm = prov.normalize_rustflags("--remap-path-prefix=/Users/a=b/wt=/build/erisinky")
         self.assertEqual(norm.remap_targets, ("/build/erisinky",))
 
-    def test_quoted_source_side_with_spaces(self) -> None:
-        norm = prov.normalize_rustflags("'--remap-path-prefix=/Users/a b/wt=/build/erisinky'")
+    def test_split_is_on_whitespace_only_like_cargo(self) -> None:
+        # cargo splits RUSTFLAGS on whitespace and does no quote handling, so any run of
+        # spaces, tabs or newlines separates tokens and nothing else does.
+        norm = prov.normalize_rustflags("  --remap-path-prefix=/a=/build/erisinky\t-C   link-arg=-Wl,-S\n")
         self.assertEqual(norm.remap_targets, ("/build/erisinky",))
+        self.assertEqual(norm.link_args, ("-Wl,-S",))
+
+    def test_codegen_spellings_are_equivalent(self) -> None:
+        self.assertEqual(prov.normalize_rustflags("-Clink-arg=-Wl,-S"), prov.normalize_rustflags("-C link-arg=-Wl,-S"))
+        self.assertEqual(prov.normalize_rustflags("-Cfoo=1"), prov.normalize_rustflags("-C foo=1"))
+
+    def test_quote_and_backslash_tokens_are_refused_and_named(self) -> None:
+        # shlex would strip these quotes; cargo passes them to rustc and ld literally, so a quoted
+        # flag is not the flag it looks like.
+        for tok in (
+            "'-Wl,-S'",
+            "-Wl,-S\"",
+            "--remap-path-prefix='/a=/build/erisinky'",
+            "--remap-path-prefix=/a=/build/erisinky\\",
+            "link-arg=\"-Wl,-S\"",
+        ):
+            with self.subTest(tok=tok):
+                with self.assertRaises(prov.ProvenanceError) as cm:
+                    prov.normalize_rustflags(f"-C link-arg=-Wl,-S {tok}")
+                self.assertIn(repr(tok), str(cm.exception))
+                self.assertIn("quote or backslash", str(cm.exception))
+
+    def test_quoted_link_arg_in_the_spaced_spelling_is_refused(self) -> None:
+        with self.assertRaises(prov.ProvenanceError) as cm:
+            prov.normalize_rustflags("-C link-arg='-Wl,-S'")
+        self.assertIn("\"link-arg='-Wl,-S'\"", str(cm.exception))
 
     def test_unrecognised_flags_are_reported_not_dropped(self) -> None:
         norm = prov.normalize_rustflags(self.A + " -C opt-level=3 -C target-cpu=native")
@@ -4371,6 +4425,17 @@ class SourceBuildTests(ProvenanceTestCase):
         (self.wt / "stray.txt").write_text("untracked")
         self.assertRefuses("not clean")
 
+    def test_worktree_that_is_a_subdirectory_of_a_repo_refused(self) -> None:
+        # HEAD is the commit and the tree is clean from inside it, but build-facts.sh requires the top level.
+        (self.wt / "sub").mkdir()
+        self.assertRefuses("top level", worktree=self.wt / "sub")
+
+    def test_worktree_reached_through_a_symlink_is_still_its_own_top_level(self) -> None:
+        link = self.tmp / "wt-link"
+        link.symlink_to(self.wt)
+        manifest = self.run_ok(worktree=link)
+        self.assertEqual(len(manifest["artifacts"]), 1)
+
     def test_git_environment_cannot_redirect_the_worktree_checks(self) -> None:
         # With GIT_DIR pointing at another repo, an unscrubbed `git -C <wt>` would read that
         # repo's HEAD and refuse; the checks must read the worktree they were given.
@@ -4389,6 +4454,60 @@ class SourceBuildTests(ProvenanceTestCase):
     def test_github_answering_another_sha_refused(self) -> None:
         self.register_commit(self.commit, body={"sha": "f" * 40})
         self.assertRefuses("GitHub")
+
+    def test_github_answering_200_with_a_body_that_is_not_json_refused(self) -> None:
+        self.server.routes[f"/repos/{self.REPO}/commits/{self.commit}"] = lambda: Response(200, {}, b"<html>not json</html>")
+        self.assertRefuses("GitHub")
+
+    def test_github_response_cut_short_refused(self) -> None:
+        # http.client.IncompleteRead is an HTTPException and not an OSError; FakeServer cannot cut a
+        # body short, so the fetch itself raises it.
+        with mock.patch.object(prov, "fetch_gh_commit", side_effect=http.client.IncompleteRead(b"{", 10)):
+            self.assertRefuses("GitHub")
+
+    def test_github_that_stalls_is_refused_after_the_timeout(self) -> None:
+        release = threading.Event()
+        self.addCleanup(release.set)
+
+        def stalled() -> Response:
+            release.wait(5)
+            return Response(200, {}, json.dumps({"sha": self.commit}).encode())
+
+        self.server.routes[f"/repos/{self.REPO}/commits/{self.commit}"] = stalled
+        start = time.monotonic()
+        with mock.patch.object(prov, "GH_COMMIT_TIMEOUT_S", 0.3):
+            text = self.assertRefuses("GitHub")
+        self.assertLess(time.monotonic() - start, 4.0, "the request must give up at its timeout, not wait for the server")
+        self.assertIn("timed out", text)
+
+    def test_github_timeout_is_what_the_command_passes(self) -> None:
+        seen = []
+        real = prov.fetch_gh_commit
+
+        def spy(base, repo, sha, headers, timeout=None):
+            seen.append(timeout)
+            return real(base, repo, sha, headers, timeout=timeout)
+
+        with mock.patch.object(prov, "fetch_gh_commit", spy):
+            self.run_ok()
+        self.assertEqual(seen, [prov.GH_COMMIT_TIMEOUT_S])
+        self.assertEqual(prov.GH_COMMIT_TIMEOUT_S, 30)
+
+    def test_manifest_changed_while_waiting_for_github_refused_and_the_other_write_kept(self) -> None:
+        other = {"schema_version": 1, "artifacts": [{"id": "written-meanwhile"}]}
+        payload = json.dumps({"sha": self.commit}).encode()
+
+        def racing() -> Response:
+            Path(self.manifest).write_text(json.dumps(other))
+            return Response(200, {}, payload)
+
+        self.server.routes[f"/repos/{self.REPO}/commits/{self.commit}"] = racing
+        with self.assertLogs("provenance", level="ERROR") as cm:
+            rc = self.run_main(self.argv())
+        self.assertEqual(rc, 1)
+        self.assertIn("changed", "\n".join(cm.output))
+        self.assertEqual(json.loads(Path(self.manifest).read_text()), other)
+        self.assertEqual(sorted(os.listdir(self.out)), ["MANIFEST.json"])
 
     # -- refusal 5: rust-toolchain.toml at the commit -------------------------------
 
@@ -4486,6 +4605,50 @@ class SourceBuildTests(ProvenanceTestCase):
 
     def test_rustflags_malformed_refused(self) -> None:
         self.assertRefuses("rustflags", facts=self.facts(rustflags="--remap-path-prefix"))
+
+    # -- quotes: cargo does not strip them, so a quoted RUSTFLAGS is a different build ------------
+
+    def test_quoted_link_arg_refused(self) -> None:
+        flags = self.FLAGS.replace("-C link-arg=-Wl,-S", "-C link-arg='-Wl,-S'")
+        self.assertRefuses("quote or backslash", facts=self.facts(rustflags=flags))
+
+    def test_quoted_remap_target_refused(self) -> None:
+        flags = self.FLAGS.replace("=/build/erisinky", "='/build/erisinky'")
+        text = self.assertRefuses("quote or backslash", facts=self.facts(rustflags=flags))
+        self.assertIn("='/build/erisinky'", text)
+
+    def test_fully_quoted_rustflags_refused_and_nothing_written(self) -> None:
+        flags = "--remap-path-prefix='/a=/build/erisinky' --remap-path-prefix='/h=/cargo' -C link-arg='-Wl,-S'"
+        text = self.assertRefuses("quote or backslash", facts=self.facts(rustflags=flags))
+        self.assertIn("'/a=/build/erisinky'", text)
+
+    def test_backslash_in_rustflags_refused(self) -> None:
+        flags = self.FLAGS.replace("/Users/fixture/wt", "/Users/fixture\\ wt")
+        self.assertRefuses("quote or backslash", facts=self.facts(rustflags=flags))
+
+    # -- exactly the pinned remap targets and link args --------------------------------------------
+
+    def test_third_remap_target_refused(self) -> None:
+        flags = self.FLAGS + " --remap-path-prefix=/x=/evil"
+        self.assertRefuses("/evil", facts=self.facts(rustflags=flags))
+
+    def test_extra_link_arg_refused(self) -> None:
+        flags = self.FLAGS + " -C link-arg=-fuse-ld=/tmp/evil"
+        self.assertRefuses("-fuse-ld=/tmp/evil", facts=self.facts(rustflags=flags))
+
+    def test_repeated_pinned_flags_are_not_extra(self) -> None:
+        flags = self.FLAGS + " --remap-path-prefix=/other/wt=/build/erisinky -C link-arg=-Wl,-S"
+        manifest = self.run_ok(facts=self.facts(rustflags=flags))
+        self.assertEqual(manifest["artifacts"][0]["build"]["remap_targets"], ["/build/erisinky", "/cargo"])
+
+    def test_stored_remap_targets_and_link_args_are_sorted_and_deduplicated(self) -> None:
+        flags = (
+            "--remap-path-prefix=/a=/cargo --remap-path-prefix=/b=/build/erisinky --remap-path-prefix=/c=/cargo "
+            "-C link-arg=-Wl,-S -Clink-arg=-Wl,-S"
+        )
+        build = self.run_ok(facts=self.facts(rustflags=flags))["artifacts"][0]["build"]
+        self.assertEqual(build["remap_targets"], ["/build/erisinky", "/cargo"])
+        self.assertEqual(build["link_args"], ["-Wl,-S"])
 
     # -- refusal 10: target dir ---------------------------------------------------------
 

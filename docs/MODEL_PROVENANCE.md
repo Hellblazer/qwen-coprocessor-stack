@@ -324,16 +324,20 @@ a refusal that needs the network comes last:
    `binary.sha256` is 64 hex. An older note named flat `sha256`, `size`,
    `sdk_version` and `ld_version` fields; those are not read.
 4. The facts' `commit` is `--commit`.
-5. `git -C <worktree> rev-parse HEAD` is `--commit`.
+5. `git -C <worktree> rev-parse HEAD` is `--commit`, and `--worktree` is its own
+   `rev-parse --show-toplevel` (symlinks resolved), which `build-facts.sh`
+   also requires.
 6. `git status --porcelain --untracked-files=all` is empty (an untracked file
    counts).
 7. `rust-toolchain.toml` at the commit (`git show <commit>:rust-toolchain.toml`)
    parses as TOML and has `[toolchain] channel = "1.95.0"`.
 8. The facts' `rustc -vV` has both the `rustc 1.95.0 ` banner and the
    `release: 1.95.0` line (so a nightly of that number is refused).
-9. `rustflags` has a `--remap-path-prefix` whose target is `/build/erisinky`, one
-   whose target is `/cargo`, and `-C link-arg=-Wl,-S`; and carries no other flag
-   (a flag the entry cannot record would make the entry untrue).
+9. `rustflags` has exactly these remap targets, `/build/erisinky` and `/cargo`
+   (each may repeat), and exactly this link arg, `-C link-arg=-Wl,-S`. A third
+   remap target, another link arg, any other flag, or a token holding a quote or
+   backslash is refused: the entry has no field for them, and recording a build
+   whose flags it cannot state would make the entry untrue.
 10. `target_dir` is `/tmp/erisinky-build/target`.
 11. The facts' `erisinky_commit` (what the build baked in) is `--commit`.
 12. The facts' `binary.sha256` and `binary.size` are those of `--binary`.
@@ -345,14 +349,24 @@ a refusal that needs the network comes last:
     against the schema; and `check_self_built_manifest` returns no problem (a
     second commit that builds a byte-identical binary shares the install dir and
     is refused).
-15. GitHub's `/repos/<repo>/commits/<commit>` answers with that sha.
+15. GitHub's `/repos/<repo>/commits/<commit>` answers with that sha, within 30
+    seconds. A timeout, a reset, a 200 whose body is not JSON and a cut-short
+    response are refusals, not tracebacks. (This lookup also resolves commits that
+    exist only in another fork of the repo's network; it is the same check the
+    overlay path makes.)
+16. The manifest read again just before the write is the one read at the start.
+    The lookup in step 15 can take a while; if another writer changed the file
+    meanwhile, nothing is written and the other change stays.
 
-RUSTFLAGS are compared by meaning, never as a string: the string is split with
-shell quoting; `--remap-path-prefix=FROM=TO` and `--remap-path-prefix FROM=TO`
+RUSTFLAGS are compared by meaning, never as a string. The string is split on
+whitespace the way cargo splits it, with no quote or escape handling: cargo
+passes `'-Wl,-S'` to the linker with its quotes, so a quoted flag is not the
+flag it looks like and is refused by name. `--remap-path-prefix=FROM=TO` and `--remap-path-prefix FROM=TO`
 are both read, each split on the last `=`; `-C link-arg=X` and `-Clink-arg=X`
 likewise. The FROM sides are host paths and are dropped, so two builds whose
 checkouts are in different places have the same remap targets and compare equal.
-The manifest stores the sorted, de-duplicated targets and link args.
+Which host path each target replaced (the FROM side) is not compared. The
+manifest stores the sorted, de-duplicated targets and link args.
 
 The manifest is written to a temp file in its directory and renamed over the
 original, keeping its permission bits. A failed write leaves the old file.

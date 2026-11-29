@@ -21,13 +21,14 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import copy
 import fnmatch
 import hashlib
+import http.client
 import json
 import logging
 import os
 import re
-import shlex
 import shutil
 import subprocess
 import sys
@@ -636,13 +637,15 @@ def _retry_delay(exc: urllib.error.HTTPError, attempt: int) -> float:
     return float(2**attempt)
 
 
-def _urlopen_retry(req: urllib.request.Request):
+def _urlopen_retry(req: urllib.request.Request, timeout: float | None = None):
     """urlopen with a bounded retry on transient statuses. Raises the last
     HTTPError/URLError unchanged once attempts are exhausted so callers keep
-    their existing error wrapping."""
+    their existing error wrapping. `timeout` None keeps urlopen's own default
+    (what every caller but add-source-build has always had)."""
+    kwargs = {} if timeout is None else {"timeout": timeout}
     for attempt in range(_MAX_ATTEMPTS):
         try:
-            return urllib.request.urlopen(req)
+            return urllib.request.urlopen(req, **kwargs)
         except urllib.error.HTTPError as exc:
             if exc.code not in _RETRY_STATUSES or attempt == _MAX_ATTEMPTS - 1:
                 raise
@@ -655,10 +658,10 @@ def _urlopen_retry(req: urllib.request.Request):
     raise AssertionError("unreachable")
 
 
-def _http_get_json(url: str, headers: dict[str, str]) -> Any:
+def _http_get_json(url: str, headers: dict[str, str], timeout: float | None = None) -> Any:
     req = urllib.request.Request(url, headers=headers)
     try:
-        with _urlopen_retry(req) as resp:
+        with _urlopen_retry(req, timeout) as resp:
             return json.loads(resp.read())
     except urllib.error.URLError as exc:
         raise ProvenanceError(f"GET {url} failed: {exc}. Sanctioned next step: verify repo id / revision / network.")
@@ -1390,8 +1393,10 @@ def fetch_gh_run_meta(gh_api_base: str, repo: str, run_id: int, headers: dict[st
     return _http_get_json(f"{gh_api_base}/repos/{repo}/actions/runs/{run_id}", headers)
 
 
-def fetch_gh_commit(gh_api_base: str, repo: str, sha: str, headers: dict[str, str]) -> dict[str, Any]:
-    return _http_get_json(f"{gh_api_base}/repos/{repo}/commits/{sha}", headers)
+def fetch_gh_commit(
+    gh_api_base: str, repo: str, sha: str, headers: dict[str, str], timeout: float | None = None
+) -> dict[str, Any]:
+    return _http_get_json(f"{gh_api_base}/repos/{repo}/commits/{sha}", headers, timeout)
 
 
 def fetch_gh_run_artifacts(gh_api_base: str, repo: str, run_id: int, headers: dict[str, str]) -> dict[str, Any]:
@@ -1757,8 +1762,12 @@ def cmd_add_runtime(args: argparse.Namespace) -> int:
 # not match them is a different build and is refused, never recorded.
 SOURCE_BUILD_RUSTC = "1.95.0"
 SOURCE_BUILD_TARGET_DIR = "/tmp/erisinky-build/target"
-SOURCE_BUILD_REQUIRED_REMAP_TARGETS = ("/build/erisinky", "/cargo")  # worktree, CARGO_HOME
+# RUSTFLAGS must carry exactly these remap targets (worktree, CARGO_HOME) and exactly this link arg:
+# a third remap or another link arg is refused, not recorded. Which host path each target replaced
+# (the FROM side) is not compared (dogv).
+SOURCE_BUILD_REQUIRED_REMAP_TARGETS = ("/build/erisinky", "/cargo")
 SOURCE_BUILD_REQUIRED_LINK_ARG = "-Wl,-S"
+GH_COMMIT_TIMEOUT_S = 30  # the GitHub commit lookup gives up after this long (add-runtime's calls are untimed)
 SOURCE_BUILD_TOOLCHAIN_FILE = "rust-toolchain.toml"
 
 # What build-facts.sh emits (scripts/erisinky/build-facts.sh); `rustflags`, `target_dir` and
@@ -1777,8 +1786,10 @@ class RustflagsNorm(NamedTuple):
 def normalize_rustflags(text: str) -> RustflagsNorm:
     """Reduce a RUSTFLAGS string to (remap targets, link args, other flags); raise on a malformed one.
 
-    Accepts `--remap-path-prefix=FROM=TO` and `--remap-path-prefix FROM=TO`, and `-C link-arg=X` and
-    `-Clink-arg=X`. FROM is a host path (it may hold `=`), so each remap splits on the LAST `=`.
+    Splits on whitespace the way cargo does (no quote or escape handling; a token holding a quote or
+    a backslash is refused). Accepts `--remap-path-prefix=FROM=TO` and `--remap-path-prefix FROM=TO`,
+    and `-C link-arg=X` and `-Clink-arg=X`. FROM is a host path (it may hold `=`), so each remap
+    splits on the LAST `=`.
     """
     def bad(why: str) -> ProvenanceError:
         return ProvenanceError(
@@ -1786,10 +1797,16 @@ def normalize_rustflags(text: str) -> RustflagsNorm:
             "Sanctioned next step: rebuild with the pinned RUSTFLAGS and re-run build-facts.sh."
         )
 
-    try:
-        toks = shlex.split(text)
-    except ValueError as exc:
-        raise bad(str(exc)) from exc
+    # cargo splits RUSTFLAGS on whitespace and does no quote or escape handling: `'-Wl,-S'` reaches
+    # the linker with its quotes. So a quote or backslash is never read as shell would read it; it
+    # means the build was not what the text looks like, and the token is refused by name.
+    toks = text.split()
+    for tok in toks:
+        if any(c in tok for c in "'\"\\"):
+            raise bad(
+                f"token {tok!r} contains a quote or backslash, which cargo passes through literally "
+                "(it splits RUSTFLAGS on whitespace only)"
+            )
     remaps: list[str] = []
     links: list[str] = []
     other: list[str] = []
@@ -1944,6 +1961,12 @@ def cmd_add_source_build(args: argparse.Namespace) -> int:
             f"worktree {worktree} HEAD is {got!r}, not {commit}",
             "check out the commit in a clean worktree, rebuild and re-run build-facts.sh",
         )
+    top = _run_git(worktree, "rev-parse", "--show-toplevel")
+    if top.returncode != 0 or os.path.realpath(top.stdout.strip()) != os.path.realpath(worktree):
+        raise refuse(
+            f"worktree {worktree} is not the top level of its repository ({top.stdout.strip() or top.stderr.strip()})",
+            "pass the repository's top-level directory, the one build-facts.sh was run in",
+        )
     status = _run_git(worktree, "status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none")
     if status.returncode != 0:
         raise refuse(f"git status failed in {worktree}: {status.stderr.strip()}", "fix the worktree and re-run")
@@ -2002,6 +2025,18 @@ def cmd_add_source_build(args: argparse.Namespace) -> int:
         raise refuse(
             f"rustflags have no `-C link-arg={SOURCE_BUILD_REQUIRED_LINK_ARG}` (link args: {list(norm.link_args)})",
             f"build with -C link-arg={SOURCE_BUILD_REQUIRED_LINK_ARG}",
+        )
+    extra_targets = sorted(set(norm.remap_targets) - set(SOURCE_BUILD_REQUIRED_REMAP_TARGETS))
+    if extra_targets:
+        raise refuse(
+            f"rustflags have remap targets beyond the pinned ones: {extra_targets}",
+            "build with exactly the two pinned --remap-path-prefix targets",
+        )
+    extra_link_args = sorted(set(norm.link_args) - {SOURCE_BUILD_REQUIRED_LINK_ARG})
+    if extra_link_args:
+        raise refuse(
+            f"rustflags have link args beyond {SOURCE_BUILD_REQUIRED_LINK_ARG}: {extra_link_args}",
+            f"build with exactly -C link-arg={SOURCE_BUILD_REQUIRED_LINK_ARG}",
         )
     if norm.other:
         raise refuse(
@@ -2066,7 +2101,8 @@ def cmd_add_source_build(args: argparse.Namespace) -> int:
     # manifest as it would be written: schema, then the cross-entry rules. Nothing is written
     # until all of them pass.
     check_self_built_entry(entry, allowlist)
-    manifest = load_manifest(args.manifest)
+    manifest_at_load = load_manifest(args.manifest)
+    manifest = copy.deepcopy(manifest_at_load)
     if any(a.get("id") == entry["id"] for a in manifest.get("artifacts", [])):
         raise refuse(
             f"manifest {args.manifest} already has an entry {entry['id']!r}",
@@ -2085,12 +2121,14 @@ def cmd_add_source_build(args: argparse.Namespace) -> int:
         raise ProvenanceError(" ".join(problems))
 
     # GitHub last: the commit must be published on the fork. A local refusal never costs a request.
+    # ProvenanceError: an HTTP error or an unreachable host. OSError covers a read that timed out
+    # or a reset, ValueError a 200 that is not JSON, HTTPException a malformed response.
     try:
-        gh_commit = fetch_gh_commit(args.gh_api_base, repo, commit, build_gh_headers())
-    except ProvenanceError as exc:
+        gh_commit = fetch_gh_commit(args.gh_api_base, repo, commit, build_gh_headers(), timeout=GH_COMMIT_TIMEOUT_S)
+    except (ProvenanceError, OSError, ValueError, http.client.HTTPException) as exc:
         raise refuse(
-            f"GitHub has no commit {commit} in {repo} ({exc})",
-            "push the commit to the fork, then re-run",
+            f"GitHub has no usable answer for commit {commit} in {repo} ({exc})",
+            "push the commit to the fork, check the network, then re-run",
         ) from exc
     if not isinstance(gh_commit, dict) or gh_commit.get("sha") != commit:
         raise refuse(
@@ -2098,6 +2136,13 @@ def cmd_add_source_build(args: argparse.Namespace) -> int:
             "check the repo and commit and re-run",
         )
 
+    # The lookup above can take up to the timeout. Another writer may have changed the manifest
+    # meanwhile; saving our copy would silently drop their change.
+    if load_manifest(args.manifest) != manifest_at_load:
+        raise refuse(
+            f"manifest {args.manifest} changed while the commit was being checked",
+            "re-run add-source-build against the current manifest",
+        )
     save_manifest_atomic(args.manifest, manifest)
     print(f"recorded {entry['id']} -> {entry['files'][0]['path']} (reproduced_on {entry['build']['reproduced_on']})")
     LOG.info("add-source-build %s (%s) -> %s", entry["id"], repo, args.manifest)
