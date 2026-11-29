@@ -448,6 +448,18 @@ _COMMIT12_RE = re.compile(r"^[0-9a-f]{12}$")
 _SHA256_RE = re.compile(r"^[0-9a-fA-F]{64}$")
 
 
+def rustc_vV_versions(text: Any) -> tuple[Any, Any]:
+    """(banner version, release version) read from `rustc -vV` output; None for a part that is missing.
+
+    add-source-build and check_self_built_entry both hold the compiler to SOURCE_BUILD_RUSTC through this,
+    so the facts a build is recorded from and the entry that is later served are read the same way.
+    """
+    lines = text.splitlines() if isinstance(text, str) else []
+    banner = re.match(r"^rustc (\S+) ", lines[0] + " ") if lines else None
+    release = next((ln[len("release: "):].strip() for ln in lines if ln.startswith("release: ")), None)
+    return (banner.group(1) if banner else None), release
+
+
 def self_built_build_info(entry: dict[str, Any]) -> str:
     """`/props` build_info and the backend's expected_build: `erisinky-<commit12>`."""
     return f"{SELF_BUILT_NAME}-{entry['build']['commit12']}"
@@ -519,6 +531,12 @@ def check_self_built_entry(entry: dict[str, Any], allowlist: dict[str, Any]) -> 
         raise refuse(
             f"build.target_dir is {build.get('target_dir')!r}, not {SOURCE_BUILD_TARGET_DIR!r}",
             f"record a build made with --target-dir {SOURCE_BUILD_TARGET_DIR}",
+        )
+    banner_version, release = rustc_vV_versions(build.get("rustc_vV"))
+    if banner_version != SOURCE_BUILD_RUSTC or release != SOURCE_BUILD_RUSTC:
+        raise refuse(
+            f"build.rustc_vV is rustc {banner_version!r} (release {release!r}), not {SOURCE_BUILD_RUSTC}",
+            f"record a build made with rustc {SOURCE_BUILD_RUSTC}",
         )
 
     if "builds" in build:
@@ -2166,12 +2184,10 @@ def cmd_add_source_build(args: argparse.Namespace) -> int:
         )
 
     # The compiler that ran: `rustc -vV` banner and release line must both say the pinned version.
-    lines = facts["rustc_vV"].splitlines()
-    banner = re.match(r"^rustc (\S+) ", lines[0] + " ") if lines else None
-    release = next((ln[len("release: "):].strip() for ln in lines if ln.startswith("release: ")), None)
-    if (banner.group(1) if banner else None) != SOURCE_BUILD_RUSTC or release != SOURCE_BUILD_RUSTC:
+    banner_version, release = rustc_vV_versions(facts["rustc_vV"])
+    if banner_version != SOURCE_BUILD_RUSTC or release != SOURCE_BUILD_RUSTC:
         raise refuse(
-            f"facts rustc is {banner.group(1) if banner else None!r} (release {release!r}), not {SOURCE_BUILD_RUSTC}",
+            f"facts rustc is {banner_version!r} (release {release!r}), not {SOURCE_BUILD_RUSTC}",
             f"build with rustc {SOURCE_BUILD_RUSTC} (rust-toolchain.toml) and re-run build-facts.sh",
         )
 
@@ -2760,6 +2776,41 @@ def _verify_local_sha256(path: str, expected: Any) -> None:
         raise ProvenanceError(f"sha256 mismatch for {path}: manifested {want}, on disk {got}")
 
 
+def _check_served_entry(entry: dict[str, Any], matched_file: dict[str, Any]) -> None:
+    """`check-path --verify-sha256` vouches for the entry as well as the file (gj36.3.9 S2).
+
+    The keepalive runs check-path and nothing else, so an entry nobody validated must not be able to put a
+    binary into service. A self-built entry gets the schema and `check_self_built_entry`, exactly what
+    `validate` applies. An entry that is not self-built but puts a file under the `erisinky-*/` install
+    namespace (its path, or the local_path check-path also matches) is refused: that namespace is the
+    self-built install dirs. Any other entry is served as before. Fails closed on an unreadable schema or
+    allowlist.
+    """
+    eid = entry.get("id")
+    if entry.get("trust_tier") != "self-built":
+        for key in ("path", "local_path"):
+            first = _norm_path(matched_file.get(key)).split("/", 1)
+            if len(first) == 2 and first[0].startswith(SELF_BUILT_DIR_PREFIX):
+                raise ProvenanceError(
+                    f"refusing --verify-sha256: entry {eid!r} puts {matched_file.get(key)!r} in the {SELF_BUILT_DIR_PREFIX}*/ "
+                    f"install namespace but is not tier self-built (trust_tier {entry.get('trust_tier')!r}). "
+                    "Sanctioned next step: run validate, and record the build with add-source-build."
+                )
+        return
+    try:
+        schema = json.loads(Path(DEFAULT_SCHEMA_PATH).read_text())
+        allowlist = load_allowlist(DEFAULT_ALLOWLIST_PATH)
+    except (ProvenanceError, ValueError, OSError) as exc:
+        raise ProvenanceError(f"refusing --verify-sha256: cannot read the schema or allowlist to check {eid!r}: {exc}") from exc
+    errors = validate_instance(entry, schema["definitions"]["artifact"], schema, "$.artifact")
+    if errors:
+        raise ProvenanceError(
+            f"refusing --verify-sha256: entry {eid!r} fails the manifest schema: " + "; ".join(errors[:3])
+            + ". Sanctioned next step: run validate and fix the entry."
+        )
+    check_self_built_entry(entry, allowlist)
+
+
 def cmd_check_path(args: argparse.Namespace) -> int:
     """Cheap membership+status+size gate -- the keepalive's per-respawn check.
 
@@ -2841,6 +2892,7 @@ def cmd_check_path(args: argparse.Namespace) -> int:
     matched_entry, matched_file = candidates[0]
     if getattr(args, "verify_sha256", False):
         _verify_local_sha256(args.path, matched_file.get("sha256"))
+        _check_served_entry(matched_entry, matched_file)
     if args.print_id:
         print(matched_entry["id"])
     return 0

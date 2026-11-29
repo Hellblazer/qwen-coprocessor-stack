@@ -24,7 +24,7 @@ hasnt()  { if grep -qF -- "$2" "$3" 2>/dev/null; then echo "FAIL $1: [$2] found 
 : > "$tmp/fns.sh"
 for f in py_bounded inkling_prov_timeout inkling_resolve_bin inkling_exe_shape_ok inkling_prov_ok inkling_other_engine inkling_refuse \
          inkling_up start_inkling inkling_tick inkling_health_code inkling_py_timeout inkling_log_overrides inkling_realpath \
-         inkling_argv_ok inkling_stale_ok inkling_adopt_gate inkling_gate_listener inkling_adopt inkling_shutdown; do
+         inkling_argv_ok inkling_stale_ok inkling_alert_foreign inkling_adopt_gate inkling_gate_listener inkling_adopt inkling_shutdown; do
   sed -n "/^$f(){\$/,/^}\$/p" "$ka" >> "$tmp/fns.sh"
   grep -q "^$f(){\$" "$tmp/fns.sh" || { echo "FAIL: $f not found in $ka"; exit 1; }
 done
@@ -86,9 +86,22 @@ import hashlib, json, sys
 real, out, binary = sys.argv[1:]
 sha = hashlib.sha256(open(binary, "rb").read()).hexdigest()
 gguf = next(a for a in json.load(open(real))["artifacts"] if a["id"] == "inkling-2-mini-gguf@23c938b0")
+size = len(open(binary, "rb").read())
+commit = "abcdef012345" + "0" * 28   # commit12 is abcdef012345; the install dir is named by the binary's hash, not by it
+# A complete self-built entry: the serve path (check-path --verify-sha256) runs the schema and check_self_built_entry on it.
 fake = {"id": "erisinky@abcdef012345", "kind": "runtime", "status": "verified", "trust_tier": "self-built",
         "format": "binary", "verified_on": ["mac"], "verified_at": "2026-11-29T00:00:00Z",
-        "files": [{"path": "erisinky-%s/inkling" % sha[:12], "sha256": sha, "size": len(open(binary, "rb").read())}]}
+        "source": {"host": "local", "repo": "Hellblazer/erisinky", "revision": commit},
+        "build": {"repo": "Hellblazer/erisinky", "commit": commit, "commit12": commit[:12],
+                  "rustc_vV": "rustc 1.95.0 (59807616e 2026-04-14)\nbinary: rustc\nhost: aarch64-apple-darwin\nrelease: 1.95.0",
+                  "cargo_V": "cargo 1.95.0 (f2d3ce0bd 2026-03-21)", "cargo_lock_sha256": "c" * 64,
+                  "remap_targets": ["/build/erisinky", "/cargo"], "link_args": ["-Wl,-S"],
+                  "target_dir": "/tmp/erisinky-build/target",
+                  "build_command": "cargo build --release --locked --offline --target-dir /tmp/erisinky-build/target",
+                  "build_env": {"ERISINKY_COMMIT": commit}, "macos_sdk": "26.2",
+                  "ld_v": "@(#)PROGRAM:ld PROJECT:ld-1230.1", "clt_pkg_version": "26.2.0.0.1.1764812424",
+                  "reproduced_on": ["laptop"]},
+        "files": [{"path": "erisinky-%s/inkling" % sha[:12], "sha256": sha, "size": size}]}
 json.dump({"schema_version": 1, "artifacts": [fake, gguf]}, open(out, "w"))
 print(sha[:12], gguf["files"][0]["size"])
 EOF
@@ -224,7 +237,16 @@ reset() { rlog; REAPS=""; INKLING_PID=0; INKLING_DEADLINE=0; INKLING_REFUSED="";
           PGREP_ALL=""; PGREP_OURS=""; PROV_REASON=""; PROVENANCE_ENFORCE=1; rm -f "$STUB_OUT" "$LOGDIR/inkling-mac.log"; mkbin; mkgguf; }
 reset; start_inkling; wait "$INKLING_PID" 2>/dev/null
 expect "an intact slot spawns the stub binary" 1 "$([ -f "$STUB_OUT" ] && echo 1 || echo 0)"
-expect "the launch argv is exact" "serve-openai -m $INKLING_GGUF -c 131072 --effort 0.9 --port 8086 --host 127.0.0.1" "$(tr '\n' ' ' < "$STUB_OUT" | sed 's/ $//')"
+LAUNCHED="$RT/erisinky-$BINSHA12/inkling $(tr '\n' ' ' < "$STUB_OUT" | sed 's/ $//')"   # the argv start_inkling recorded, as ps shows it
+has "the launch passes -m with the manifested GGUF" "-m
+$INKLING_GGUF" "$STUB_OUT"
+has "the launch passes --port 8086" "--port
+8086" "$STUB_OUT"
+has "the launch passes --host 127.0.0.1" "--host
+127.0.0.1" "$STUB_OUT"
+has "the launch passes -c from INKLING_CTX" "-c
+$INKLING_CTX" "$STUB_OUT"
+inkling_argv_ok "$LAUNCHED"; expect "the gate accepts the launch line start_inkling actually ran (coupling, gj36.3.9 S3)" 0 $?
 expect "the old server is reaped by INKLING_PAT before the spawn" "|$INKLING_PAT:inkling-mac" "$REAPS"
 expect "a load deadline is armed" 1 "$([ "$INKLING_DEADLINE" -gt "$(date +%s)" ] && echo 1 || echo 0)"
 has "spawn is logged" "inkling-mac spawned (pid" "$LOGF"
@@ -239,6 +261,13 @@ reset; printf 'X' | dd of="$RT/erisinky-$BINSHA12/inkling" bs=1 seek=20 count=1 
 start_inkling; start_inkling
 has "a tampered binary logs REFUSING" "REFUSING to launch inkling-mac" "$LOGF"
 expect "REFUSING is logged once per streak" 1 "$(grep -c REFUSING "$LOGF")"
+reset; truncate -s $((GGUF_SIZE + 1)) "$INKLING_GGUF"; start_inkling; start_inkling
+expect "the same cause (a wrong-size GGUF) twice: one REFUSING line, though the tool's timestamp differs" 1 "$(grep -c REFUSING "$LOGF")"
+rm "$INKLING_GGUF"; start_inkling; start_inkling
+expect "a different cause with no good state in between: a new REFUSING line" 2 "$(grep -c REFUSING "$LOGF")"
+has "and it names the new cause" "missing $INKLING_GGUF" "$LOGF"
+reset; printf 'X' | dd of="$RT/erisinky-$BINSHA12/inkling" bs=1 seek=20 count=1 conv=notrunc 2>/dev/null
+start_inkling
 expect "a tampered binary is not spawned" 0 "$([ -f "$STUB_OUT" ] && echo 1 || echo 0)"
 expect "a refusal reaps nothing" "" "$REAPS"
 reset; truncate -s $((GGUF_SIZE + 1)) "$INKLING_GGUF"; start_inkling
@@ -318,8 +347,10 @@ lstart()       { date -j -f %s "$1" "+%a %b %e %H:%M:%S %Y"; }   # ps -o lstart=
 pscount()      { if [ -f "$PSCALLS" ]; then wc -l < "$PSCALLS" | tr -d ' '; else echo 0; fi; }
 good()         { PS_OUT="$RT/erisinky-$BINSHA12/inkling serve-openai -m $INKLING_GGUF -c 131072 --effort 0.9 --port 8086 --host 127.0.0.1"; PS_LSTART=$(lstart $((BIN_EPOCH + 500))); }
 greset()       { INKLING_GATE_PID=0; INKLING_GATE_STATE=""; INKLING_GATE_T=0; INKLING_GATE_RETRY_AT=0; INKLING_GATE_STREAK=0
-                 INKLING_GATE_ALERT=""; INKLING_GATE_ALERT_T=0; INKLING_PID=0; INKLING_DEADLINE=0; PROVENANCE_ENFORCE=1
-                 CALLS=""; rm -f "$PSCALLS"; rlog; mkbin; mkgguf; good; LISTENER=4711; ALIVE=1; PGREP_OUT=4711; HCODE=200; SECONDS=1000; }
+                 INKLING_GATE_ALERT=""; INKLING_GATE_ALERT_T=0; INKLING_FOREIGN_PID=0; INKLING_FOREIGN_T=0; INKLING_PID=0; INKLING_DEADLINE=0; PROVENANCE_ENFORCE=1
+                 CALLS=""; rm -f "$PSCALLS"; rlog; mkbin; mkgguf; good; LISTENER=4711; ALIVE=1; PGREP_OUT=4711; HCODE=200; SECONDS=1000; FAKE_CTIME=$BIN_EPOCH; }
+FAKE_CTIME=$BIN_EPOCH
+stat()         { case "$*" in *"-f %c"*) printf '%s\n' "$FAKE_CTIME" ;; *) command stat "$@" ;; esac; }   # ctime cannot be set, so the test supplies it
 tamper()       { printf 'X' | dd of="$RT/erisinky-$BINSHA12/inkling" bs=1 seek=20 count=1 conv=notrunc 2>/dev/null; touch -t "$BIN_TOUCH" "$RT/erisinky-$BINSHA12/inkling"; }
 INKLING_OFF_FILE="$tmp/inkling-mac.off"; rm -f "$INKLING_OFF_FILE"
 SERVING=0; ALIVE=0
@@ -362,10 +393,10 @@ expect "a recognised listener that does not answer /health is not adopted" 0 "$I
 greset; HCODE=500; inkling_adopt
 expect "a recognised listener answering /health 500 is not adopted" 0 "$INKLING_PID"
 for code in 200 503; do
-  greset; PGREP_OUT=999; HCODE=$code; inkling_adopt
+  greset; PGREP_OUT=999; HCODE=$code; PS_OUT="/elsewhere/inkling serve-openai --port 8086"; inkling_adopt
   expect "a listener INKLING_PAT does not recognise is not adopted (/health $code)" "0/0" "$INKLING_PID/$INKLING_DEADLINE"
-  has "and says so (/health $code)" "something other than inkling-mac holds :8086" "$LOGF"
-  expect "and is not even asked for its command line (/health $code)" 0 "$(pscount)"
+  has "and alerts, naming the pid and argv0 (/health $code)" "ALERT inkling-mac: foreign listener on :8086 (pid 4711, /elsewhere/inkling) is not gated" "$LOGF"
+  expect "and no gate state is recorded (/health $code)" "/0" "$INKLING_GATE_STATE/$INKLING_GATE_PID"
 done
 greset; PGREP_OUT=""; inkling_adopt
 expect "a listener with no inkling process at all is not adopted" 0 "$INKLING_PID"
@@ -452,7 +483,8 @@ argv_refused "--port given twice"         "serve-openai -m $G -c 131072 --port 8
 argv_refused "a different --port"         "serve-openai -m $G -c 131072 --port 9999 --host 127.0.0.1" "port"
 argv_refused "no --port (the default is 8765)" "serve-openai -m $G -c 131072 --host 127.0.0.1" "port"
 argv_refused "--port=8086"                "serve-openai -m $G -c 131072 --port=8086 --host 127.0.0.1" "unexpected argument"
-argv_passes  "the keepalive's own launch line"   "serve-openai -m $G -c 131072 --effort 0.9 --port 8086 --host 127.0.0.1"
+expect "the launch line is the one recorded from start_inkling, not a literal here" 1 "$(printf '%s' "$LAUNCHED" | grep -c 'serve-openai')"
+argv_passes  "the launch line start_inkling recorded" "${LAUNCHED#"$E "}"
 argv_passes  "--model as the only model flag"    "serve-openai --model $G -c 131072 --effort 0.9 --port 8086 --host 127.0.0.1"
 argv_passes  "--host absent (the engine's default is 127.0.0.1)" "serve-openai -m $G -c 131072 --effort 0.9 --port 8086"
 argv_passes  "flags in another order"            "serve-openai --host 127.0.0.1 --port 8086 --ctx 131072 --model $G"
@@ -473,9 +505,16 @@ greset; PS_LSTART="$(lstart $((BIN_EPOCH + 500)))
 expect "a start time followed by a blank line is accepted" "pass/4711" "$INKLING_GATE_STATE/$INKLING_GATE_PID"
 greset; PS_LSTART=$(lstart 1701777600); inkling_tick
 expect "a start time with a one-digit day (two blanks after the month) is accepted" "pass/4711" "$INKLING_GATE_STATE/$INKLING_GATE_PID"
-greset; stat() { return 1; }
-chk_refuse "an unreadable binary mtime (fails closed)" "cannot read the modification time"
-unset -f stat
+greset; FAKE_CTIME=""
+chk_refuse "an unreadable binary change time (fails closed)" "cannot read the change time"
+greset; FAKE_CTIME="soon"
+chk_refuse "a non-numeric binary change time (fails closed)" "cannot read the change time"
+# cp -p and rsync -t keep the mtime of the build; the ctime is when this copy was made and cannot be set
+greset; PS_LSTART=$(lstart $((BIN_EPOCH + 500))); FAKE_CTIME=$((BIN_EPOCH + 5000))
+expect "the binary's mtime is older than the process start (the cp -p case)" 1 "$([ "$(command stat -f %m "$RT/erisinky-$BINSHA12/inkling")" -lt "$(date -j -f %s $((BIN_EPOCH + 500)) +%s)" ] && echo 1 || echo 0)"
+chk_refuse "a ctime later than the process start, with an old mtime (cp -p, rsync -t)" "newer than"
+greset; PS_LSTART=$(lstart $((BIN_EPOCH + 500))); FAKE_CTIME=$((BIN_EPOCH + 500)); inkling_tick
+expect "a ctime equal to the process start second is accepted" "pass/4711" "$INKLING_GATE_STATE/$INKLING_GATE_PID"
 greset; PS_LSTART="not a date"
 chk_refuse "an unparseable process start time (fails closed)" "cannot parse the start time"
 greset; PS_LSTART=""
@@ -513,10 +552,24 @@ has "and the recovery is logged" "inkling-mac adopt gate now passes (pid 4711)" 
 greset; PS_OUT="/elsewhere/inkling serve-openai -m $INKLING_GGUF"; inkling_tick; LISTENER=""; CALLS=""; SECONDS=1010; inkling_tick
 expect "the listener exits: refusal state cleared" "/0" "$INKLING_GATE_STATE/$INKLING_GATE_PID"
 expect "and the tick runs guard_single and ensure_mlx again" "|guard:$INKLING_PAT 8086 inkling-mac|ensure:8086 inkling-mac INKLING_PID INKLING_DEADLINE start_inkling 27 inkling_up" "$CALLS"
-# a listener INKLING_PAT does not recognise is not gated by the tick (not ours): no ps call, the tick goes on
-greset; PGREP_OUT=999; PS_OUT="/elsewhere/inkling serve-openai"; CALLS=""; inkling_tick
-expect "a foreign listener is not gated: no ps call" 0 "$(pscount)"
-expect "and the tick goes on as before" "|guard:$INKLING_PAT 8086 inkling-mac|ensure:8086 inkling-mac INKLING_PID INKLING_DEADLINE start_inkling 27 inkling_up" "$CALLS"
+# a listener INKLING_PAT does not recognise (gj36.3.9 S1): alerted at start and then hourly, never gated, never
+# reported UP, never signalled, and nothing is started beside it
+greset; PGREP_OUT=999; PS_OUT="/elsewhere/inkling serve-openai --port 8086"; CALLS=""; inkling_tick
+expect "a foreign listener: the tick runs no guard_single, ensure_mlx or reap (not UP, not killed, no spawn)" "" "$CALLS"
+has "a foreign listener: ALERT with pid and argv0" "ALERT inkling-mac: foreign listener on :8086 (pid 4711, /elsewhere/inkling) is not gated" "$LOGF"
+expect "a foreign listener: the gate did not run (no gate state)" "/0" "$INKLING_GATE_STATE/$INKLING_GATE_PID"
+SECONDS=1010; rlog; inkling_tick
+expect "the same foreign listener is not alerted again within the hour" 0 "$(wc -l < "$LOGF" | tr -d ' ')"
+SECONDS=4601; rlog; inkling_tick
+has "and is alerted again after the hour" "ALERT inkling-mac: foreign listener on :8086" "$LOGF"
+LISTENER=4712; PGREP_OUT=999; SECONDS=4610; rlog; inkling_tick
+has "a different foreign pid is alerted at once" "(pid 4712," "$LOGF"
+LISTENER=""; CALLS=""; SECONDS=4620; inkling_tick
+expect "the foreign listener exits: the tick manages :8086 again" "|guard:$INKLING_PAT 8086 inkling-mac|ensure:8086 inkling-mac INKLING_PID INKLING_DEADLINE start_inkling 27 inkling_up" "$CALLS"
+LISTENER=4712; PGREP_OUT=999; rlog; inkling_tick   # the same pid, back within the hour
+has "a foreign listener that goes away and comes back (same pid, inside the hour) is alerted again" "(pid 4712," "$LOGF"
+greset; PGREP_OUT=999; PS_OUT="/elsewhere/inkling serve-openai --port 8086"; inkling_adopt; SECONDS=1005; rlog; inkling_tick
+expect "the start-up alert is not repeated by the first tick" 0 "$(wc -l < "$LOGF" | tr -d ' ')"
 # a refused server is not reaped by the shutdown trap; a gated one is
 greset; PS_OUT="/elsewhere/inkling serve-openai -m $INKLING_GGUF"; inkling_tick; CALLS=""; inkling_shutdown
 expect "shutdown does not reap a server the gate refused" "" "$CALLS"

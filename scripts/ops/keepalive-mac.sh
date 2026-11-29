@@ -76,6 +76,7 @@ INKLING_PID=0; INKLING_DEADLINE=0; INKLING_REFUSED=""; INKLING_EXE=""
 # Adopt-gate state (bead mfe3, as the box keepalive's adopt-fail, bead 5il): the verdict for the :8086 listener.
 INKLING_GATE_PID=0; INKLING_GATE_STATE=""; INKLING_GATE_T=0; INKLING_GATE_RETRY_AT=0; INKLING_GATE_STREAK=0
 INKLING_GATE_ALERT=""; INKLING_GATE_ALERT_T=0
+INKLING_FOREIGN_PID=0; INKLING_FOREIGN_T=0   # the foreign :8086 listener last alerted about, and when
 INKLING_READY=0; INKLING_STARTS=0; INKLING_NEXT_START=0
 up()  { curl -s --max-time 5 "http://localhost:$1/v1/models" 2>/dev/null | grep -q '"object"'; }
 uph() { curl -sf --max-time 5 "http://localhost:$1/health" 2>/dev/null | grep -q 'ok'; }  # llama.cpp embed/rerank expose /health, not a model list
@@ -356,11 +357,14 @@ inkling_other_engine(){
     case "$ours" in *" $p "*) ;; *) echo "$p"; return 0 ;; esac
   done
 }
-# inkling_refuse <kind> <reason>: logs a refusal once per streak of the same kind (gate, engine), not per
-# reason: a gate reason carries the provenance tool's timestamp and would never dedupe.
+# inkling_refuse <kind> <reason>: logs a refusal once per streak of the same cause. The cause is the kind and
+# the reason with the provenance tool's timestamp stripped (a gate reason carries one and would never dedupe),
+# so a different cause logs a new line even with no good state in between.
 inkling_refuse(){
-  [ "$INKLING_REFUSED" = "$1" ] || log "REFUSING to launch inkling-mac — $2"
-  INKLING_REFUSED="$1"
+  local key
+  key=$(printf '%s %s' "$1" "$2" | sed -E 's/[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9:,]+ //g')
+  [ "$INKLING_REFUSED" = "$key" ] || log "REFUSING to launch inkling-mac — $2"
+  INKLING_REFUSED="$key"
 }
 # inkling-mac readiness, the coder_up pattern: /health answers 503 until the model has loaded, and until
 # the first success after a spawn the probe also needs a one-token completion. After that /health alone,
@@ -454,11 +458,13 @@ inkling_argv_ok(){
   [ "$hosts" -le 1 ] && { [ "$hosts" -eq 0 ] || [ "$host" = 127.0.0.1 ]; } \
     || { PROV_REASON="--host must be absent or given once as 127.0.0.1 (found $hosts, last ${host:-none})"; return 1; }
 }
-# inkling_stale_ok <pid>: the binary on disk must not be newer than the process that runs it, or the hash
-# vouches for a file the process never loaded. The start time is `ps -o lstart=` parsed with date -j -f; a start
-# time that cannot be parsed fails closed. Sets PROV_REASON.
+# inkling_stale_ok <pid>: the binary on disk must not have changed after the process started, or the hash
+# vouches for a file the process never loaded. The file's change time (ctime, `stat -f %c`) is used, not its
+# mtime: cp -p and rsync -t restore the mtime of the build, while the ctime is when the inode last changed and
+# cannot be set. The start time is `ps -o lstart=` parsed with date -j -f; a start time or ctime that cannot be
+# read fails closed. Sets PROV_REASON.
 inkling_stale_ok(){
-  local pid="$1" lstart started mtime
+  local pid="$1" lstart started ctime
   # the real column is padded with blanks (and may be followed by a blank line), so: first line, trimmed
   lstart=$(ps -o lstart= -p "$pid" 2>/dev/null | head -n 1 | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
   # date -j -f accepts trailing text, so the shape is checked first: ps -o lstart= is `Sat Nov  9 12:34:56 2026`
@@ -467,9 +473,9 @@ inkling_stale_ok(){
     started=$(date -j -f "%a %b %e %T %Y" "$lstart" +%s 2>/dev/null)
   fi
   case "$started" in ''|*[!0-9]*) PROV_REASON="cannot parse the start time of pid $pid ($lstart)"; return 1 ;; esac
-  mtime=$(stat -f %m "$INKLING_EXE" 2>/dev/null)
-  case "$mtime" in ''|*[!0-9]*) PROV_REASON="cannot read the modification time of $INKLING_EXE"; return 1 ;; esac
-  [ "$mtime" -le "$started" ] || { PROV_REASON="$INKLING_EXE is newer than pid $pid (binary changed $mtime, process started $started): the process runs an older image"; return 1; }
+  ctime=$(stat -f %c "$INKLING_EXE" 2>/dev/null)
+  case "$ctime" in ''|*[!0-9]*) PROV_REASON="cannot read the change time of $INKLING_EXE"; return 1 ;; esac
+  [ "$ctime" -le "$started" ] || { PROV_REASON="$INKLING_EXE is newer than pid $pid (binary changed $ctime, process started $started): the process runs an older image"; return 1; }
 }
 # inkling_adopt_gate <pid>: may this running server be tracked? Its command line must be INKLING_EXE
 # (realpath) serving exactly the manifested GGUF on 127.0.0.1:8086 (inkling_argv_ok), the on-disk binary and
@@ -487,6 +493,17 @@ inkling_adopt_gate(){
   inkling_argv_ok "$cmd" || { PROV_REASON="pid $pid: $PROV_REASON"; return 1; }
   inkling_prov_ok || return 1
   inkling_stale_ok "$pid"
+}
+# inkling_alert_foreign <pid>: a listener on :8086 that INKLING_PAT does not match (a hand-run build-tree engine,
+# another server) is out of this slot's reach: it is not gated, not reported UP, not signalled, and nothing is
+# started beside it. It is alerted about, once per pid and then hourly, so it cannot sit there unnoticed.
+inkling_alert_foreign(){
+  local pid="$1" argv0
+  if [ "$INKLING_FOREIGN_PID" = "$pid" ] && [ $((SECONDS - INKLING_FOREIGN_T)) -lt "$INKLING_REGATE_EVERY" ]; then return 0; fi
+  argv0=$(ps -o command= -p "$pid" 2>/dev/null | head -n 1 | sed -e 's/^[[:space:]]*//')
+  argv0=${argv0%% *}
+  log "ALERT inkling-mac: foreign listener on :8086 (pid $pid, ${argv0:-unknown}) is not gated — not adopted, not signalled, and no engine is started beside it"
+  INKLING_FOREIGN_PID=$pid; INKLING_FOREIGN_T=$SECONDS
 }
 # inkling_gate_listener <pid>: the adopt gate with the box keepalive's cadence (bead 5il). Returns 0 when the
 # listener may be managed, 1 when the gate refused it. A refusal never signals the server: it logs
@@ -541,10 +558,11 @@ inkling_tick(){
   else
     listener=$(lsof -tiTCP:8086 -sTCP:LISTEN 2>/dev/null | head -1)
     if [ -z "$listener" ]; then
-      INKLING_GATE_PID=0; INKLING_GATE_STATE=""
+      INKLING_GATE_PID=0; INKLING_GATE_STATE=""; INKLING_FOREIGN_PID=0
     else
       case " $(pgrep -f "$INKLING_PAT" 2>/dev/null | tr '\n' ' ') " in
-        *" $listener "*) inkling_gate_listener "$listener" || return 0 ;;
+        *" $listener "*) INKLING_FOREIGN_PID=0; inkling_gate_listener "$listener" || return 0 ;;
+        *) inkling_alert_foreign "$listener"; return 0 ;;
       esac
     fi
     guard_single "$INKLING_PAT" 8086 inkling-mac
@@ -564,7 +582,7 @@ inkling_adopt(){
   [ -n "$listener" ] || return 0
   case " $(pgrep -f "$INKLING_PAT" 2>/dev/null | tr '\n' ' ') " in
     *" $listener "*) ;;
-    *) log "something other than inkling-mac holds :8086 (listener $listener) — not adopting"; return 0 ;;
+    *) inkling_alert_foreign "$listener"; return 0 ;;
   esac
   inkling_gate_listener "$listener" || return 0
   code=$(inkling_health_code)
