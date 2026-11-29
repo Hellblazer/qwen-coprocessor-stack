@@ -1,0 +1,53 @@
+# Offline tests for the macOS keepalive and the erisinky build-facts script (RDR-017; beads zteb, 41t3, qz54).
+# Runs ONLY when one of those files changes (path filter). Both scripts drive stock macOS tools: the keepalive
+# test uses BSD date/stat and /usr/bin/perl, test-build-facts.sh runs the real xcrun, ld, pkgutil and scutil, so
+# the job needs a macOS runner. That is the one platform-bound case the cost rules allow, so it is path-filtered to
+# the files below and nothing else: the models/ manifest is deliberately NOT a trigger (it changes with every model
+# and would run this on each of those PRs); the provenance tool, which the keepalive test calls, is.
+#
+# Cost discipline (CLAUDE.md, ~/.claude/rules/ci-cost-discipline.md): PR-gated only, no push or schedule trigger,
+# concurrency-grouped with cancel-in-progress, one job, a timeout. The two steps share one checkout and one runner.
+
+name: keepalive-tests
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "scripts/ops/keepalive-mac.sh"
+      - "scripts/ops/tests/test-keepalive-mac-inkling.sh"
+      - "scripts/ops/com.qwen.*.plist.example"
+      - "scripts/ops/provenance/**"
+      - "scripts/erisinky/**"
+      - ".github/workflows/keepalive-tests.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: keepalive-tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  offline:
+    name: keepalive-mac inkling slot + build-facts (offline, macOS)
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      # /bin/bash is 3.2, the shell launchd gives the keepalive. python3 on PATH is 3.12 here.
+      - name: keepalive-mac inkling slot test (python 3.12)
+        run: /bin/bash scripts/ops/tests/test-keepalive-mac-inkling.sh
+
+      - name: build-facts test (python 3.12)
+        run: /bin/bash scripts/erisinky/test-build-facts.sh
+
+      # The system python is 3.9, what the keepalive can fall back to; /usr/bin first on PATH selects it.
+      - name: keepalive-mac inkling slot test (system python)
+        run: PATH="/usr/bin:/bin:$PATH" /bin/bash scripts/ops/tests/test-keepalive-mac-inkling.sh
+
+      - name: build-facts test (system python)
+        run: PATH="/usr/bin:/bin:$PATH" /bin/bash scripts/erisinky/test-build-facts.sh

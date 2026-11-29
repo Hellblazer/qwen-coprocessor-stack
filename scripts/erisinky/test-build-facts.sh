@@ -11,7 +11,10 @@ here=$(cd "$(dirname "$0")" && pwd)
 bf=${BUILD_FACTS:-$here/build-facts.sh}
 schema="$here/../../models/manifest.schema.json"
 tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"' EXIT
+# A fatal error under set -u inside a `||` list can end this shell with status 0 and no summary line (seen with a
+# mutated keepalive), so the exit trap fails any run that did not reach the last line.
+finished=0
+trap 'rc=$?; rm -rf "$tmp"; if [ "$finished" != 1 ]; then [ "$rc" -ne 0 ] || rc=1; echo "FAIL: the test ended before its last line (status $rc)"; fi; exit $rc' EXIT
 fails=0
 ok()   { echo "ok   $1"; }
 fail() { echo "FAIL $1"; fails=$((fails+1)); }
@@ -63,6 +66,9 @@ export RUSTFLAGS='-C link-arg=-Wl,-S --remap-path-prefix=/x=/y'
 export ERISINKY_COMMIT=0123456789abcdef0123456789abcdef01234567
 export CARGO_TARGET_DIR="$tgt"
 unset CARGO_ENCODED_RUSTFLAGS CARGO_BUILD_RUSTFLAGS
+# the script reads ${CARGO_HOME:-$HOME/.cargo}/config{,.toml}: point it at an empty dir, never the machine's own
+export CARGO_HOME="$tmp/cargo-home"; mkdir "$CARGO_HOME"
+for v in $(compgen -v | grep -E '^CARGO_TARGET_.*_RUSTFLAGS$'); do unset "$v"; done
 run() { PATH="$stubs:$PATH" /bin/bash "$bf" "$@"; }
 
 # 1. a run on the clean tree
@@ -142,6 +148,25 @@ GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=status.showUntrackedFiles GIT_CONFIG_VALUE_0
 expect "clean is false with an untracked file although status.showUntrackedFiles=no" False "$(jget "$tmp/o14" "j['clean']")"
 rm "$repo/untracked.txt"
 
+# 4b. a dirty submodule makes the tree dirty even when the user's config or .gitmodules says to ignore
+# submodules (bead qz54 item 3: --ignore-submodules=none is what makes that so). A separate repo keeps the
+# submodule out of the other cases.
+subsrc="$tmp/subsrc"; mkdir "$subsrc"
+printf 'sub\n' > "$subsrc/f.txt"
+git -C "$subsrc" init -q . && git -C "$subsrc" add f.txt \
+  && git -C "$subsrc" -c user.name=t -c user.email=t@t -c commit.gpgsign=false commit -q -m sub || { echo "FAIL submodule source repo"; exit 1; }
+smrepo="$tmp/smrepo"; mkdir "$smrepo"
+smgit="git -C $smrepo -c user.name=t -c user.email=t@t -c commit.gpgsign=false -c protocol.file.allow=always"
+printf '# fake lock\nversion = 3\n' > "$smrepo/Cargo.lock"
+$smgit init -q . && $smgit add Cargo.lock \
+  && $smgit submodule add -q "$subsrc" dep && $smgit commit -q -m init || { echo "FAIL submodule repo"; exit 1; }
+run --worktree "$smrepo" --binary "$bin" > "$tmp/o39" 2>"$tmp/e39"
+expect "repo with a clean submodule is clean" True "$(jget "$tmp/o39" "j['clean']")"
+echo 'edit' >> "$smrepo/dep/f.txt"
+GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=diff.ignoreSubmodules GIT_CONFIG_VALUE_0=all \
+  run --worktree "$smrepo" --binary "$bin" > "$tmp/o40" 2>"$tmp/e40"
+expect "clean is false with a modified submodule although diff.ignoreSubmodules=all" False "$(jget "$tmp/o40" "j['clean']")"
+
 # 5. a missing binary is an error, with nothing on stdout
 run --worktree "$repo" --binary "$tgt/release/does-not-exist" > "$tmp/o4" 2> "$tmp/e4"; rc=$?
 refused "missing binary: non-zero, no stdout, 'binary not found: <path>'" "$rc" "$tmp/o4" "$tmp/e4" 'binary not found: .*does-not-exist'
@@ -203,6 +228,40 @@ run --worktree "$repo" --binary "$bin" > "$tmp/o22" 2>"$tmp/e22"; rc=$?
 expect ".cargo/config.toml without a rustflags key (only a comment) is accepted" 0 "$rc"
 rm -r "$repo/.cargo"
 
+# 8b. the per-target form: CARGO_TARGET_<TRIPLE>_RUSTFLAGS overrides build.rustflags just as RUSTFLAGS does
+# (bead qz54 item 1); with RUSTFLAGS unset the facts would say rustflags null while cargo applies the flag
+CARGO_TARGET_AARCH64_APPLE_DARWIN_RUSTFLAGS='-Cfoo' run --worktree "$repo" --binary "$bin" > "$tmp/o31" 2>"$tmp/e31"; rc=$?
+refused "CARGO_TARGET_AARCH64_APPLE_DARWIN_RUSTFLAGS set: non-zero, no stdout, names it" "$rc" "$tmp/o31" "$tmp/e31" 'CARGO_TARGET_AARCH64_APPLE_DARWIN_RUSTFLAGS'
+( unset RUSTFLAGS; CARGO_TARGET_X86_64_APPLE_DARWIN_RUSTFLAGS='' run --worktree "$repo" --binary "$bin" > "$tmp/o32" 2>"$tmp/e32" ); rc=$?
+refused "per-target rustflags with RUSTFLAGS unset and the value empty: still refused" "$rc" "$tmp/o32" "$tmp/e32" 'CARGO_TARGET_X86_64_APPLE_DARWIN_RUSTFLAGS'
+CARGO_TARGET_DIR_X=1 CARGO_TARGET_AARCH64_APPLE_DARWIN_LINKER=cc run --worktree "$repo" --binary "$bin" > "$tmp/o33" 2>"$tmp/e33"; rc=$?
+expect "other CARGO_TARGET_* variables (a linker, not rustflags) are accepted" 0 "$rc"
+
+# 8c. CARGO_HOME's config is read too (bead qz54 item 2); with CARGO_HOME unset it is $HOME/.cargo
+printf '[build]\nrustflags = ["-C", "link-arg=-x"]\n' > "$CARGO_HOME/config.toml"
+run --worktree "$repo" --binary "$bin" > "$tmp/o34" 2>"$tmp/e34"; rc=$?
+refused "CARGO_HOME/config.toml with rustflags: non-zero, no stdout, names the file" "$rc" "$tmp/o34" "$tmp/e34" "$CARGO_HOME/config\.toml"
+rm "$CARGO_HOME/config.toml"
+printf '[target.aarch64-apple-darwin]\nrustflags = ["-C", "link-arg=-x"]\n' > "$CARGO_HOME/config"
+run --worktree "$repo" --binary "$bin" > "$tmp/o35" 2>"$tmp/e35"; rc=$?
+refused "CARGO_HOME/config (legacy name) with rustflags: non-zero, no stdout, names the file" "$rc" "$tmp/o35" "$tmp/e35" "$CARGO_HOME/config\$"
+rm "$CARGO_HOME/config"
+mkdir -p "$tmp/fakehome/.cargo"; printf '[build]\nrustflags = ["-Cx"]\n' > "$tmp/fakehome/.cargo/config.toml"
+( unset CARGO_HOME; HOME="$tmp/fakehome" run --worktree "$repo" --binary "$bin" > "$tmp/o36" 2>"$tmp/e36" ); rc=$?
+refused "CARGO_HOME unset: \$HOME/.cargo/config.toml is read" "$rc" "$tmp/o36" "$tmp/e36" "$tmp/fakehome/\.cargo/config\.toml"
+printf '# rustflags = ["-Cx"]\n[net]\nretry = 2\n' > "$CARGO_HOME/config.toml"
+run --worktree "$repo" --binary "$bin" > "$tmp/o37" 2>"$tmp/e37"; rc=$?
+expect "CARGO_HOME/config.toml without a rustflags key (only a comment) is accepted" 0 "$rc"
+rm "$CARGO_HOME/config.toml"
+
+# 8d. the grep is a word match, not a TOML parse (bead qz54 item 4): a value that merely contains the
+# word makes it refuse. That fails closed; the header says so, and this pins it
+mkdir "$repo/.cargo"
+printf '[env]\nNOTE = "see rustflags docs"\n' > "$repo/.cargo/config.toml"
+run --worktree "$repo" --binary "$bin" > "$tmp/o38" 2>"$tmp/e38"; rc=$?
+refused ".cargo/config.toml with the word rustflags only in an [env] value: refused (fails closed)" "$rc" "$tmp/o38" "$tmp/e38" '\.cargo/config\.toml'
+rm -r "$repo/.cargo"
+
 # 9. target_dir: absolute, existing, and the binary lies under it
 CARGO_TARGET_DIR=rel/target run --worktree "$repo" --binary "$bin" > "$tmp/o23" 2>"$tmp/e23"; rc=$?
 refused "relative CARGO_TARGET_DIR: non-zero, no stdout, says relative" "$rc" "$tmp/o23" "$tmp/e23" 'relative'
@@ -239,4 +298,5 @@ expect "--target-dir overrides CARGO_TARGET_DIR" "$tmp/tgt-evil" "$(jget "$tmp/o
 ( unset RUSTFLAGS ERISINKY_COMMIT CARGO_TARGET_DIR; run --worktree "$repo" --binary "$bin" > "$tmp/o10" 2>/dev/null )
 expect "unset RUSTFLAGS, ERISINKY_COMMIT and target dir are null" "None|None|None" "$(jget "$tmp/o10" "str(j['rustflags'])+'|'+str(j['erisinky_commit'])+'|'+str(j['target_dir'])")"
 
+finished=1
 [ "$fails" -eq 0 ] && echo "all passed" || { echo "$fails failed"; exit 1; }

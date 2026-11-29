@@ -13,7 +13,7 @@
 # the small embed/rerank servers live here. This split removed the box co-residency that
 # crashed coder-box (081/akf). embed/rerank were added to this keepalive (qwen-…-hvr,
 # 2026-06-13) because they have no other holder and silently dropped on every Mac reboot.
-# The big MLX models load off the external Transcend disk (~94 MB/s) so first start is slow.
+# The big MLX models load off the external disk (HF_HOME, the WD_BLACK NVMe) so first start is slow.
 set -u
 VENV="$HOME/.qwen-coprocessor-stack/mlx-venv"
 REPO_ROOT="$(cd "$(dirname "$0")/../.." && pwd)"  # …/qwen-coprocessor-stack
@@ -46,7 +46,8 @@ VISION_PAT='mlx_vlm\.server.*--port 8083( |$)'  # same reason: a bare mlx_vlm.se
 # environment turns it on, and only after INKLING_MANIFEST_ID names a verified erisinky@<commit12> entry
 # in models/MANIFEST.json (the default id matches none, so an enabled slot refuses and logs REFUSING).
 # The binary is served from its install copy runtimes/erisinky-<binsha12>/inkling (the hash of the binary,
-# not the commit), which INKLING_PAT keys on; an INKLING_BIN override must live in such a directory too.
+# not the commit), which INKLING_PAT keys on; an INKLING_BIN override must live in such a directory under
+# INKLING_RUNTIMES_DIR too (an erisinky-<hex> directory anywhere else is not this slot's server and is never reaped).
 INKLING_ENABLED="${INKLING_ENABLED:-0}"
 INKLING_OFF_FILE="$HOME/.qwen-coprocessor-stack/inkling-mac.off"  # touch = stop and hold inkling-mac down within one tick; rm = start it again
 INKLING_EFFORT="${INKLING_EFFORT:-0.9}"
@@ -60,7 +61,9 @@ INKLING_CTX=131072
 INKLING_RETRY_FIRST=60    # s to the first retry of a refused adopt gate
 INKLING_RETRY_EVERY=300   # s between later retries
 INKLING_REGATE_EVERY=3600 # s a pass is reused for its pid; then re-gated. A refusal alerts again after the same time
-INKLING_PAT='.*/erisinky-[0-9a-f]+/inkling serve-openai .*--port 8086( |$)'  # any install dir (hex), port 8086 only, end-anchored: spares :80861, :8085 and a build tree's own binary (dogv S6)
+INKLING_RUNTIMES_RE=$(printf '%s' "$INKLING_RUNTIMES_DIR" | sed 's/[][\.*^$+?(){}|]/\\&/g')   # the runtimes dir as a literal in an ERE (a dot in $HOME must not match any character)
+INKLING_PAT="^${INKLING_RUNTIMES_RE}/erisinky-[0-9a-f]+/inkling serve-openai .*--port 8086( |\$)"  # an install dir (hex) directly under the runtimes dir, argv0 first, port 8086 only, end-anchored: spares :80861, :8085, a build tree's or a checkout's binary and an erisinky-<hex> dir elsewhere (dogv S6, bead 41t3)
+INKLING_ENGINE_PAT='^([^ ]*/)?inkling( |$)'  # any inkling engine process, by executable basename: the one-engine-at-a-time check (inkling_other_engine)
 PROBE_FAILS_MAX="${PROBE_FAILS_MAX:-3}"   # failed probes in a row before a server that still holds its port is reaped
 PROV="$REPO_ROOT/scripts/ops/provenance/provenance.py"
 PROV_MANIFEST="${PROV_MANIFEST:-$REPO_ROOT/models/MANIFEST.json}"   # inkling's gate passes it to provenance.py (a test points it at a temp manifest)
@@ -295,18 +298,14 @@ inkling_prov_timeout(){
   PROV_REASON="$1 timed out after $(inkling_py_timeout)s — $PYTHON is probably blocked by macOS TCC (grant Full Disk Access to Homebrew's Python.app; see CLAUDE.md Mac/MLX TCC note)"
 }
 # Sets INKLING_EXE: INKLING_BIN, or the install path of INKLING_MANIFEST_ID, which is
-# runtimes/erisinky-<first 12 hex of the binary's sha256>/inkling (self_built_install_dir_name in provenance.py).
+# runtimes/erisinky-<first 12 hex of the binary's sha256>/inkling. The formula lives in provenance.py only
+# (install-path, which uses self_built_install_dir_name); this asks it, under the same bound as the gate (bead zteb).
 inkling_resolve_bin(){
   local out rc
   INKLING_EXE="$INKLING_BIN"
   [ -n "$INKLING_EXE" ] && return 0
-  out=$(py_bounded -c 'import json, sys
-manifest, wanted, runtimes = sys.argv[1:4]
-entry = next((a for a in json.load(open(manifest))["artifacts"] if a.get("id") == wanted), None)
-if entry is None:
-    sys.exit("no manifest entry with id " + wanted)
-print(runtimes + "/erisinky-" + entry["files"][0]["sha256"][:12].lower() + "/inkling")' \
-    "$PROV_MANIFEST" "$INKLING_MANIFEST_ID" "$INKLING_RUNTIMES_DIR" 2>"$LOGDIR/inkling-mac-prov.err")
+  out=$(py_bounded "$PROV" install-path --manifest "$PROV_MANIFEST" --id "$INKLING_MANIFEST_ID" --runtimes-dir "$INKLING_RUNTIMES_DIR" \
+    2>"$LOGDIR/inkling-mac-prov.err")
   rc=$?
   if [ "$rc" -eq 124 ]; then inkling_prov_timeout "install-path lookup"; return 1; fi
   if [ "$rc" -ne 0 ] || [ -z "$out" ]; then
@@ -315,10 +314,10 @@ print(runtimes + "/erisinky-" + entry["files"][0]["sha256"][:12].lower() + "/ink
   fi
   INKLING_EXE="$out"
 }
-# The install path must be .../erisinky-<hex>/inkling, the shape INKLING_PAT keys on: a server started from
-# anywhere else could be neither seen nor reaped by this script.
+# The install path must be $INKLING_RUNTIMES_DIR/erisinky-<hex>/inkling, the shape INKLING_PAT keys on: a server
+# started from anywhere else could be neither seen nor reaped by this script.
 inkling_exe_shape_ok(){
-  printf '%s' "$INKLING_EXE" | grep -Eq '/erisinky-[0-9a-f]+/inkling$'
+  printf '%s' "$INKLING_EXE" | grep -Eq "^${INKLING_RUNTIMES_RE}/erisinky-[0-9a-f]+/inkling\$"
 }
 # RDR-016 gate for inkling-mac: the binary is a file of INKLING_MANIFEST_ID and hashes to its manifested
 # sha256 (small, so it is hashed at every spawn); the GGUF is a file of INKLING_GGUF_ID at its manifested
@@ -328,7 +327,7 @@ inkling_prov_ok(){
   PROV_REASON=""
   inkling_resolve_bin || return 1
   inkling_exe_shape_ok \
-    || { PROV_REASON="$INKLING_EXE is not under an erisinky-<hex>/ install directory (INKLING_PAT could not see the server)"; return 1; }
+    || { PROV_REASON="$INKLING_EXE is not under an erisinky-<hex>/ install directory in $INKLING_RUNTIMES_DIR (INKLING_PAT could not see the server)"; return 1; }
   [ -f "$INKLING_EXE" ] || { PROV_REASON="missing $INKLING_EXE"; return 1; }
   py_bounded "$PROV" check-path "$INKLING_EXE" --manifest "$PROV_MANIFEST" --host mac --id "$INKLING_MANIFEST_ID" --verify-sha256 \
     >/dev/null 2>"$LOGDIR/inkling-mac-prov.err"
@@ -351,7 +350,7 @@ inkling_prov_ok(){
 # this script, an editor with the path open and the erisinky checkout; a CLI run or a bench does match.
 inkling_other_engine(){
   local all ours p
-  all=$(pgrep -f '^([^ ]*/)?inkling( |$)' 2>/dev/null) || return 0
+  all=$(pgrep -f "$INKLING_ENGINE_PAT" 2>/dev/null) || return 0
   ours=" $(pgrep -f "$INKLING_PAT" 2>/dev/null | tr '\n' ' ') "
   for p in $all; do
     case "$ours" in *" $p "*) ;; *) echo "$p"; return 0 ;; esac
@@ -384,7 +383,7 @@ start_inkling(){
       if [ -x "$INKLING_EXE" ] && [ -f "$INKLING_GGUF" ] && inkling_exe_shape_ok; then
         log "PROVENANCE BYPASS (QWEN_PROVENANCE_ENFORCE=0): $PROV_REASON — launching inkling-mac anyway"
       else
-        inkling_refuse gate "$PROV_REASON (QWEN_PROVENANCE_ENFORCE=0 cannot launch what is not there, or a server INKLING_PAT could not see or reap; with an unreadable manifest it also needs INKLING_BIN set to an erisinky-<hex>/inkling path)"; return 0
+        inkling_refuse gate "$PROV_REASON (QWEN_PROVENANCE_ENFORCE=0 cannot launch what is not there, or a server INKLING_PAT could not see or reap; with an unreadable manifest it also needs INKLING_BIN set to a $INKLING_RUNTIMES_DIR/erisinky-<hex>/inkling path)"; return 0
       fi
     else
       inkling_refuse gate "$PROV_REASON (fix the manifest: /qwen-stack:provenance; or QWEN_PROVENANCE_ENFORCE=0 to bypass, logged)"; return 0

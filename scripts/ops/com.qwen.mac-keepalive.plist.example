@@ -7,7 +7,7 @@
     <key>ProgramArguments</key>
     <array>
         <string>/bin/bash</string>
-        <string>/Volumes/Transcend Hell/git/qwen-coprocessor-stack/scripts/ops/keepalive-mac.sh</string>
+        <string>/Volumes/SanHell/git/qwen-coprocessor-stack/scripts/ops/keepalive-mac.sh</string>
     </array>
     <key>RunAtLoad</key>
     <true/>

@@ -22,10 +22,14 @@
 # build_command is not emitted: add-source-build owns it (decided on gj36.3.4).
 #
 # `rustflags` is the whole truth: cargo takes CARGO_ENCODED_RUSTFLAGS first, then
-# RUSTFLAGS, then build.rustflags from config, so this script refuses to run when
-# CARGO_ENCODED_RUSTFLAGS or CARGO_BUILD_RUSTFLAGS is set or when the worktree's
-# .cargo/config.toml or .cargo/config mentions rustflags. Config files above the
-# worktree and in CARGO_HOME are not read; the pinned build uses neither.
+# RUSTFLAGS, then the target-specific and build rustflags from config and environment,
+# so this script refuses to run when CARGO_ENCODED_RUSTFLAGS, CARGO_BUILD_RUSTFLAGS or
+# any CARGO_TARGET_<TRIPLE>_RUSTFLAGS is set (even empty), or when the worktree's
+# .cargo/config.toml or .cargo/config, or ${CARGO_HOME:-$HOME/.cargo}/config.toml or
+# config, mentions rustflags. The check is a word match, not a TOML parse: a file that
+# only contains the word (a comment-free [env] value, say) is refused too. That fails
+# closed. Config files in directories above the worktree are not read; the pinned build
+# uses none.
 # host is `scutil --get LocalHostName`, with `hostname -s` as the fallback.
 #
 # Stock macOS tools only. A missing tool, a missing file or a failed probe exits
@@ -55,6 +59,9 @@ stat_bin=/usr/bin/stat   # BSD stat: a GNU stat ahead of it on PATH takes -f as 
 # rustflags must come from RUSTFLAGS alone
 [ -z "${CARGO_ENCODED_RUSTFLAGS+x}" ] || die "CARGO_ENCODED_RUSTFLAGS is set; it overrides RUSTFLAGS, so rustflags would not be the whole truth"
 [ -z "${CARGO_BUILD_RUSTFLAGS+x}" ] || die "CARGO_BUILD_RUSTFLAGS is set; rustflags would not be the whole truth"
+for v in $(compgen -v | grep -E '^CARGO_TARGET_.*_RUSTFLAGS$' || true); do
+  die "$v is set; the per-target rustflags override build.rustflags, so rustflags would not be the whole truth"
+done
 
 # worktree: absolute and physical from here on, so a leading dash or a symlink cannot confuse later steps
 [ -d "$worktree" ] || die "worktree is not a directory: $worktree"
@@ -63,7 +70,8 @@ top=$(git -C "$worktree" rev-parse --show-toplevel) || die "not a git worktree: 
 top=$(cd -- "$top" && pwd -P)
 [ "$top" = "$worktree" ] || die "worktree is not the top level of its repository ($top): $worktree"
 [ -f "$worktree/Cargo.lock" ] || die "Cargo.lock not found in $worktree"
-for f in "$worktree/.cargo/config.toml" "$worktree/.cargo/config"; do
+cargo_home=${CARGO_HOME:-${HOME:-}/.cargo}
+for f in "$worktree/.cargo/config.toml" "$worktree/.cargo/config" "$cargo_home/config.toml" "$cargo_home/config"; do
   if [ -f "$f" ] && grep -Eq '^[^#]*rustflags' "$f"; then
     die "rustflags set in cargo config, so RUSTFLAGS would not be the whole truth: $f"
   fi
