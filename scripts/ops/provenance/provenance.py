@@ -9,7 +9,7 @@ security-scan gating, content-hash verification, and a committed manifest
 (`models/MANIFEST.json`) that records what was fetched from where and
 whether it has been verified on each serving host.
 
-Subcommands: validate, fetch, add-runtime, verify, import-listing, list,
+Subcommands: validate, fetch, add-runtime, add-source-build, verify, import-listing, list,
 hf-meta, drift. Run `provenance.py <command> --help` for details.
 
 Every failure path here is fail-closed: refusal always states the sanctioned
@@ -27,6 +27,7 @@ import json
 import logging
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -39,7 +40,7 @@ import tarfile
 import zipfile
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
-from typing import Any, Callable, Iterable, Iterator
+from typing import Any, Callable, Iterable, Iterator, NamedTuple
 
 try:
     import fcntl
@@ -1749,6 +1750,361 @@ def cmd_add_runtime(args: argparse.Namespace) -> int:
 
 
 # --------------------------------------------------------------------------
+# add-source-build (RDR-017 item 2, bead gj36.3.4)
+# --------------------------------------------------------------------------
+
+# The pinned build recipe. These are decisions of RDR-017 Item 2, not defaults: a build that does
+# not match them is a different build and is refused, never recorded.
+SOURCE_BUILD_RUSTC = "1.95.0"
+SOURCE_BUILD_TARGET_DIR = "/tmp/erisinky-build/target"
+SOURCE_BUILD_REQUIRED_REMAP_TARGETS = ("/build/erisinky", "/cargo")  # worktree, CARGO_HOME
+SOURCE_BUILD_REQUIRED_LINK_ARG = "-Wl,-S"
+SOURCE_BUILD_TOOLCHAIN_FILE = "rust-toolchain.toml"
+
+# What build-facts.sh emits (scripts/erisinky/build-facts.sh); `rustflags`, `target_dir` and
+# `erisinky_commit` may be null there and are checked on their own.
+_FACTS_STR_KEYS = ("host", "commit", "rustc_vV", "cargo_V", "cargo_lock_sha256", "macos_sdk", "ld_v", "clt_pkg_version")
+
+
+class RustflagsNorm(NamedTuple):
+    """RUSTFLAGS by meaning. Source sides of the remaps are host paths and are dropped on purpose."""
+
+    remap_targets: tuple[str, ...]  # sorted
+    link_args: tuple[str, ...]  # sorted
+    other: tuple[str, ...]  # in order, as given
+
+
+def normalize_rustflags(text: str) -> RustflagsNorm:
+    """Reduce a RUSTFLAGS string to (remap targets, link args, other flags); raise on a malformed one.
+
+    Accepts `--remap-path-prefix=FROM=TO` and `--remap-path-prefix FROM=TO`, and `-C link-arg=X` and
+    `-Clink-arg=X`. FROM is a host path (it may hold `=`), so each remap splits on the LAST `=`.
+    """
+    def bad(why: str) -> ProvenanceError:
+        return ProvenanceError(
+            f"refusing: rustflags {text!r} are malformed: {why}. "
+            "Sanctioned next step: rebuild with the pinned RUSTFLAGS and re-run build-facts.sh."
+        )
+
+    try:
+        toks = shlex.split(text)
+    except ValueError as exc:
+        raise bad(str(exc)) from exc
+    remaps: list[str] = []
+    links: list[str] = []
+    other: list[str] = []
+
+    def codegen(opt: str) -> None:
+        if opt.startswith("link-arg="):
+            value = opt[len("link-arg="):]
+            if not value:
+                raise bad("`-C link-arg=` has no value")
+            links.append(value)
+        else:
+            other.append(f"-C {opt}")
+
+    i = 0
+    while i < len(toks):
+        tok = toks[i]
+        remap: str | None = None
+        if tok == "--remap-path-prefix":
+            if i + 1 >= len(toks):
+                raise bad("`--remap-path-prefix` has no value")
+            remap, i = toks[i + 1], i + 2
+        elif tok.startswith("--remap-path-prefix="):
+            remap, i = tok[len("--remap-path-prefix="):], i + 1
+        if remap is not None:
+            src, sep, dst = remap.rpartition("=")
+            if not sep or not src or not dst:
+                raise bad(f"remap {remap!r} is not FROM=TO with both sides non-empty")
+            remaps.append(dst)
+        elif tok == "-C":
+            if i + 1 >= len(toks):
+                raise bad("`-C` has no option")
+            codegen(toks[i + 1])
+            i += 2
+        elif tok.startswith("-C") and len(tok) > 2:
+            codegen(tok[2:])
+            i += 1
+        else:
+            other.append(tok)
+            i += 1
+    return RustflagsNorm(tuple(sorted(remaps)), tuple(sorted(links)), tuple(other))
+
+
+def rustflags_equivalent(a: str, b: str) -> bool:
+    """True when two RUSTFLAGS mean the same: same remap targets, link args and other flags."""
+    na, nb = normalize_rustflags(a), normalize_rustflags(b)
+    return na == nb
+
+
+def save_manifest_atomic(path: str | Path, manifest: dict[str, Any]) -> None:
+    """Write the manifest to a temp file in its directory, then rename over it.
+
+    A crash or a full disk leaves either the old file or the new one, never a torn one, and a
+    failure removes the temp file. The existing file's permission bits are kept.
+    """
+    p = Path(path)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        mode = p.stat().st_mode & 0o777
+    except FileNotFoundError:
+        umask = os.umask(0)
+        os.umask(umask)
+        mode = 0o666 & ~umask
+    fd, tmp = tempfile.mkstemp(prefix=f".{p.name}.", suffix=".tmp", dir=p.parent)
+    try:
+        with os.fdopen(fd, "w") as f:
+            f.write(json.dumps(manifest, indent=2) + "\n")
+            f.flush()
+            os.fsync(f.fileno())
+        os.chmod(tmp, mode)
+        os.replace(tmp, p)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp)
+        raise
+
+
+def _run_git(worktree: Path, *argv: str) -> subprocess.CompletedProcess[str]:
+    """`git -C <worktree> ...` with every GIT_* variable dropped, so GIT_DIR and friends cannot redirect it."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    try:
+        return subprocess.run(
+            ["git", "--no-optional-locks", "-C", str(worktree), *argv],
+            capture_output=True, text=True, timeout=60, env=env,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise ProvenanceError(
+            f"refusing: cannot run git in {worktree}: {exc}. Sanctioned next step: install git and re-run."
+        ) from exc
+
+
+def _load_build_facts(path: str | Path) -> dict[str, Any]:
+    """Read and shape-check build-facts.sh output. Pass/fail calls on the values are made by the caller."""
+    def bad(why: str) -> ProvenanceError:
+        return ProvenanceError(
+            f"refusing: facts file {path}: {why}. "
+            "Sanctioned next step: re-run scripts/erisinky/build-facts.sh in the build worktree."
+        )
+
+    try:
+        facts = json.loads(Path(path).read_text())
+    except (OSError, ValueError) as exc:
+        raise bad(f"cannot read it as JSON ({exc})") from exc
+    if not isinstance(facts, dict):
+        raise bad("not a JSON object")
+    for key in _FACTS_STR_KEYS:
+        if not isinstance(facts.get(key), str) or not facts[key]:
+            raise bad(f"field {key!r} is missing or not a non-empty string")
+    if facts.get("clean") is not True:
+        raise bad("`clean` is not true: the build was made from a tree with uncommitted changes")
+    for key in ("rustflags", "target_dir", "erisinky_commit"):
+        if facts.get(key) is not None and not isinstance(facts[key], str):
+            raise bad(f"field {key!r} is neither a string nor null")
+    binary = facts.get("binary")
+    if not isinstance(binary, dict):
+        raise bad("field 'binary' ({path, sha256, size}) is missing")
+    if not isinstance(binary.get("sha256"), str) or not _SHA256_RE.fullmatch(binary["sha256"]):
+        raise bad("binary.sha256 is not 64 hex")
+    if not isinstance(binary.get("size"), int) or isinstance(binary["size"], bool) or binary["size"] < 0:
+        raise bad("binary.size is not a non-negative integer")
+    return facts
+
+
+def cmd_add_source_build(args: argparse.Namespace) -> int:
+    repo, commit, worktree = args.repo, args.commit, Path(args.worktree)
+
+    def refuse(why: str, step: str) -> ProvenanceError:
+        return ProvenanceError(f"refusing: add-source-build {why}. Sanctioned next step: {step}.")
+
+    build_command = args.build_command.strip()
+    if not build_command:
+        raise refuse("--build-command is empty", "pass the exact command the build ran")
+    if not _COMMIT_RE.fullmatch(commit):
+        raise refuse(f"commit {commit!r} is not 40 lowercase hex", "pass the full commit sha")
+    allowlist = load_allowlist(args.allowlist)
+
+    # The binary: a regular file, not a link whose target could change between hashing and install.
+    binary_path = Path(args.binary)
+    if binary_path.is_symlink():
+        raise refuse(f"binary {binary_path} is a symlink", "pass the real file")
+    if not binary_path.is_file():
+        raise refuse(f"binary {binary_path} is not a file", "pass the built binary")
+
+    facts = _load_build_facts(args.facts)
+    if facts["commit"] != commit:
+        raise refuse(f"facts commit {facts['commit']!r} is not {commit}", "run build-facts.sh in the worktree at this commit")
+
+    # The worktree: HEAD is the commit and nothing is modified or untracked.
+    head = _run_git(worktree, "rev-parse", "--verify", "HEAD")
+    if head.returncode != 0 or head.stdout.strip() != commit:
+        got = head.stdout.strip() or head.stderr.strip() or f"rc {head.returncode}"
+        raise refuse(
+            f"worktree {worktree} HEAD is {got!r}, not {commit}",
+            "check out the commit in a clean worktree, rebuild and re-run build-facts.sh",
+        )
+    status = _run_git(worktree, "status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none")
+    if status.returncode != 0:
+        raise refuse(f"git status failed in {worktree}: {status.stderr.strip()}", "fix the worktree and re-run")
+    if status.stdout.strip():
+        raise refuse(
+            f"worktree {worktree} is not clean (git status --porcelain is not empty)",
+            "build from a clean checkout of the commit",
+        )
+
+    # The toolchain pin, read from the commit itself (no network, no working-tree file).
+    shown = _run_git(worktree, "show", f"{commit}:{SOURCE_BUILD_TOOLCHAIN_FILE}")
+    if shown.returncode != 0:
+        raise refuse(
+            f"{SOURCE_BUILD_TOOLCHAIN_FILE} not found at commit {commit}",
+            f"commit a {SOURCE_BUILD_TOOLCHAIN_FILE} pinning channel {SOURCE_BUILD_RUSTC}, then rebuild",
+        )
+    try:
+        import tomllib  # 3.11+; imported here so every other command still runs on the 3.9 system python
+    except ImportError as exc:
+        raise refuse(
+            "needs Python 3.11 or later to read rust-toolchain.toml (tomllib)",
+            "run it with a newer python3, for example a Homebrew one",
+        ) from exc
+    try:
+        table = tomllib.loads(shown.stdout).get("toolchain")
+    except tomllib.TOMLDecodeError as exc:
+        raise refuse(f"{SOURCE_BUILD_TOOLCHAIN_FILE} at {commit} is not valid TOML ({exc})", "fix the file and rebuild") from exc
+    channel = table.get("channel") if isinstance(table, dict) else None
+    if channel != SOURCE_BUILD_RUSTC:
+        raise refuse(
+            f"{SOURCE_BUILD_TOOLCHAIN_FILE} at {commit} pins channel {channel!r}, not {SOURCE_BUILD_RUSTC!r}",
+            f"pin channel = \"{SOURCE_BUILD_RUSTC}\" and rebuild",
+        )
+
+    # The compiler that ran: `rustc -vV` banner and release line must both say the pinned version.
+    lines = facts["rustc_vV"].splitlines()
+    banner = re.match(r"^rustc (\S+) ", lines[0] + " ") if lines else None
+    release = next((ln[len("release: "):].strip() for ln in lines if ln.startswith("release: ")), None)
+    if (banner.group(1) if banner else None) != SOURCE_BUILD_RUSTC or release != SOURCE_BUILD_RUSTC:
+        raise refuse(
+            f"facts rustc is {banner.group(1) if banner else None!r} (release {release!r}), not {SOURCE_BUILD_RUSTC}",
+            f"build with rustc {SOURCE_BUILD_RUSTC} (rust-toolchain.toml) and re-run build-facts.sh",
+        )
+
+    # RUSTFLAGS by meaning, never as a string (dogv): the source sides are host paths.
+    if facts["rustflags"] is None:
+        raise refuse("facts rustflags is null (RUSTFLAGS was unset)", "build with the pinned RUSTFLAGS")
+    norm = normalize_rustflags(facts["rustflags"])
+    for target in SOURCE_BUILD_REQUIRED_REMAP_TARGETS:
+        if target not in norm.remap_targets:
+            raise refuse(
+                f"rustflags have no --remap-path-prefix whose target is {target} (targets: {list(norm.remap_targets)})",
+                "build with --remap-path-prefix for the worktree (=/build/erisinky) and for CARGO_HOME (=/cargo)",
+            )
+    if SOURCE_BUILD_REQUIRED_LINK_ARG not in norm.link_args:
+        raise refuse(
+            f"rustflags have no `-C link-arg={SOURCE_BUILD_REQUIRED_LINK_ARG}` (link args: {list(norm.link_args)})",
+            f"build with -C link-arg={SOURCE_BUILD_REQUIRED_LINK_ARG}",
+        )
+    if norm.other:
+        raise refuse(
+            f"rustflags carry flags the entry cannot record: {list(norm.other)}",
+            "build with only the remaps and the link arg, or extend the build schema and this check first",
+        )
+    if facts["target_dir"] != SOURCE_BUILD_TARGET_DIR:
+        raise refuse(
+            f"facts target_dir is {facts['target_dir']!r}, not {SOURCE_BUILD_TARGET_DIR}",
+            f"build with --target-dir {SOURCE_BUILD_TARGET_DIR}",
+        )
+    if facts["erisinky_commit"] != commit:
+        raise refuse(
+            f"facts erisinky_commit {facts['erisinky_commit']!r} (the ERISINKY_COMMIT the build baked in) is not {commit}",
+            "build with ERISINKY_COMMIT set to the commit",
+        )
+
+    # The binary is the one the facts describe.
+    sha = sha256_file(binary_path)
+    size = binary_path.stat().st_size
+    if sha != facts["binary"]["sha256"].lower():
+        raise refuse(
+            f"binary sha256 {sha} is not the facts' {facts['binary']['sha256']}",
+            "re-run build-facts.sh on this binary, or pass the binary it described",
+        )
+    if size != facts["binary"]["size"]:
+        raise refuse(f"binary size {size} is not the facts' {facts['binary']['size']}", "re-run build-facts.sh on this binary")
+
+    entry: dict[str, Any] = {
+        "id": f"{SELF_BUILT_NAME}@{commit[:12]}",
+        "kind": "runtime",
+        "status": "verified",
+        "source": {"host": "local", "repo": repo, "revision": commit},
+        "format": "binary",
+        "trust_tier": "self-built",
+        "build": {
+            "repo": repo,
+            "commit": commit,
+            "commit12": commit[:12],
+            "rustc_vV": facts["rustc_vV"],
+            "cargo_V": facts["cargo_V"],
+            "cargo_lock_sha256": facts["cargo_lock_sha256"],
+            "remap_targets": sorted(set(norm.remap_targets)),
+            "link_args": sorted(set(norm.link_args)),
+            "target_dir": facts["target_dir"],
+            "build_command": build_command,
+            "build_env": {"ERISINKY_COMMIT": facts["erisinky_commit"]},
+            "macos_sdk": facts["macos_sdk"],
+            "ld_v": facts["ld_v"],
+            "clt_pkg_version": facts["clt_pkg_version"],
+            "reproduced_on": [facts["host"]],
+        },
+        "files": [{"path": "", "sha256": sha, "size": size}],
+        "verified_on": [args.host],
+        "verified_at": utc_now_iso(),
+    }
+    entry["files"][0]["path"] = f"{self_built_install_dir_name(entry)}/{SELF_BUILT_BINARY}"
+    if args.notes:
+        entry["notes"] = args.notes
+
+    # The shared checks (repo against source_repos, identity strings, allowed keys), then the
+    # manifest as it would be written: schema, then the cross-entry rules. Nothing is written
+    # until all of them pass.
+    check_self_built_entry(entry, allowlist)
+    manifest = load_manifest(args.manifest)
+    if any(a.get("id") == entry["id"] for a in manifest.get("artifacts", [])):
+        raise refuse(
+            f"manifest {args.manifest} already has an entry {entry['id']!r}",
+            "remove the stale entry first, or record a second build host with record-reproduction",
+        )
+    upsert_entry(manifest, entry)
+    schema = json.loads(Path(args.schema).read_text())
+    errors = validate_instance(manifest, schema, schema)
+    if errors:
+        raise refuse(
+            "the manifest would not validate against the schema: " + "; ".join(errors),
+            "fix the facts or the manifest and re-run",
+        )
+    problems = check_self_built_manifest(manifest.get("artifacts", []))
+    if problems:
+        raise ProvenanceError(" ".join(problems))
+
+    # GitHub last: the commit must be published on the fork. A local refusal never costs a request.
+    try:
+        gh_commit = fetch_gh_commit(args.gh_api_base, repo, commit, build_gh_headers())
+    except ProvenanceError as exc:
+        raise refuse(
+            f"GitHub has no commit {commit} in {repo} ({exc})",
+            "push the commit to the fork, then re-run",
+        ) from exc
+    if not isinstance(gh_commit, dict) or gh_commit.get("sha") != commit:
+        raise refuse(
+            f"GitHub answered {gh_commit.get('sha') if isinstance(gh_commit, dict) else gh_commit!r} for commit {commit} in {repo}",
+            "check the repo and commit and re-run",
+        )
+
+    save_manifest_atomic(args.manifest, manifest)
+    print(f"recorded {entry['id']} -> {entry['files'][0]['path']} (reproduced_on {entry['build']['reproduced_on']})")
+    LOG.info("add-source-build %s (%s) -> %s", entry["id"], repo, args.manifest)
+    return 0
+
+
+# --------------------------------------------------------------------------
 # register (self-quantized, local artifacts)
 # --------------------------------------------------------------------------
 
@@ -2479,6 +2835,23 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--overlay-artifact", help="artifact name (default: ggml-vulkan-<tag>-patched)")
     sp.add_argument("--patch", help="patch file applied to build the overlay (e.g. scripts/ops/patches/<file>.patch)")
     sp.set_defaults(func=cmd_add_runtime)
+
+    sp = sub.add_parser(
+        "add-source-build",
+        parents=[common, net, allow],
+        help="record a binary built from source in an allowlisted repo (RDR-017), after every build check passes",
+    )
+    sp.add_argument("--repo", required=True, help="owner/name; must be in allowlist source_repos")
+    sp.add_argument("--commit", required=True, help="the built commit, 40 lowercase hex")
+    sp.add_argument("--worktree", required=True, help="the build worktree: HEAD is the commit, tree clean")
+    sp.add_argument("--binary", required=True, help="the built binary (a regular file)")
+    sp.add_argument("--facts", required=True, help="scripts/erisinky/build-facts.sh output (JSON)")
+    sp.add_argument("--build-command", required=True, help="the exact command the build ran (build-facts.sh cannot know it)")
+    # verified_on only allows mac|box and a self-built binary is a macOS one, so mac is the only choice.
+    sp.add_argument("--host", default="mac", choices=["mac"])
+    sp.add_argument("--schema", default=str(DEFAULT_SCHEMA_PATH))
+    sp.add_argument("--notes", default="")
+    sp.set_defaults(func=cmd_add_source_build)
 
     sp = sub.add_parser(
         "register",

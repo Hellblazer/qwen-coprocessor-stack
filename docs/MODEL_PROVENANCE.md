@@ -229,8 +229,8 @@ A runtime built from source in a repo listed under `source_repos` in
 `scripts/ops/provenance/allowlist.json` (distinct from `runtime_repos`, which
 are release assets, and `overlay_repos`). Today that is `Hellblazer/erisinky`;
 `Hellblazer/inkling-ikv` enters at P4. This step defines the schema and its
-checks; the command that writes such an entry (`add-source-build`) comes later
-and will call the same check. `register` and `add-runtime` cannot produce one.
+checks, and `add-source-build` (below) is the one command that writes such an
+entry, through the same check. `register` and `add-runtime` cannot produce one.
 
 An entry has `kind: runtime`, `trust_tier: self-built`, `format: binary`,
 `source: {host: local, repo, revision}` and a `build` object. `build` records
@@ -259,7 +259,7 @@ used for each other:
 non-list `source_repos` allows nothing); `source.repo` is not `build.repo` or
 `source.revision` is not `build.commit`; `commit` is not 40 lowercase hex,
 `commit12` not 12, or the binary's `sha256` not 64 hex (the check repeats these
-itself, since `add-source-build` will call it without a schema pass);
+itself, since `add-source-build` calls it before it runs the schema);
 `commit12` is not `commit[:12]`; `build_env` holds anything but
 `ERISINKY_COMMIT`, or it is not `build.commit`; the `id` is not
 `erisinky@<commit12>`; `files` does not hold exactly one entry, or its path is
@@ -283,10 +283,79 @@ manifest cannot make the tier vouch for another file's basename.
 The allowlist is read only when the manifest has a self-built entry, so every
 other manifest validates as before.
 
-Not checked here: `target_dir`, `remap_targets` and `link_args` are recorded but
-not compared (the RUSTFLAGS and target-dir refusals belong to
-`add-source-build`); `check-path` does not run these checks and still gates on
-membership, status and size only, by path or basename (gj36.3.6 and gj36.3.7).
+`validate` does not compare `target_dir`, `remap_targets` or `link_args`; those
+are refused when the entry is written, by `add-source-build`. `check-path`
+does not run these checks and still gates on membership, status and size only,
+by path or basename (gj36.3.6 and gj36.3.7).
+
+#### `add-source-build`
+
+```bash
+bash scripts/erisinky/build-facts.sh --worktree <wt> --binary <bin> --target-dir /tmp/erisinky-build/target > facts.json
+$P add-source-build --repo Hellblazer/erisinky --commit <40-hex> --worktree <wt> \
+    --binary <bin> --facts facts.json --build-command "<the exact command the build ran>" --host mac
+```
+
+Takes `--manifest`, `--allowlist`, `--schema` and `--gh-api-base` like the other
+commands, and `--notes`. There is no `--id`: the id is `erisinky@<commit12>` and
+the shared check refuses any other. `--host` is `mac` (the binary is a macOS one,
+and `verified_on` allows only `mac` and `box`). `--build-command` is required:
+`build-facts.sh` cannot know it. The command needs Python 3.11 or later (it
+reads `rust-toolchain.toml` with `tomllib`) and refuses on the 3.9 system
+python; no other command needs more than 3.9, and the 3.12 CI leg runs its
+tests.
+
+Facts file: the JSON `build-facts.sh` prints. Fields used: `host`, `commit`,
+`clean`, `rustc_vV`, `cargo_V`, `cargo_lock_sha256`, `rustflags`, `target_dir`,
+`erisinky_commit`, `macos_sdk`, `ld_v`, `clt_pkg_version` and
+`binary{path,sha256,size}`. Mapping into the entry: `repo` is `--repo`;
+`commit12` is `commit[:12]`; `reproduced_on` is `[host]` (the facts' host name,
+which is free text, not the `--host` value); `build.build_env.ERISINKY_COMMIT` is
+`erisinky_commit`; `remap_targets` and `link_args` come from `rustflags`;
+`files[0]` is the binary's sha256 and size, at `erisinky-<binsha12>/inkling`;
+`verified_on` is `[--host]`.
+
+It refuses, writing nothing, unless all of these hold. They run in this order, so
+a refusal that needs the network comes last:
+
+1. `--build-command` is not empty, and `--commit` is 40 lowercase hex.
+2. `--binary` is a regular file and not a symlink.
+3. The facts file is a JSON object with every field above, `clean` is `true`, and
+   `binary.sha256` is 64 hex. An older note named flat `sha256`, `size`,
+   `sdk_version` and `ld_version` fields; those are not read.
+4. The facts' `commit` is `--commit`.
+5. `git -C <worktree> rev-parse HEAD` is `--commit`.
+6. `git status --porcelain --untracked-files=all` is empty (an untracked file
+   counts).
+7. `rust-toolchain.toml` at the commit (`git show <commit>:rust-toolchain.toml`)
+   parses as TOML and has `[toolchain] channel = "1.95.0"`.
+8. The facts' `rustc -vV` has both the `rustc 1.95.0 ` banner and the
+   `release: 1.95.0` line (so a nightly of that number is refused).
+9. `rustflags` has a `--remap-path-prefix` whose target is `/build/erisinky`, one
+   whose target is `/cargo`, and `-C link-arg=-Wl,-S`; and carries no other flag
+   (a flag the entry cannot record would make the entry untrue).
+10. `target_dir` is `/tmp/erisinky-build/target`.
+11. The facts' `erisinky_commit` (what the build baked in) is `--commit`.
+12. The facts' `binary.sha256` and `binary.size` are those of `--binary`.
+13. `check_self_built_entry` passes on the new entry: this is where `--repo` is
+    checked against `source_repos`, with the identity and allowed-key rules above.
+14. No entry with that id exists yet (a rebuilt commit is not overwritten:
+    remove the old entry on purpose, or record a second host with
+    `record-reproduction`, gj36.3.5); the manifest with the new entry validates
+    against the schema; and `check_self_built_manifest` returns no problem (a
+    second commit that builds a byte-identical binary shares the install dir and
+    is refused).
+15. GitHub's `/repos/<repo>/commits/<commit>` answers with that sha.
+
+RUSTFLAGS are compared by meaning, never as a string: the string is split with
+shell quoting; `--remap-path-prefix=FROM=TO` and `--remap-path-prefix FROM=TO`
+are both read, each split on the last `=`; `-C link-arg=X` and `-Clink-arg=X`
+likewise. The FROM sides are host paths and are dropped, so two builds whose
+checkouts are in different places have the same remap targets and compare equal.
+The manifest stores the sorted, de-duplicated targets and link args.
+
+The manifest is written to a temp file in its directory and renamed over the
+original, keeping its permission bits. A failed write leaves the old file.
 
 ### Drift and CI
 
@@ -299,7 +368,8 @@ that touch `models/**` or the tool. No schedule (cost discipline).
 
 - **Tool** — fail-closed at every step; refusals say what the sanctioned next
   step is. `validate` also checks self-built entries against the allowlist's
-  `source_repos` and the identity rules above.
+  `source_repos` and the identity rules above; `add-source-build` runs the same
+  checks before it writes.
 - **Hook** — `plugins/qwen-stack/hooks/provenance-guard.sh` (`PreToolUse` on
   `Bash`; wired in the plugin and in the repo's `.claude/settings.json` so it is
   live before the next plugin release). Denies raw acquisition, unmarked
