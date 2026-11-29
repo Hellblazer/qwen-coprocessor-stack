@@ -290,7 +290,9 @@ other manifest validates as before.
 `validate` does not compare `target_dir`, `remap_targets` or `link_args`; those
 are refused when the entry is written, by `add-source-build`. `check-path`
 does not run these checks and still gates on membership, status and size only,
-by path or basename (gj36.3.6 and gj36.3.7).
+by path or basename, unless `--verify-sha256` is passed (gj36.3.6): that hashes the
+local file and compares it with the manifest, for binaries up to 512 MiB; the
+keepalive wiring is gj36.3.7.
 
 #### `add-source-build`
 

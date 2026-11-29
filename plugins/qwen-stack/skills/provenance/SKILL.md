@@ -1,7 +1,7 @@
 ---
 name: provenance
 description: Acquire, verify, and record model weights and llama.cpp runtimes for the qwen-stack under RDR-016 — pinned-revision fetch from an allowlisted origin, sha256 verification against upstream on the Mac AND the box, and an entry in models/MANIFEST.json. Use when the user types `/qwen-stack:provenance ...`, or asks to "download / get / pull / install a model", "put <model> on the box", "grab the new llama.cpp build", "verify the models", "is this GGUF legit", or anything else that would otherwise reach for `hf download`, `curl`, `ollama pull`, or `scp *.gguf`. Nothing gets served that is not in the manifest with a verified upstream hash.
-argument-hint: fetch <owner/repo> [--revision sha] [--include glob] | add-runtime --tag bNNNNN | register ... | adopt <owner/repo> --revision sha --listing FILE --host box | verify --id <id> [--host mac|box] | ship --id <id> | check-path PATH | list | drift | match | status
+argument-hint: fetch <owner/repo> [--revision sha] [--include glob] | add-runtime --tag bNNNNN | register ... | adopt <owner/repo> --revision sha --listing FILE --host box | verify --id <id> [--host mac|box] | ship --id <id> | check-path PATH [--verify-sha256] | list | drift | match | status
 allowed-tools: Bash, Read, Grep
 ---
 
@@ -109,12 +109,19 @@ files (disk event, move, suspected corruption). `--allow-missing GLOB`
 tolerates a member the host legitimately lacks (a Defender-quarantined DLL) and
 records it on the entry as `missing_on_host`; it never excuses a MISMATCH.
 
-### `check-path PATH --host box [--size N] [--id ID] [--print-id]`
+### `check-path PATH --host box [--size N] [--id ID] [--print-id] [--verify-sha256]`
 
 The cheap gate the keepalive calls per respawn (no hashing): the path must
 match a `status: verified` entry verified on that host, with that byte length.
 Ambiguous matches (two entries, same basename+size, different sha256) fail
 closed — pass `--id`. The keepalive pins `CODER_MANIFEST_ID` for exactly this.
+
+`--verify-sha256` also hashes the local file at PATH (streamed) and compares it with the matched
+manifest file's `sha256`, so a basename-and-size match no longer vouches for a self-built binary.
+It is refused, with the reason, when PATH does not exist here (a box path), is a symlink (a link can
+be re-pointed between the hash and the spawn; pass the real path), is not a regular file, or is over
+512 MiB (a GGUF is size-checked, never hashed at spawn). `--print-id` prints only after the hash
+passes. Without the flag nothing about the file is read.
 
 ### `list [--json]` / `drift --all` / `status --served PATH ...` / `match`
 
