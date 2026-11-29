@@ -21,13 +21,17 @@ so windows do not overlap.
 
 A request line belongs to the dispatch whose ``[started_at_ms, ended_at_ms]``
 window holds its ``ts``, both edges inclusive, and only if it also began inside
-that window. A request began at ``ts - (prompt_s + decode_s) * 1000``. Skew
-allowance: it may begin up to ``START_SKEW_MS`` (1000 ms) before the window
-starts. The real gap is positive (the driver starts up before its first request),
-so the allowance only covers the 3-decimal rounding of the two durations and
-scheduling noise between the processes. A request that began earlier than that
-is an earlier dispatch's orphan (a timeout kill, a slow cancel) that happened to
-end in this window. It is:
+that window. A request began at ``ts - (prompt_s + decode_s) * 1000``. That
+computed start is never earlier than the true start: the engine measures the two
+durations from inside the request, and the true gap before the first request is
+positive (the driver starts up first). So the allowance is only clock and
+rounding noise: ``START_SKEW_MS`` is 10 ms (the durations are printed to 3
+decimals, so rounding is at most 1 ms; the battery and the server read the same
+host clock). A larger value is wrong, not generous: the gap between two
+dispatches (materialize and verify) is only 0.1 to 0.5 s, and a skew longer than
+that credits a request that began in dispatch N to dispatch N+1. A request that
+began earlier than the allowance is an earlier dispatch's orphan (a timeout kill,
+a slow cancel) that happened to end in this window. It is:
 
 - credited to the earlier window when that window holds its start (counted in
   ``unattributed.reattributed``), or
@@ -40,9 +44,16 @@ Other refinements, all visible in the output:
   joins the nearest earlier window when it falls within ``grace_ms`` (default
   3000) after it. A window that still holds the line wins over the grace.
 - A line between the first window's start and the last window's end plus the
-  grace, in no window, is counted in ``unattributed.requests``. A line outside
-  that span (the log is append-only and holds earlier runs) is counted in
-  ``unattributed.outside_run`` and is not a warning.
+  grace, in no window, is counted in ``unattributed.requests``. A line that both
+  ended and began outside that span (the log is append-only and holds earlier
+  runs) is counted in ``unattributed.outside_run`` and is not a warning. One that
+  ended outside the span but began inside it (the last dispatch's orphan, ended
+  after the grace) is ``straddling``.
+- A malformed line (a request line missing a key or with a bad number) is fatal
+  when it could be inside the span, judged by its own ``ts`` or, when that cannot
+  be read, by the ``ts`` of the valid request lines around it. One that cannot
+  be inside is counted in ``unattributed.bad_lines_outside_run`` and skipped, so
+  one old bad line in the shared log does not cost the run its metrics.
 - Any ``cancelled`` or ``skipped`` line in the first ``EARLY_CANCEL_MS`` (5000 ms)
   of a window is counted in ``early_cancelled``: it is how an orphan from the
   previous dispatch looks when it has no durations to date its start by.
@@ -120,7 +131,7 @@ _EFFORT_RE = re.compile(r"\beffort\s+([0-9]*\.?[0-9]+)")
 
 BACKEND_ID = "inkling-mac"
 DEFAULT_GRACE_MS = 3000
-START_SKEW_MS = 1000
+START_SKEW_MS = 10  # ms: clock and rounding noise only; see the module docstring
 EARLY_CANCEL_MS = 5000
 DEFAULT_EXPECTED_DISPATCHES = 9
 ARM_EFFORT = {"A": 0.9, "B": 0.1}  # Decision 5
@@ -148,6 +159,7 @@ class Log:
         self.requests: list[dict] = []
         self.events: dict[tuple[int, str], list[str]] = {}
         self.run_effort: dict[int, float | None] = {}  # server run -> the effort its listening line states
+        self.bad: list[dict] = []  # malformed request lines: line, error, own ts (or None), index into requests
 
 
 def parse_log(lines: Iterable[str]) -> Log:
@@ -167,7 +179,11 @@ def parse_log(lines: Iterable[str]) -> Log:
         if not tokens:
             continue
         if tokens[0].startswith("ts="):
-            r = _parse_request(number, epoch, tokens)
+            try:
+                r = _parse_request(number, epoch, tokens)
+            except ValueError as exc:
+                log.bad.append({"line": number, "error": str(exc), "ts": _own_ts(tokens), "after": len(log.requests)})
+                continue
             if r["req"] != "-":
                 key = (epoch, r["req"])
                 if key in first_line:
@@ -183,6 +199,14 @@ def parse_log(lines: Iterable[str]) -> Log:
             if "req" in fields:
                 log.events.setdefault((epoch, fields["req"]), []).append(tokens[0])
     return log
+
+
+def _own_ts(tokens: list[str]) -> int | None:
+    """The ts of a malformed request line, when its first token still reads as one."""
+    try:
+        return int(tokens[0][len("ts=") :])
+    except ValueError:
+        return None
 
 
 def _parse_request(number: int, epoch: int, tokens: list[str]) -> dict:
@@ -255,6 +279,18 @@ def _holding(point: int, windows: Sequence[tuple[int, int]], skew_ms: int) -> in
         if start - skew_ms <= point <= end:
             return i
     return None
+
+
+def _could_be_inside(bad: dict, requests: Sequence[dict], span: tuple[int, int]) -> bool:
+    """Whether a malformed line may belong to the run. Its own ts when readable; otherwise anything between the
+    valid request lines before and after it (open-ended where there is none), so it errs toward raising."""
+    if bad["ts"] is not None:
+        lo = hi = bad["ts"]
+    else:
+        i = bad["after"]
+        lo = requests[i - 1]["ts"] if i > 0 else float("-inf")
+        hi = requests[i]["ts"] if i < len(requests) else float("inf")
+    return not (hi < span[0] or lo > span[1])
 
 
 def _empty_dispatch(row: dict, window: tuple[int, int]) -> dict:
@@ -331,6 +367,11 @@ def extract(
 
     dispatches = [_empty_dispatch(r, w) for r, w in zip(rows, windows)]
     span = (min(w[0] for w in windows), max(w[1] for w in windows) + grace_ms) if windows else None
+    bad_outside = 0
+    for b in log.bad:
+        if span is not None and _could_be_inside(b, log.requests, span):
+            raise ValueError(b["error"])
+        bad_outside += 1
     owner_of: dict[tuple[int, str], int] = {}
     skipped_keys: set[tuple[int, str]] = set()  # request lines credited to no dispatch
     outside_keys: set[tuple[int, str]] = set()  # request lines from outside this run
@@ -341,6 +382,11 @@ def extract(
         key = (r["epoch"], r["req"])
         ts = r["ts"]
         if span is None or ts < span[0] or ts > span[1]:
+            if span is not None and span[0] <= r["start_ms"] <= span[1]:
+                # ended after the run's span but began inside it: the last dispatch's orphan
+                counts["straddling"] += 1
+                skipped_keys.add(key)
+                continue
             counts["outside_run"] += 1
             outside_keys.add(key)
             continue
@@ -414,7 +460,7 @@ def extract(
             "dispatches_without_requests": sum(1 for d in dispatches if d["n_requests"] == 0),
             "backend_violations": violations,
         },
-        "unattributed": {**counts, "events": unattributed_events},
+        "unattributed": {**counts, "events": unattributed_events, "bad_lines_outside_run": bad_outside},
     }
     if battery_doc.get("aborted_reason"):
         doc["aborted_reason"] = battery_doc["aborted_reason"]

@@ -37,9 +37,9 @@ def req_line(
     rollback: str = "none",
     restore: str = "none",
     full: str = "no",
-    prompt_s: str = "0.100",
+    prompt_s: str = "0.001",
     decode_tokens: str = "10",
-    decode_s: str = "0.100",
+    decode_s: str = "0.001",
     tok_s: str = "10.00",
     peak_ctx: str = "1010",
     finish: str = "stop",
@@ -538,11 +538,13 @@ class StraddlingTests(unittest.TestCase):
         self.assertEqual(doc["dispatches"][0]["decode_tokens"], 0)
         self.assertEqual(doc["unattributed"]["straddling"], 1)
 
-    def test_the_skew_allowance_is_one_second(self) -> None:
+    def test_the_skew_allowance_is_ten_milliseconds(self) -> None:
+        # A computed start is never earlier than the true start (the durations are what the engine measured,
+        # the true gap before the first request is positive), so the allowance only absorbs rounding and noise.
         w = row("w", 1, T0, T0 + 60_000, 50_000, 1)
-        within = req_line(T0 + 100, "1", prompt_s="0.300", decode_s="0.300")  # began at T0 - 500
-        beyond = req_line(T0 + 100, "2", prompt_s="0.800", decode_s="0.800")  # began at T0 - 1500
-        self.assertEqual(bm.START_SKEW_MS, 1000)
+        within = req_line(T0 + 3, "1", prompt_s="0.004", decode_s="0.004")  # began at T0 - 5
+        beyond = req_line(T0 + 3, "2", prompt_s="0.020", decode_s="0.020")  # began at T0 - 37
+        self.assertEqual(bm.START_SKEW_MS, 10)
         d = bm.extract(battery([w]), [within])
         self.assertEqual(d["dispatches"][0]["n_requests"], 1)
         d = bm.extract(battery([w]), [beyond])
@@ -551,9 +553,43 @@ class StraddlingTests(unittest.TestCase):
 
     def test_the_skew_is_a_parameter(self) -> None:
         w = row("w", 1, T0, T0 + 60_000, 50_000, 1)
-        beyond = req_line(T0 + 100, "2", prompt_s="0.800", decode_s="0.800")
-        d = bm.extract(battery([w]), [beyond], skew_ms=2000)
+        beyond = req_line(T0 + 3, "2", prompt_s="0.020", decode_s="0.020")
+        d = bm.extract(battery([w]), [beyond], skew_ms=100)
         self.assertEqual(d["dispatches"][0]["n_requests"], 1)
+
+    def test_a_request_that_began_in_the_last_fraction_of_a_second_of_a_window_is_not_credited_to_the_next(self) -> None:
+        # N ends 100000; N+1 starts 100400 (materialize + verify between them); a request ran 99800..100900
+        n = row("n", 1, T0, T0 + 100_000, 90_000, 5)
+        n1 = row("n1", 1, T0 + 100_400, T0 + 200_000, 90_000, 5)
+        for outcome, status in (("ok", "200"), ("error", "500"), ("cancelled", "-")):
+            line = req_line(T0 + 100_900, "9", outcome=outcome, status=status, prompt_s="0.400", decode_s="0.700")
+            doc = bm.extract(battery([n, n1]), [line])
+            a, b = doc["dispatches"]
+            self.assertEqual((a["n_requests"], b["n_requests"]), (1, 0), outcome)
+            self.assertEqual(doc["unattributed"]["reattributed"], 1, outcome)
+
+    def test_the_same_request_with_no_earlier_window_is_straddling_not_credited_to_the_next(self) -> None:
+        n1 = row("n1", 1, T0 + 100_400, T0 + 200_000, 90_000, 5)
+        line = req_line(T0 + 100_900, "9", prompt_s="0.400", decode_s="0.700")
+        doc = bm.extract(battery([n1]), [line])
+        self.assertEqual(doc["dispatches"][0]["n_requests"], 0)
+        self.assertEqual(doc["unattributed"]["straddling"], 1)
+
+    def test_a_last_dispatch_orphan_that_ended_past_the_grace_is_straddling_not_outside_the_run(self) -> None:
+        last = row("last", 1, T0, T0 + 100_000, 90_000, 5)
+        # began at T0 + 98000, inside the window; ended 10 s after it, well past the 3 s grace
+        orphan = req_line(T0 + 110_000, "9", outcome="cancelled", status="-", prompt_s="0.001", decode_s="12.000")
+        doc = bm.extract(battery([last]), [orphan])
+        self.assertEqual(doc["unattributed"]["straddling"], 1)
+        self.assertEqual(doc["unattributed"]["outside_run"], 0)
+        self.assertEqual(doc["dispatches"][0]["n_requests"], 0)
+
+    def test_a_request_that_both_began_and_ended_after_the_run_is_outside_the_run(self) -> None:
+        last = row("last", 1, T0, T0 + 100_000, 90_000, 5)
+        later = req_line(T0 + 110_000, "9")  # began 2 ms before its end, long after the grace
+        doc = bm.extract(battery([last]), [later])
+        self.assertEqual(doc["unattributed"]["outside_run"], 1)
+        self.assertEqual(doc["unattributed"]["straddling"], 0)
 
     def test_a_cancelled_or_skipped_line_in_the_first_seconds_of_a_window_is_flagged(self) -> None:
         w = row("w", 1, T0, T0 + 60_000, 50_000, 1)
@@ -586,6 +622,67 @@ class StraddlingTests(unittest.TestCase):
         doc = bm.extract(battery([D1, D2]), [req_line(T0 + 80_000, "1")])
         self.assertEqual(doc["unattributed"]["requests"], 1)
         self.assertEqual(doc["unattributed"]["outside_run"], 0)
+
+
+class MalformedLineTests(unittest.TestCase):
+    """A bad line is fatal only if it could be inside the run: a half-read line must not turn into a metric,
+    but one old bad line in the shared append-only log must not cost the run its metrics."""
+
+    W = row("w", 1, T0, T0 + 60_000, 50_000, 1)
+
+    @staticmethod
+    def broken(ts: int, req: str = "1") -> str:
+        return req_line(ts, req).replace(" lcp=0", "")
+
+    def test_a_malformed_line_before_the_run_is_counted_and_skipped(self) -> None:
+        doc = bm.extract(battery([self.W]), [self.broken(T0 - 5_000_000), req_line(T0 + 5_000, "2")])
+        self.assertEqual(doc["unattributed"]["bad_lines_outside_run"], 1)
+        self.assertEqual(doc["dispatches"][0]["n_requests"], 1)
+
+    def test_a_malformed_line_after_the_run_is_counted_and_skipped(self) -> None:
+        doc = bm.extract(battery([self.W]), [req_line(T0 + 5_000, "2"), self.broken(T0 + 9_000_000, "3")])
+        self.assertEqual(doc["unattributed"]["bad_lines_outside_run"], 1)
+
+    def test_a_malformed_line_without_a_readable_ts_between_two_old_lines_is_outside(self) -> None:
+        junk = req_line(T0 - 5_000_000, "2").replace(f"ts={T0 - 5_000_000}", "ts=oops")
+        lines = [req_line(T0 - 6_000_000, "1"), junk, req_line(T0 - 4_000_000, "3"), req_line(T0 + 5_000, "4")]
+        doc = bm.extract(battery([self.W]), lines)
+        self.assertEqual(doc["unattributed"]["bad_lines_outside_run"], 1)
+        self.assertEqual(doc["unattributed"]["outside_run"], 2)
+
+    def test_a_malformed_line_inside_the_run_still_raises(self) -> None:
+        with self.assertRaises(ValueError) as cm:
+            bm.extract(battery([self.W]), ["noise", self.broken(T0 + 5_000)])
+        self.assertIn("line 2", str(cm.exception))
+        self.assertIn("lcp", str(cm.exception))
+
+    def test_a_malformed_line_just_after_the_last_window_but_inside_the_grace_raises(self) -> None:
+        with self.assertRaises(ValueError):
+            bm.extract(battery([self.W]), [self.broken(T0 + 61_000)])
+
+    def test_a_malformed_line_without_a_ts_between_in_run_lines_raises(self) -> None:
+        junk = req_line(T0 + 10_000, "2").replace(f"ts={T0 + 10_000}", "ts=oops")
+        with self.assertRaises(ValueError):
+            bm.extract(battery([self.W]), [req_line(T0 + 5_000, "1"), junk, req_line(T0 + 20_000, "3")])
+
+    def test_a_malformed_line_without_a_ts_between_an_old_line_and_an_in_run_line_raises(self) -> None:
+        junk = req_line(T0 + 10_000, "2").replace(f"ts={T0 + 10_000}", "ts=oops")
+        with self.assertRaises(ValueError):
+            bm.extract(battery([self.W]), [req_line(T0 - 5_000_000, "1"), junk, req_line(T0 + 20_000, "3")])
+
+    def test_a_malformed_line_without_a_ts_and_no_neighbours_raises(self) -> None:
+        junk = req_line(T0 + 10_000, "2").replace(f"ts={T0 + 10_000}", "ts=oops")
+        with self.assertRaises(ValueError):
+            bm.extract(battery([self.W]), [junk])
+
+    def test_a_malformed_line_without_a_ts_before_any_valid_line_but_with_an_old_one_after_is_outside(self) -> None:
+        junk = req_line(T0 - 5_000_000, "2").replace(f"ts={T0 - 5_000_000}", "ts=oops")
+        doc = bm.extract(battery([self.W]), [junk, req_line(T0 - 4_000_000, "3"), req_line(T0 + 5_000, "4")])
+        self.assertEqual(doc["unattributed"]["bad_lines_outside_run"], 1)
+
+    def test_a_valid_log_has_no_bad_lines(self) -> None:
+        doc = bm.extract(battery([D1, D2]), LOG)
+        self.assertEqual(doc["unattributed"]["bad_lines_outside_run"], 0)
 
 
 class ServerRunTests(unittest.TestCase):
