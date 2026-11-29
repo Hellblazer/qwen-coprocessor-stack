@@ -57,11 +57,15 @@ INKLING_RUNTIMES_DIR="$HOME/.qwen-coprocessor-stack/runtimes"
 INKLING_GGUF_ID="inkling-2-mini-gguf@23c938b0"
 INKLING_GGUF="$HF_HOME/provenance/lmstudio-community__Inkling-2-Mini-GGUF/23c938b028945d4b0fa9f71fb603b5cd1a683e71/Inkling-2-Mini-Q4_K_M.gguf"
 INKLING_CTX=131072
+INKLING_RETRY_FIRST=60    # s to the first retry of a refused adopt gate
+INKLING_RETRY_EVERY=300   # s between later retries
+INKLING_REGATE_EVERY=3600 # s a pass is reused for its pid; then re-gated. A refusal alerts again after the same time
 INKLING_PAT='.*/erisinky-[0-9a-f]+/inkling serve-openai .*--port 8086( |$)'  # any install dir (hex), port 8086 only, end-anchored: spares :80861, :8085 and a build tree's own binary (dogv S6)
 PROBE_FAILS_MAX="${PROBE_FAILS_MAX:-3}"   # failed probes in a row before a server that still holds its port is reaped
 PROV="$REPO_ROOT/scripts/ops/provenance/provenance.py"
 PROV_MANIFEST="${PROV_MANIFEST:-$REPO_ROOT/models/MANIFEST.json}"   # inkling's gate passes it to provenance.py (a test points it at a temp manifest)
-PROV_PY_TIMEOUT="${QWEN_PROV_PY_TIMEOUT:-20}"   # per-$PYTHON wall-clock bound in the inkling gate (bead b1y)
+PROV_PY_TIMEOUT_DEFAULT=20
+PROV_PY_TIMEOUT="${QWEN_PROV_PY_TIMEOUT:-$PROV_PY_TIMEOUT_DEFAULT}"   # per-$PYTHON wall-clock bound in the inkling gate (bead b1y); 0 or a non-number falls back to the default (inkling_py_timeout)
 PYTHON=$(command -v /opt/homebrew/bin/python3 2>/dev/null || command -v python3 2>/dev/null || echo python3)
 PROVENANCE_ENFORCE=${QWEN_PROVENANCE_ENFORCE:-1}
 VISION_PID=0; REASON_PID=0; CODER_PID=0
@@ -69,6 +73,9 @@ VISION_DEADLINE=0; REASON_DEADLINE=0; CODER_DEADLINE=0  # epoch when each in-fli
 CODER_REFUSED=0; PROV_REASON=""
 CODER_READY=0; CODER_STARTS=0; CODER_NEXT_START=0
 INKLING_PID=0; INKLING_DEADLINE=0; INKLING_REFUSED=""; INKLING_EXE=""
+# Adopt-gate state (bead mfe3, as the box keepalive's adopt-fail, bead 5il): the verdict for the :8086 listener.
+INKLING_GATE_PID=0; INKLING_GATE_STATE=""; INKLING_GATE_T=0; INKLING_GATE_RETRY_AT=0; INKLING_GATE_STREAK=0
+INKLING_GATE_ALERT=""; INKLING_GATE_ALERT_T=0
 INKLING_READY=0; INKLING_STARTS=0; INKLING_NEXT_START=0
 up()  { curl -s --max-time 5 "http://localhost:$1/v1/models" 2>/dev/null | grep -q '"object"'; }
 uph() { curl -sf --max-time 5 "http://localhost:$1/health" 2>/dev/null | grep -q 'ok'; }  # llama.cpp embed/rerank expose /health, not a model list
@@ -266,17 +273,25 @@ start_coder() {
 # inkling-mac. Same shape as coder-mac, plus: a hash check on the binary, one engine at a time, and a
 # wall-clock bound on every interpreter call (bead b1y: a TCC-blocked python otherwise hangs the whole loop).
 # /usr/bin/perl's alarm survives the exec; `timeout` is Homebrew coreutils and is not on launchd's PATH.
-# py_bounded: "$PYTHON" "$@" bounded by PROV_PY_TIMEOUT s; python's own status, or 124.
+# inkling_py_timeout: the effective bound in seconds. A QWEN_PROV_PY_TIMEOUT of 0 or a non-number would
+# make perl's alarm 0 (no bound at all), so it falls back to the default.
+inkling_py_timeout(){
+  case "$PROV_PY_TIMEOUT" in
+    ''|*[!0-9]*) echo "$PROV_PY_TIMEOUT_DEFAULT" ;;
+    *) if [ "$PROV_PY_TIMEOUT" -gt 0 ]; then echo "$PROV_PY_TIMEOUT"; else echo "$PROV_PY_TIMEOUT_DEFAULT"; fi ;;
+  esac
+}
+# py_bounded: "$PYTHON" "$@" bounded by inkling_py_timeout s; python's own status, or 124.
 py_bounded(){
   local rc
-  /usr/bin/perl -e 'alarm shift; exec @ARGV; exit 127' "$PROV_PY_TIMEOUT" "$PYTHON" "$@"
+  /usr/bin/perl -e 'alarm shift; exec @ARGV; exit 127' "$(inkling_py_timeout)" "$PYTHON" "$@"
   rc=$?
   [ "$rc" -eq 142 ] && rc=124
   return "$rc"
 }
 # inkling_prov_timeout: $1 = step name; sets PROV_REASON.
 inkling_prov_timeout(){
-  PROV_REASON="$1 timed out after ${PROV_PY_TIMEOUT}s — $PYTHON is probably blocked by macOS TCC (grant Full Disk Access to Homebrew's Python.app; see CLAUDE.md Mac/MLX TCC note)"
+  PROV_REASON="$1 timed out after $(inkling_py_timeout)s — $PYTHON is probably blocked by macOS TCC (grant Full Disk Access to Homebrew's Python.app; see CLAUDE.md Mac/MLX TCC note)"
 }
 # Sets INKLING_EXE: INKLING_BIN, or the install path of INKLING_MANIFEST_ID, which is
 # runtimes/erisinky-<first 12 hex of the binary's sha256>/inkling (self_built_install_dir_name in provenance.py).
@@ -365,7 +380,7 @@ start_inkling(){
       if [ -x "$INKLING_EXE" ] && [ -f "$INKLING_GGUF" ] && inkling_exe_shape_ok; then
         log "PROVENANCE BYPASS (QWEN_PROVENANCE_ENFORCE=0): $PROV_REASON — launching inkling-mac anyway"
       else
-        inkling_refuse gate "$PROV_REASON (QWEN_PROVENANCE_ENFORCE=0 cannot launch what is not there, or a server INKLING_PAT could not see or reap)"; return 0
+        inkling_refuse gate "$PROV_REASON (QWEN_PROVENANCE_ENFORCE=0 cannot launch what is not there, or a server INKLING_PAT could not see or reap; with an unreadable manifest it also needs INKLING_BIN set to an erisinky-<hex>/inkling path)"; return 0
       fi
     else
       inkling_refuse gate "$PROV_REASON (fix the manifest: /qwen-stack:provenance; or QWEN_PROVENANCE_ENFORCE=0 to bypass, logged)"; return 0
@@ -389,8 +404,134 @@ start_inkling(){
   INKLING_DEADLINE=$(( $(date +%s) + LOAD_BUDGET ))
   log "inkling-mac spawned (pid $INKLING_PID); load budget ${LOAD_BUDGET}s"
 }
+# inkling_health_code: the HTTP status of /health (200 serving, 503 loading), 000 when nothing answers.
+inkling_health_code(){
+  curl -s -o /dev/null --max-time 5 -w '%{http_code}' http://localhost:8086/health 2>/dev/null
+}
+# inkling_log_overrides: PROV_MANIFEST, INKLING_MANIFEST_ID and INKLING_BIN taken from the environment
+# replace the gate's inputs, so each one that differs from the shipped default is named at start.
+inkling_log_overrides(){
+  [ "$PROV_MANIFEST" = "$REPO_ROOT/models/MANIFEST.json" ] || log "override: PROV_MANIFEST=$PROV_MANIFEST (the inkling-mac gate reads this manifest, not the repo's)"
+  [ "$INKLING_MANIFEST_ID" = "erisinky@unset" ] || log "override: INKLING_MANIFEST_ID=$INKLING_MANIFEST_ID"
+  [ -z "$INKLING_BIN" ] || log "override: INKLING_BIN=$INKLING_BIN (not derived from the manifest)"
+}
+# inkling_realpath: the directory part resolved with pwd -P, the file name kept (the gate refuses a symlinked binary).
+inkling_realpath(){
+  local d
+  d=$(cd "$(dirname "$1")" 2>/dev/null && pwd -P) || return 1
+  printf '%s/%s' "$d" "$(basename "$1")"
+}
+# inkling_argv_ok <command line>: does the engine's own parser (erisinky src/main.rs parse_from) read this
+# command line as the manifested server? Sets PROV_REASON. The parser takes -m and --model as aliases, the last
+# one wins, and a flag always takes the next word as its value, so the line is tokenised on spaces (a path with a
+# space is refused) and accepted only if it holds nothing but this slot's own flags: exactly one model flag whose
+# value is INKLING_GGUF, exactly one `--port 8086`, `--host` absent (the engine's default is 127.0.0.1) or exactly
+# one `--host 127.0.0.1`, and -c/--ctx and --effort with a value. Any other spelling (-m=PATH, a positional
+# argument, another flag, another subcommand) is refused.
+inkling_argv_ok(){
+  local models=0 model="" ports=0 port="" hosts=0 host="" a
+  set -f; set -- $1; set +f
+  shift   # argv0 is compared by the caller
+  if [ "${1:-}" != serve-openai ]; then PROV_REASON="the subcommand is ${1:-none}, not serve-openai"; return 1; fi
+  shift
+  while [ $# -gt 0 ]; do
+    a=$1; shift
+    case "$a" in
+      -m|--model|--port|--host|-c|--ctx|--effort)
+        [ $# -gt 0 ] || { PROV_REASON="$a is missing a value"; return 1; }
+        case "$a" in
+          -m|--model) models=$((models + 1)); model=$1 ;;
+          --port) ports=$((ports + 1)); port=$1 ;;
+          --host) hosts=$((hosts + 1)); host=$1 ;;
+        esac
+        shift ;;
+      *) PROV_REASON="unexpected argument $a (this slot launches only -m/--model, -c, --effort, --port and --host)"; return 1 ;;
+    esac
+  done
+  [ "$models" -eq 1 ] || { PROV_REASON="exactly one -m/--model is required, found $models (the engine takes the last)"; return 1; }
+  [ "$model" = "$INKLING_GGUF" ] || { PROV_REASON="serves $model, not $INKLING_GGUF"; return 1; }
+  [ "$ports" -eq 1 ] && [ "$port" = 8086 ] || { PROV_REASON="--port must be given once as 8086 (found $ports, last ${port:-none}; the engine default is 8765)"; return 1; }
+  [ "$hosts" -le 1 ] && { [ "$hosts" -eq 0 ] || [ "$host" = 127.0.0.1 ]; } \
+    || { PROV_REASON="--host must be absent or given once as 127.0.0.1 (found $hosts, last ${host:-none})"; return 1; }
+}
+# inkling_stale_ok <pid>: the binary on disk must not be newer than the process that runs it, or the hash
+# vouches for a file the process never loaded. The start time is `ps -o lstart=` parsed with date -j -f; a start
+# time that cannot be parsed fails closed. Sets PROV_REASON.
+inkling_stale_ok(){
+  local pid="$1" lstart started mtime
+  # the real column is padded with blanks (and may be followed by a blank line), so: first line, trimmed
+  lstart=$(ps -o lstart= -p "$pid" 2>/dev/null | head -n 1 | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
+  # date -j -f accepts trailing text, so the shape is checked first: ps -o lstart= is `Sat Nov  9 12:34:56 2026`
+  started=""
+  if printf '%s' "$lstart" | grep -Eq '^[A-Z][a-z]{2} [A-Z][a-z]{2} +[0-9]{1,2} [0-9]{2}:[0-9]{2}:[0-9]{2} [0-9]{4}$'; then
+    started=$(date -j -f "%a %b %e %T %Y" "$lstart" +%s 2>/dev/null)
+  fi
+  case "$started" in ''|*[!0-9]*) PROV_REASON="cannot parse the start time of pid $pid ($lstart)"; return 1 ;; esac
+  mtime=$(stat -f %m "$INKLING_EXE" 2>/dev/null)
+  case "$mtime" in ''|*[!0-9]*) PROV_REASON="cannot read the modification time of $INKLING_EXE"; return 1 ;; esac
+  [ "$mtime" -le "$started" ] || { PROV_REASON="$INKLING_EXE is newer than pid $pid (binary changed $mtime, process started $started): the process runs an older image"; return 1; }
+}
+# inkling_adopt_gate <pid>: may this running server be tracked? Its command line must be INKLING_EXE
+# (realpath) serving exactly the manifested GGUF on 127.0.0.1:8086 (inkling_argv_ok), the on-disk binary and
+# GGUF must pass inkling_prov_ok, and the binary must not be newer than the process (inkling_stale_ok). Sets
+# PROV_REASON. Paths with spaces fail closed.
+inkling_adopt_gate(){
+  local pid="$1" cmd argv0
+  PROV_REASON=""
+  cmd=$(ps -o command= -p "$pid" 2>/dev/null)
+  [ -n "$cmd" ] || { PROV_REASON="cannot read the command line of pid $pid"; return 1; }
+  inkling_resolve_bin || return 1
+  argv0=${cmd%% *}
+  [ -n "$INKLING_EXE" ] && [ "$(inkling_realpath "$argv0")" = "$(inkling_realpath "$INKLING_EXE")" ] \
+    || { PROV_REASON="pid $pid runs $argv0, not $INKLING_EXE"; return 1; }
+  inkling_argv_ok "$cmd" || { PROV_REASON="pid $pid: $PROV_REASON"; return 1; }
+  inkling_prov_ok || return 1
+  inkling_stale_ok "$pid"
+}
+# inkling_gate_listener <pid>: the adopt gate with the box keepalive's cadence (bead 5il). Returns 0 when the
+# listener may be managed, 1 when the gate refused it. A refusal never signals the server: it logs
+# `ALERT inkling-mac adopt gate: <reason>`, records the pid, retries after 60 s and then every 300 s, and alerts
+# again for the same cause only after an hour. A pass is reused for its pid for an hour, a new pid is gated at
+# once. QWEN_PROVENANCE_ENFORCE=0 logs the bypass and manages the server.
+inkling_gate_listener(){
+  local pid="$1" key delay
+  if [ "$INKLING_GATE_PID" = "$pid" ]; then
+    case "$INKLING_GATE_STATE" in
+      pass) [ $((SECONDS - INKLING_GATE_T)) -lt "$INKLING_REGATE_EVERY" ] && return 0 ;;
+      refused) [ "$SECONDS" -lt "$INKLING_GATE_RETRY_AT" ] && return 1 ;;
+    esac
+  else
+    INKLING_GATE_STREAK=0
+  fi
+  # the reason minus the provenance tool's timestamp, so the same cause dedupes
+  if inkling_adopt_gate "$pid"; then
+    [ -n "$INKLING_GATE_ALERT" ] && log "inkling-mac adopt gate now passes (pid $pid)"
+    INKLING_GATE_PID=$pid; INKLING_GATE_STATE=pass; INKLING_GATE_T=$SECONDS; INKLING_GATE_STREAK=0; INKLING_GATE_ALERT=""
+    return 0
+  fi
+  key=$(printf '%s' "$PROV_REASON" | sed -E 's/[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9:,]+ //g')
+  if [ "$PROVENANCE_ENFORCE" = 0 ]; then
+    [ "$INKLING_GATE_ALERT" = "$key" ] || log "PROVENANCE BYPASS (QWEN_PROVENANCE_ENFORCE=0): adopted server not verified — $PROV_REASON"
+    INKLING_GATE_PID=$pid; INKLING_GATE_STATE=pass; INKLING_GATE_T=$SECONDS; INKLING_GATE_ALERT="$key"
+    return 0
+  fi
+  INKLING_GATE_STREAK=$((INKLING_GATE_STREAK + 1))
+  if [ "$INKLING_GATE_STREAK" -le 1 ]; then delay=$INKLING_RETRY_FIRST; else delay=$INKLING_RETRY_EVERY; fi
+  INKLING_GATE_PID=$pid; INKLING_GATE_STATE=refused; INKLING_GATE_RETRY_AT=$((SECONDS + delay))
+  if [ "$INKLING_GATE_ALERT" != "$key" ] || [ $((SECONDS - INKLING_GATE_ALERT_T)) -ge "$INKLING_REGATE_EVERY" ]; then
+    log "ALERT inkling-mac adopt gate: $PROV_REASON — server pid $pid left running, not adopted; retry in ${delay}s"
+    INKLING_GATE_ALERT_T=$SECONDS
+  fi
+  INKLING_GATE_ALERT="$key"
+  return 1
+}
 # One loop tick for inkling-mac. With INKLING_ENABLED=0 nothing here runs: no probe, no pgrep, no reap.
+# A server on :8086 that INKLING_PAT recognises is gated first. When the gate refuses it the tick does
+# nothing else: no guard_single (it SIGKILLs duplicates), no ensure_mlx (its probe-failure streak reaps, and
+# its respawn would reap and start a second engine). It leaves the server alone and the gate keeps alerting,
+# until the server exits or is fixed.
 inkling_tick(){
+  local listener
   [ "$INKLING_ENABLED" = 1 ] || return 0
   if [ -e "$INKLING_OFF_FILE" ]; then
     if pgrep -f "$INKLING_PAT" >/dev/null 2>&1; then
@@ -398,19 +539,24 @@ inkling_tick(){
       reap_pat "$INKLING_PAT" inkling-mac; INKLING_PID=0; INKLING_DEADLINE=0
     fi
   else
+    listener=$(lsof -tiTCP:8086 -sTCP:LISTEN 2>/dev/null | head -1)
+    if [ -z "$listener" ]; then
+      INKLING_GATE_PID=0; INKLING_GATE_STATE=""
+    else
+      case " $(pgrep -f "$INKLING_PAT" 2>/dev/null | tr '\n' ' ') " in
+        *" $listener "*) inkling_gate_listener "$listener" || return 0 ;;
+      esac
+    fi
     guard_single "$INKLING_PAT" 8086 inkling-mac
     ensure_mlx 8086 inkling-mac INKLING_PID INKLING_DEADLINE start_inkling "$INKLING_MIN_FREE_GB" inkling_up
   fi
-}
-# inkling_health_code: the HTTP status of /health (200 serving, 503 loading), 000 when nothing answers.
-inkling_health_code(){
-  curl -s -o /dev/null --max-time 5 -w '%{http_code}' http://localhost:8086/health 2>/dev/null
 }
 # A server that outlived the previous keepalive may be mid-request, where the readiness completion
 # cannot answer, or still loading (/health answers 503 until the model is in): a restart mid-load must
 # not leave it untracked, because the probe-failure streak would then reap it. Adopt it with a fresh load
 # budget, as coder-mac does through /v1/models. Only when the process listening on :8086 is one INKLING_PAT
-# recognises: some other server on that port is not ours to track.
+# recognises and the adopt gate passes: some other server on that port is not ours to track, and a server
+# that fails the gate is alerted about and left running, not adopted.
 inkling_adopt(){
   local listener code
   [ "$INKLING_ENABLED" = 1 ] || return 0
@@ -420,6 +566,7 @@ inkling_adopt(){
     *" $listener "*) ;;
     *) log "something other than inkling-mac holds :8086 (listener $listener) — not adopting"; return 0 ;;
   esac
+  inkling_gate_listener "$listener" || return 0
   code=$(inkling_health_code)
   case "$code" in
     200) log "inkling-mac already serving (pid $listener) — adopting; readiness budget ${LOAD_BUDGET}s" ;;
@@ -429,8 +576,9 @@ inkling_adopt(){
   INKLING_PID=$listener
   INKLING_DEADLINE=$(( $(date +%s) + LOAD_BUDGET ))
 }
+# A server the adopt gate refused is not ours to reap, at shutdown as at any other time.
 inkling_shutdown(){
-  if [ "$INKLING_ENABLED" = 1 ]; then reap_pat "$INKLING_PAT" inkling-mac; fi
+  if [ "$INKLING_ENABLED" = 1 ] && [ "$INKLING_GATE_STATE" != refused ]; then reap_pat "$INKLING_PAT" inkling-mac; fi
 }
 # embed-local / rerank-local are llama.cpp servers driven by their own start scripts,
 # which self-background, write a pidfile under $REPO_ROOT/logs, wait for /health, and are
@@ -472,6 +620,7 @@ if [ "$CODER_ENABLED" = 1 ] && up 8085; then
   CODER_DEADLINE=$(( $(date +%s) + LOAD_BUDGET ))
   log "coder-mac already serving (pid $CODER_PID) — adopting; readiness budget ${LOAD_BUDGET}s"
 fi
+inkling_log_overrides
 inkling_adopt
 while true; do
   # Backstop: prune duplicate MLX servers (keep the one serving its port) before the health
