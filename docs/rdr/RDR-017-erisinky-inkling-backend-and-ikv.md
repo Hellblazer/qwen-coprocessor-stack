@@ -681,13 +681,20 @@ whether the model ever emits `<|content_invoke_tool_text|>`.
   less, where tau = 1. Its effect at real agent offsets has not been measured.
   *Source: E src/prefill.metal:460, 498, 502; src/kv256k.rs:2301*
 - **✅ Verified** (spike) — hellmini is an M5 Pro (24 GB, Command Line Tools 27.0
-  only, no Rust). The M5 tensor path and the sparse pool should run there, but the
-  engine's 16.3 GiB resident set does not fit beside the 14 GB CI pool, and the GPU
-  wired limit is the default. No Metal compiler is needed (shaders compile at
-  load), so for running benchmarks the laptop build can be copied there. For the
-  reproducibility check, Rust 1.95.0 will be installed user-level and the Command
-  Line Tools will be updated to 27.2 before G2a (Decision 3, P2 entry).
+  only, no Rust, at first look). The engine's 16.3 GiB resident set does not fit
+  beside the 14 GB CI pool, and the GPU wired limit is the default. No Metal
+  compiler is needed (shaders compile at load).
   *Source: `ssh hellmini sysctl/sw_vers/df`, 2026-11-28*
+- **✅ Verified** (spike) — Done in the first hellmini window (2026-11-28 05:00-05:06
+  PST): Command Line Tools were updated to 27.2.0.0.1792721180 (SDK 27.2,
+  ld-27106.1) and Rust 1.95.0 was installed user-level. With both hosts so pinned,
+  the build gave sha256 8a0cdf44... on the laptop and on hellmini. The laptop build
+  could not simply be copied there for benchmarks: the engine mapped the 16.28 GiB
+  weights as one buffer, and Metal's maxBufferLength there is 13.32 GiB. Splitting
+  the weights across buffers fixed that (bead 51cj), and windows 2 to 5 ran on the
+  split build. Since 2026-11-28 the work is laptop-only (Decision 3 as re-decided),
+  so G2a re-runs on the final P1 commit as two clean laptop builds.
+  *Source: 017-research-14; beads ijzg, 51cj*
 - **✅ Verified** (spike) — On hellmini (M5 Pro 24 GB), 2026-11-28, windows 2 to 5:
   the sparse pool answered 25 of 25 tasks at `iogpu.wired_limit_mb=20480`; at
   the default limit `inkling-ikv check` fails with Metal out-of-memory (code 8),
@@ -916,3 +923,4 @@ recommendation the draft carried; his choice is recorded as given (Decisions 11 
 - 2026-11-28: Amended (Sam): laptop-only. Decision 3, item 2, G2a, the P2 entry condition and Consequences now use two clean laptop builds instead of a hellmini rebuild; finding 017-research-16 added.
 - 2026-11-29: Amended (wording to match reviewed P1 code, Sam's standing grant). Sections changed: Context (The chat template (T)), Decision item 1 (renderer, prefix reuse), Approach P1 (G1a, G1b), Key discoveries, Deferred item 6 (Segments), Decisions (11 added). Finding 017-research-17.
 - 2026-11-29: Amended (P1 closed; Sam's standing grant to match reviewed code, and his P1 rulings). Sections changed: Decision item 1 (routes, threading, limits, output parsing, sampling, prefix reuse and request log, guards, flags, dependencies), Approach P1 (heading, results of G1b, G1c, G1d), Context (tool-result names), Key discoveries, Decisions (1, 12 added). Finding 017-research-18.
+- 2026-11-29: Wording (standing grant): Key discoveries records the first hellmini window from 017-research-14 (installs done, cross-host sha match, the single-buffer load failure fixed by bead 51cj) and drops the stale 'will be installed' and copy-for-benchmarks sentences; residual akqn (N3).
