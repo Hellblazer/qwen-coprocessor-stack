@@ -876,22 +876,24 @@ Gates:
 
 **P3: Battery (item 5).** Arm A uses effort 0.9, the template default that
 `gajx` ran under, so the comparison with run-013 isolates the runtime. Arm B,
-at effort 0.1, runs if A passes, or once if A fails (Decision 5). For
+at effort 0.1, runs whether or not A passed. Both arms run three repeats
+(Decision 5). Among the arms that pass G3a, the one with the lower median is the
+counting arm: its median is the one G3b, G3c and the pooling rule use, and the
+slot is served at its `--effort` after P3 (Sam, 2026-11-29, bead z33i). For
 each dispatch, record wall time, tool calls, prompt seconds, decode tok/s, peak
 context and rollbacks. Gates:
 
-- G3a, pass rate 9/9. Falsified at 8/9 or below: the stop applies after arm B
-  (if arm A failed and arm B also fails at 8/9 or below, stop, record, not
-  adopted).
-- G3b, speed. The median must be below 134 s, the best Inkling battery measured
+- G3a, pass rate 9/9. Falsified at 8/9 or below: the stop applies after both
+  arms have run (if neither arm reaches 9/9, stop, record, not adopted).
+- G3b, speed. The counting arm's median must be below 134 s, the best Inkling battery measured
   (bead `ssea`: Unsloth fork b12651-mix, Q4 + dspark), or the faster runtime
   bought nothing on the loop that matters. Falsified at or above 134 s.
-- G3c, SWE-bench trigger. At 9/9, a median at or below 67 s (half of 134 s, decided (Decision 7)
+- G3c, SWE-bench trigger. At 9/9, the counting arm's median at or below 67 s (half of 134 s, decided (Decision 7)
   as the "large gain" in Sam's earlier rule) triggers the gold-clean 25
   rerun under the existing protocol, compared with `gajx`'s 15/25. Above 67 s,
   no SWE-bench run.
-- Pooling follows Decision 6: `pin_only` stays unless 9/9 at a median within 1.5x of
-  Coder-Next MLX (about 47 s), then pooled with `roles: ["code"]`.
+- Pooling follows Decision 6: `pin_only` stays unless 9/9 at a counting-arm median
+  within 1.5x of Coder-Next MLX (about 47 s), then pooled with `roles: ["code"]`.
 
 **P4 (`.ikv` segment cache): deferred by Sam on 2026-11-28 (gate round 1, finding S7). Entry conditions and gates are in the Deferred section.**
 
@@ -1096,10 +1098,15 @@ whether the model ever emits `<|content_invoke_tool_text|>`.
   08:25, on Sam's go). The live plist keeps `INKLING_ENABLED=1` and
   `INKLING_MANIFEST_ID=erisinky@234938483af0`, and `rm` of the off-file serves
   it. `coder-mac.off` stays in place, as it has been since 2026-10-14.
+- For P3 the off-file is removed, and inkling-mac is left serving after the
+  battery (Sam, bead gj36.4 note, 2026-11-29). It stays `pin_only`, at the
+  counting arm's `--effort` (Decision 5).
 
 ## Deferred: .ikv segment reuse (P4)
 
 Deferred by Sam on 2026-11-28 (gate round 1, finding S7). P4 starts only when both hold: P3 has passed (G3a and G3b), and a design exists for a stitching repair (for example selective recompute of cross-file tokens) that is expected to meet G4e. On 2026-11-28 the unrepaired stitch scored 17/25 (K3V2) and 19/25 (KV4) against 25/25 for full prefill (Key discoveries), so G4e cannot pass without one. The fork `Hellblazer/inkling-ikv` already exists and is kept; nothing else for P4 is built or allowlisted before entry.
+
+Sam decided on 2026-11-29 (bead gj36.5 note): design now, build after P3. The stitching-repair design (selective recompute of cross-file tokens) and the P4 planning start now, in parallel with P3. P4 is built only after G3a and G3b pass, as the entry condition above says; if P3 fails, P4 stops at the design. The entry conditions and the gates G4a to G4e are unchanged.
 
 At P4 entry the server gains a `SegmentSource` hook (a trait with a no-op default) so that cached segments can be supplied without forking the server.
 
@@ -1208,18 +1215,26 @@ recommendation the draft carried; his choice is recorded as given (Decisions 11 
    `Hellblazer/erisinky` now and `Hellblazer/inkling-ikv` at P4 entry (amended
    2026-11-28 by Decision 10); trust tier `self-built`; reason of record: this
    RDR.
-5. **Effort for agentic requests:** P3 arm A at 0.9; arm B at 0.1 only if A
-   passes, or once if A fails.
+5. **Effort for agentic requests:** P3 arm A at 0.9 and arm B at 0.1, both
+   with three repeats, whether or not A passes. Among the arms that pass G3a
+   (9/9), the one with the lower median is the counting arm for G3b, G3c and the
+   pooling rule. After P3 the slot is served at that arm's `--effort`. (Sam,
+   2026-11-29, "Faster passing arm", bead z33i, residual FC2; this replaces "arm
+   B at 0.1 only if A passes, or once if A fails".)
 6. **Pool policy after P3:** stays `pin_only` unless the battery is 9/9 at a
-   median within 1.5x of Coder-Next MLX (about 47 s); then pooled with
-   `roles: ["code"]`, and coexistence with coder-mac is decided at that point.
-7. **SWE-bench trigger:** a battery median at or below 67 s at 9/9.
+   counting-arm median (Decision 5) within 1.5x of Coder-Next MLX (about 47 s);
+   then pooled with `roles: ["code"]`, and coexistence with coder-mac is decided
+   at that point.
+7. **SWE-bench trigger:** a counting-arm median (Decision 5) at or below 67 s at
+   9/9.
 8. **Baseline:** 134 s from bead `ssea`; 153 s (`gajx`) kept for reference.
 9. **P4 gates:** tightened. G4a is measured at mount offsets 8K, 32K and 100K;
    G4e (task parity, at least 24/25 against raw 25/25) is added. G4b-G4d stand.
 10. **P4 scope:** deferred within this RDR (2026-11-28, after gate round 1
     finding S7). Entry conditions and the gate text are under Deferred:
-    .ikv segment reuse (P4); Decision 9's tightened gates apply there.
+    .ikv segment reuse (P4); Decision 9's tightened gates apply there. Sam
+    decided on 2026-11-29 (bead gj36.5 note) to design P4 now and build it only
+    after G3a and G3b pass; the entry conditions and gates do not change.
 11. **P1 renderer rules (Sam, 2026-11-28, on review A and critique A of the P1
     code; beads gj36.2.7, gj36.2.8):**
     - JSON numbers keep their source text and print as Python does, so no value
@@ -1259,3 +1274,4 @@ recommendation the draft carried; his choice is recorded as given (Decisions 11 
 - 2026-11-29: Amended (wording to match the reviewed P2 code, Sam's standing grant 3; PRs #171 to #177 and #179 in this repo and erisinky PR #7). Sections changed: Decision item 1 (`/health` counters, request log), items 2, 3 and 4, Bright line, Approach P2 (status, G2a, G2b, G2e, G2f), Consequences (memory figure). Carries residual dogv (S2, S6, RUSTFLAGS comparison, add-source-build inputs) and Sam's answer to ask g2e-side-requests (option a). Extended after PR #179 (bead mfe3): Sam chose to gate adoption, so item 3, the Bright line and G2b describe the adopt gate.
 - 2026-11-29: Amended (wording to match the P2 critique and its fixes, PR #180, bead gj36.3.9; Sam's standing grant 3 and his ask inkling-foreign-listener, option a). Sections changed: Status, Context (rust-toolchain), Bright line (scoped to what the keepalive launches and adopts; foreign listener alerted, not gated), item 2 (what `validate` and `check-path --verify-sha256` check, rustc pin, distinct remap targets), item 3 (foreign listener, ctime stale check, backend entry not yet written), Approach G2a (result: passed on `234938483af0`), G2b (one REFUSING line per cause, ctime).
 - 2026-11-29: Amended (P2 closed; Sam's standing grant 3). Sections changed: Status, Approach P2 (heading, results of G2b to G2f), Decision item 3 (`INKLING_ENABLED` default, backend entry written, memory figure), Consequences (G2f swap figure, reload and off-file facts). Bead gj36.3 and its children gj36.3.1 to gj36.3.17.
+- 2026-11-29: Amended (Sam's answers of 2026-11-29; standing grant 3 for the wording). Bead z33i (FC2, "Faster passing arm"): both P3 arms run three repeats, the faster passing arm is the counting arm for G3b, G3c and the pooling rule, and the slot is served at its `--effort`. Sections changed: Approach P3 (paragraph, G3a, G3b, G3c, pooling), Decisions 5, 6, 7. Bead gj36.5: P4 is designed now and built only after G3a and G3b pass (Deferred, Decision 10; gates unchanged). Bead gj36.4: inkling-mac stays serving after P3 (Consequences).
