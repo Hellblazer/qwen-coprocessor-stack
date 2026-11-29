@@ -7090,6 +7090,240 @@
           "size": 635801416
         }
       ]
+    },
+    {
+      "id": "llama.cpp@b12649-xcframework",
+      "kind": "runtime",
+      "status": "verified",
+      "source": {
+        "host": "github",
+        "repo": "ggml-org/llama.cpp",
+        "revision": "b12649",
+        "asset": "llama-b12649-xcframework.zip",
+        "url": "https://github.com/ggml-org/llama.cpp/releases/download/b12649/llama-b12649-xcframework.zip"
+      },
+      "format": "zip",
+      "trust_tier": "origin",
+      "quantized_by": null,
+      "remote_code_files": [],
+      "remote_code_present": false,
+      "files": [
+        {
+          "path": "zip:llama-b12649-xcframework.zip",
+          "sha256": "75e55935db538e8319ef0ca91ca1835cab8509bfc9c12029d0c900fb706e1809",
+          "size": 72005946
+        },
+        {
+          "path": "build-apple/llama.xcframework/macos-arm64_x86_64/llama.framework/Resources",
+          "sha256": "59991b51b8ee15b59f07ec45942957a4ce90494257766964f5df60b7c7998e42",
+          "size": 26
+        },
+        {
+          "path": "build-apple/llama.xcframework/macos-arm64_x86_64/llama.framework/Versions/A/Resources/Info.plist",
+          "sha256": "518c9cbaa95bfa21f2acad01fe1d29bd8a6bdfd797021a2b39de3c5145b48ac0",
+          "size": 963
+        },
+        {
+          "path": "build-apple/llama.xcframework/macos-arm64_x86_64/llama.framework/Versions/A/Headers/mtmd.h",
+          "sha256": "1dc938cd32f21e38c7c3f0b51ab7a70e5c6e0054590c814eb508bad4c5cc6da8",
+          "size": 33458
+        },
+        {
+          "path": "build-apple/llama.xcframework/macos-arm64_x86_64/llama.framework/Versions/A/Headers/ggml-blas.h",
+          "sha256": "e76cb8594dc9866d99e7d63191b9fff6ab8b50244b4a28ce3af0f962964a6b5b",
+          "size": 586
+        },
+        {
+          "path": "build-apple/llama.xcframework/macos-arm64_x86_64/llama.framework/Versions/A/Headers/ggml-backend.h",
+          "sha256": "34464da4b46314c710cd634626578c6f2a6811431d41eddaf5e8aa77082fea2a",
+          "size": 29047
+        },
+        {
+          "path": "build-apple/llama.xcframework/macos-arm64_x86_64/llama.framework/Versions/A/Headers/ggml-alloc.h",
+          "sha256": "d114067f9099c4a0e2bbc0625c676d4894d9cf0ea27168ee072c7de0e71bb51d",
+          "size": 3689
+        },
+        {
+          "path": "build-apple/llama.xcframework/macos-arm64_x86_64/llama.framework/Versions/A/Headers/mtmd-helper.h",
+          "sha256": "be910287889be06749c4b836acdac369473661421a15c0120d3cb018197c3d10",
+          "size": 26453
+        },
+        {
+          "path": "build-apple/llama.xcframework/macos-arm64_x86_64/llama.framework/Versions/A/Headers/ggml-opt.h",
+          "sha256": "3586de1bc8a934b5c72339e2b6937b0641e8f149b512231e666f67de0736eea2",
+          "size": 14040
+        },
+        {
+          "path": "build-apple/llama.xcframework/macos-arm64_x86_64/llama.framework/Versions/A/Headers/llama.h",
+          "sha256": "81de282d3c3a6e74f876c5954749efc9aabd3dd3fd3014479d5194cb4381298b",
+          "size": 91068
+        },
+        {
+          "path": "build-apple/llama.xcframework/macos-arm64_x86_64/llama.framework/Versions/A/Headers/ggml-metal.h",
+          "sha256": "322f36cd30f3e9e7aad7b5b9bc63078012fd0b7706ac4e24f5721b604f3d8980",
+          "size": 2141
+        },
+        {
+          "path": "build-apple/llama.xcframework/macos-arm64_x86_64/llama.framework/Versions/A/Headers/ggml-cpu.h",
+          "sha256": "316279e004cdeb8e6ef78599acb602bf79a8abdf897fed9fd1914808c1518c6e",
+          "size": 7753
+        },
+        {
+          "path": "build-apple/llama.xcframework/macos-arm64_x86_64/llama.framework/Versions/A/Headers/gguf.h",
+          "sha256": "e56714aab702e5ce62ee587a409643c08f7e93e8fbb77f48ef7cc85075f96fa4",
+          "size": 11355
+        },
+        {
+          "path": "build-apple/llama.xcframework/macos-arm64_x86_64/llama.framework/Versions/A/Headers/ggml.h",
+          "sha256": "9ba0f37a0484427e7c211d07f37adaa031598814b973a36a313d201fe260f3f4",
+          "size": 109540
+        },
+        {
+          "path": "build-apple/llama.xcframework/macos-arm64_x86_64/llama.framework/Versions/A/Modules/module.modulemap",
+          "sha256": "b5651903a342dc59fb4fe16ff9cc82ba4d08fdb142458aeacf516e7c31c15f15",
+          "size": 171
+        },
+        {
+          "path": "build-apple/llama.xcframework/macos-arm64_x86_64/llama.framework/Versions/A/llama",
+          "sha256": "a8178e0494825802a5fef591bf44bfc320e1470ed0f1d4bd763fe233bd6ec34d",
+          "size": 27684992
+        },
+        {
+          "path": "build-apple/llama.xcframework/macos-arm64_x86_64/llama.framework/Versions/Current",
+          "sha256": "559aead08264d5795d3909718cdd05abd49572e84fe55590eef31a88a08fdffd",
+          "size": 1
+        },
+        {
+          "path": "build-apple/llama.xcframework/macos-arm64_x86_64/llama.framework/Headers",
+          "sha256": "2e7459ad2a0fe8f04a961c353c2c65f76a7081836ad76265c47e0cc08ed0a737",
+          "size": 24
+        },
+        {
+          "path": "build-apple/llama.xcframework/macos-arm64_x86_64/llama.framework/Modules",
+          "sha256": "5654ed24a88b2873ef353738bc450794670107f7d13295c2e63f6affd4eb2fd8",
+          "size": 24
+        },
+        {
+          "path": "build-apple/llama.xcframework/macos-arm64_x86_64/llama.framework/llama",
+          "sha256": "a3a839475b67c1afe071aaa394690cb865079ee4434ef77191d2ffd32036f347",
+          "size": 22
+        },
+        {
+          "path": "build-apple/llama.xcframework/macos-arm64_x86_64/dSYMs/llama.dSYM/Contents/Resources/Relocations/aarch64/llama.yml",
+          "sha256": "f684c0c33093d37e9a734d8648f5ed0bf977aa3def27242e3e73a79d62e58f6d",
+          "size": 2917392
+        },
+        {
+          "path": "build-apple/llama.xcframework/macos-arm64_x86_64/dSYMs/llama.dSYM/Contents/Resources/Relocations/x86_64/llama.yml",
+          "sha256": "513813959a39c561226040dc31c231d9a02115b528735993e16eb7cb126f5d40",
+          "size": 2435048
+        },
+        {
+          "path": "build-apple/llama.xcframework/macos-arm64_x86_64/dSYMs/llama.dSYM/Contents/Resources/DWARF/llama",
+          "sha256": "82cac97d754f469d6cb752d6c0c556aa461e136098e8c0939bc3d71623aea211",
+          "size": 138402850
+        },
+        {
+          "path": "build-apple/llama.xcframework/macos-arm64_x86_64/dSYMs/llama.dSYM/Contents/Info.plist",
+          "sha256": "38bdcf5d89137b45e9165ac8c8b63c444e2c4953fb019ab2df1872d7abe2ea56",
+          "size": 643
+        },
+        {
+          "path": "build-apple/llama.xcframework/ios-arm64/llama.framework/Headers/mtmd.h",
+          "sha256": "1dc938cd32f21e38c7c3f0b51ab7a70e5c6e0054590c814eb508bad4c5cc6da8",
+          "size": 33458
+        },
+        {
+          "path": "build-apple/llama.xcframework/ios-arm64/llama.framework/Headers/ggml-blas.h",
+          "sha256": "e76cb8594dc9866d99e7d63191b9fff6ab8b50244b4a28ce3af0f962964a6b5b",
+          "size": 586
+        },
+        {
+          "path": "build-apple/llama.xcframework/ios-arm64/llama.framework/Headers/ggml-backend.h",
+          "sha256": "34464da4b46314c710cd634626578c6f2a6811431d41eddaf5e8aa77082fea2a",
+          "size": 29047
+        },
+        {
+          "path": "build-apple/llama.xcframework/ios-arm64/llama.framework/Headers/ggml-alloc.h",
+          "sha256": "d114067f9099c4a0e2bbc0625c676d4894d9cf0ea27168ee072c7de0e71bb51d",
+          "size": 3689
+        },
+        {
+          "path": "build-apple/llama.xcframework/ios-arm64/llama.framework/Headers/mtmd-helper.h",
+          "sha256": "be910287889be06749c4b836acdac369473661421a15c0120d3cb018197c3d10",
+          "size": 26453
+        },
+        {
+          "path": "build-apple/llama.xcframework/ios-arm64/llama.framework/Headers/ggml-opt.h",
+          "sha256": "3586de1bc8a934b5c72339e2b6937b0641e8f149b512231e666f67de0736eea2",
+          "size": 14040
+        },
+        {
+          "path": "build-apple/llama.xcframework/ios-arm64/llama.framework/Headers/llama.h",
+          "sha256": "81de282d3c3a6e74f876c5954749efc9aabd3dd3fd3014479d5194cb4381298b",
+          "size": 91068
+        },
+        {
+          "path": "build-apple/llama.xcframework/ios-arm64/llama.framework/Headers/ggml-metal.h",
+          "sha256": "322f36cd30f3e9e7aad7b5b9bc63078012fd0b7706ac4e24f5721b604f3d8980",
+          "size": 2141
+        },
+        {
+          "path": "build-apple/llama.xcframework/ios-arm64/llama.framework/Headers/ggml-cpu.h",
+          "sha256": "316279e004cdeb8e6ef78599acb602bf79a8abdf897fed9fd1914808c1518c6e",
+          "size": 7753
+        },
+        {
+          "path": "build-apple/llama.xcframework/ios-arm64/llama.framework/Headers/gguf.h",
+          "sha256": "e56714aab702e5ce62ee587a409643c08f7e93e8fbb77f48ef7cc85075f96fa4",
+          "size": 11355
+        },
+        {
+          "path": "build-apple/llama.xcframework/ios-arm64/llama.framework/Headers/ggml.h",
+          "sha256": "9ba0f37a0484427e7c211d07f37adaa031598814b973a36a313d201fe260f3f4",
+          "size": 109540
+        },
+        {
+          "path": "build-apple/llama.xcframework/ios-arm64/llama.framework/Modules/module.modulemap",
+          "sha256": "b5651903a342dc59fb4fe16ff9cc82ba4d08fdb142458aeacf516e7c31c15f15",
+          "size": 171
+        },
+        {
+          "path": "build-apple/llama.xcframework/ios-arm64/llama.framework/Info.plist",
+          "sha256": "d0100019d260cc910a6032801ec3b4c9e402c6a49d8fdf48c82a5c12004b1740",
+          "size": 1081
+        },
+        {
+          "path": "build-apple/llama.xcframework/ios-arm64/llama.framework/llama",
+          "sha256": "42b9d336b43a358f9d7dc21c4023b3666af15c3727ffdb41ffcc5915e436f9ba",
+          "size": 13276520
+        },
+        {
+          "path": "build-apple/llama.xcframework/ios-arm64/dSYMs/llama.dSYM/Contents/Resources/Relocations/aarch64/llama.yml",
+          "sha256": "1217ea48833c1c9755db2da215d023f6b87c4f672d2724c49def94febf8cb2c4",
+          "size": 2922386
+        },
+        {
+          "path": "build-apple/llama.xcframework/ios-arm64/dSYMs/llama.dSYM/Contents/Resources/DWARF/llama",
+          "sha256": "b8bb205ac97691b66fa4df4c6b36bc02abf7380f23087d6e0700ec649c8d03d4",
+          "size": 68540687
+        },
+        {
+          "path": "build-apple/llama.xcframework/ios-arm64/dSYMs/llama.dSYM/Contents/Info.plist",
+          "sha256": "38bdcf5d89137b45e9165ac8c8b63c444e2c4953fb019ab2df1872d7abe2ea56",
+          "size": 643
+        },
+        {
+          "path": "build-apple/llama.xcframework/Info.plist",
+          "sha256": "dbc9374459536f5341f39ef9ae14dbe8265d67114b95832ff260cc43675d9569",
+          "size": 1222
+        }
+      ],
+      "verified_on": [
+        "mac"
+      ],
+      "verified_at": "2026-11-29T03:04:32Z",
+      "notes": "Headers-only use (bead z5od, RDR-017 FC1): public headers for building tools/ref_logits.cpp against the manifested llama.cpp@b12649-macos-arm64 dylibs; build the dumper from these headers and link that entry's libllama/libggml dylibs, not the framework binary. Headers: build-apple/llama.xcframework/macos-arm64_x86_64/llama.framework/Versions/A/Headers/{llama.h,ggml.h,ggml-cpu.h,ggml-backend.h,ggml-opt.h,ggml-alloc.h,gguf.h,ggml-blas.h,ggml-metal.h,mtmd.h,mtmd-helper.h}. Checked 2026-11-29: all 240 llama_* functions declared in llama.h are exported by the manifested b12649 libllama.1.0.0.dylib and vice versa; llama.h carries the batch_ext/llama_process API ref_logits uses."
     }
   ]
 }
