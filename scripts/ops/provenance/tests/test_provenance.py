@@ -4120,12 +4120,28 @@ class RustflagsNormalizeTests(unittest.TestCase):
         norm = prov.normalize_rustflags("--remap-path-prefix=/Users/a=b/wt=/build/erisinky")
         self.assertEqual(norm.remap_targets, ("/build/erisinky",))
 
-    def test_split_is_on_whitespace_only_like_cargo(self) -> None:
-        # cargo splits RUSTFLAGS on whitespace and does no quote handling, so any run of
-        # spaces, tabs or newlines separates tokens and nothing else does.
-        norm = prov.normalize_rustflags("  --remap-path-prefix=/a=/build/erisinky\t-C   link-arg=-Wl,-S\n")
-        self.assertEqual(norm.remap_targets, ("/build/erisinky",))
-        self.assertEqual(norm.link_args, ("-Wl,-S",))
+    def test_split_is_on_the_space_character_only_like_cargo(self) -> None:
+        # cargo 1.95.0 splits RUSTFLAGS on the ASCII space and nothing else. Runs of spaces, and
+        # leading or trailing ones, give the same tokens as single spaces.
+        single = prov.normalize_rustflags("--remap-path-prefix=/a=/build/erisinky -C link-arg=-Wl,-S")
+        spaced = prov.normalize_rustflags("  --remap-path-prefix=/a=/build/erisinky   -C  link-arg=-Wl,-S  ")
+        self.assertEqual(spaced, single)
+        self.assertEqual(single.remap_targets, ("/build/erisinky",))
+        self.assertEqual(single.link_args, ("-Wl,-S",))
+
+    def test_other_whitespace_and_control_characters_are_refused_and_named(self) -> None:
+        # Cargo does not split on these, so rustc would get one argument that holds them: nothing
+        # remapped, nothing stripped. Tab, newline, CR, VT, FF, US, NUL, DEL, NBSP, em space.
+        for sep in ("\t", "\n", "\r", "\x0b", "\x0c", "\x1f", "\x00", "\x7f", "\xa0", "\u2003"):
+            with self.subTest(sep=sep):
+                with self.assertRaises(prov.ProvenanceError) as cm:
+                    prov.normalize_rustflags(f"--remap-path-prefix=/a=/build/erisinky{sep}-C link-arg=-Wl,-S")
+                self.assertIn(repr(f"--remap-path-prefix=/a=/build/erisinky{sep}-C"), str(cm.exception))
+                self.assertIn("whitespace or control character", str(cm.exception))
+
+    def test_trailing_newline_is_refused(self) -> None:
+        with self.assertRaises(prov.ProvenanceError):
+            prov.normalize_rustflags("--remap-path-prefix=/a=/build/erisinky -C link-arg=-Wl,-S\n")
 
     def test_codegen_spellings_are_equivalent(self) -> None:
         self.assertEqual(prov.normalize_rustflags("-Clink-arg=-Wl,-S"), prov.normalize_rustflags("-C link-arg=-Wl,-S"))
@@ -4621,6 +4637,21 @@ class SourceBuildTests(ProvenanceTestCase):
         flags = "--remap-path-prefix='/a=/build/erisinky' --remap-path-prefix='/h=/cargo' -C link-arg='-Wl,-S'"
         text = self.assertRefuses("quote or backslash", facts=self.facts(rustflags=flags))
         self.assertIn("'/a=/build/erisinky'", text)
+
+    def test_rustflags_not_separated_by_spaces_refused_through_the_command(self) -> None:
+        # The round-2 blocker: cargo does not split on these, so a build with such RUSTFLAGS was
+        # neither remapped nor stripped, yet the text parsed as if it had been.
+        cases = {
+            "tab": self.FLAGS.replace(" ", "\t"),
+            "newline": self.FLAGS.replace(" ", "\n"),
+            "unit separator": self.FLAGS.replace(" ", "\x1f"),
+            "no-break space": self.FLAGS.replace(" ", "\xa0"),
+            "tab inside -C<TAB>link-arg": self.FLAGS.replace("-C link-arg", "-C\tlink-arg"),
+            "trailing newline": self.FLAGS + "\n",
+        }
+        for name, flags in cases.items():
+            with self.subTest(case=name):
+                self.assertRefuses("whitespace or control character", facts=self.facts(rustflags=flags))
 
     def test_backslash_in_rustflags_refused(self) -> None:
         flags = self.FLAGS.replace("/Users/fixture/wt", "/Users/fixture\\ wt")

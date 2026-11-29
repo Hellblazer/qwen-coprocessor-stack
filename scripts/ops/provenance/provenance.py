@@ -38,6 +38,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import tarfile
+import unicodedata
 import zipfile
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
@@ -1786,8 +1787,8 @@ class RustflagsNorm(NamedTuple):
 def normalize_rustflags(text: str) -> RustflagsNorm:
     """Reduce a RUSTFLAGS string to (remap targets, link args, other flags); raise on a malformed one.
 
-    Splits on whitespace the way cargo does (no quote or escape handling; a token holding a quote or
-    a backslash is refused). Accepts `--remap-path-prefix=FROM=TO` and `--remap-path-prefix FROM=TO`,
+    Splits on the ASCII space only, the way cargo does (no quote or escape handling; a token holding
+    any other whitespace or control character, a quote or a backslash is refused). Accepts `--remap-path-prefix=FROM=TO` and `--remap-path-prefix FROM=TO`,
     and `-C link-arg=X` and `-Clink-arg=X`. FROM is a host path (it may hold `=`), so each remap
     splits on the LAST `=`.
     """
@@ -1797,15 +1798,23 @@ def normalize_rustflags(text: str) -> RustflagsNorm:
             "Sanctioned next step: rebuild with the pinned RUSTFLAGS and re-run build-facts.sh."
         )
 
-    # cargo splits RUSTFLAGS on whitespace and does no quote or escape handling: `'-Wl,-S'` reaches
-    # the linker with its quotes. So a quote or backslash is never read as shell would read it; it
-    # means the build was not what the text looks like, and the token is refused by name.
-    toks = text.split()
+    # cargo (1.95.0, measured) splits RUSTFLAGS on the ASCII space character and nothing else, and
+    # does no quote or escape handling: `'-Wl,-S'` reaches the linker with its quotes, and flags
+    # joined by a tab reach rustc as ONE argument, so nothing is remapped or stripped. A text that
+    # parses here differently from how cargo splits it would record a build that did not happen.
+    # So split on ' ' only (empty tokens from runs of spaces are dropped) and refuse, by name, any
+    # token holding a whitespace or control character, a quote or a backslash.
+    toks = [t for t in text.split(" ") if t]
     for tok in toks:
+        if any(c.isspace() or unicodedata.category(c) == "Cc" for c in tok):
+            raise bad(
+                f"token {tok!r} contains a whitespace or control character other than the space; "
+                "cargo splits RUSTFLAGS on the space character only, so rustc would receive it as part of one argument"
+            )
         if any(c in tok for c in "'\"\\"):
             raise bad(
                 f"token {tok!r} contains a quote or backslash, which cargo passes through literally "
-                "(it splits RUSTFLAGS on whitespace only)"
+                "(it does no quote or escape handling)"
             )
     remaps: list[str] = []
     links: list[str] = []

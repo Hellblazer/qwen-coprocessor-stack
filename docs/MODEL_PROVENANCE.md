@@ -335,9 +335,10 @@ a refusal that needs the network comes last:
    `release: 1.95.0` line (so a nightly of that number is refused).
 9. `rustflags` has exactly these remap targets, `/build/erisinky` and `/cargo`
    (each may repeat), and exactly this link arg, `-C link-arg=-Wl,-S`. A third
-   remap target, another link arg, any other flag, or a token holding a quote or
-   backslash is refused: the entry has no field for them, and recording a build
-   whose flags it cannot state would make the entry untrue.
+   remap target, another link arg, any other flag, or a token holding a quote, a
+   backslash or any whitespace or control character but the space is refused:
+   the entry has no field for them, and recording a build whose flags it cannot
+   state would make the entry untrue.
 10. `target_dir` is `/tmp/erisinky-build/target`.
 11. The facts' `erisinky_commit` (what the build baked in) is `--commit`.
 12. The facts' `binary.sha256` and `binary.size` are those of `--binary`.
@@ -359,9 +360,13 @@ a refusal that needs the network comes last:
     meanwhile, nothing is written and the other change stays.
 
 RUSTFLAGS are compared by meaning, never as a string. The string is split on
-whitespace the way cargo splits it, with no quote or escape handling: cargo
-passes `'-Wl,-S'` to the linker with its quotes, so a quoted flag is not the
-flag it looks like and is refused by name. `--remap-path-prefix=FROM=TO` and `--remap-path-prefix FROM=TO`
+the ASCII space character only, the way cargo 1.95.0 splits it (measured: flags
+joined by a tab reach rustc as one argument, so nothing is remapped or
+stripped), and runs of spaces collapse. There is no quote or escape handling:
+cargo passes `'-Wl,-S'` to the linker with its quotes. A token holding a tab,
+newline or any other whitespace or control character, a no-break space, a quote
+or a backslash is therefore not the flag it looks like and is refused by name.
+`--remap-path-prefix=FROM=TO` and `--remap-path-prefix FROM=TO`
 are both read, each split on the last `=`; `-C link-arg=X` and `-Clink-arg=X`
 likewise. The FROM sides are host paths and are dropped, so two builds whose
 checkouts are in different places have the same remap targets and compare equal.
