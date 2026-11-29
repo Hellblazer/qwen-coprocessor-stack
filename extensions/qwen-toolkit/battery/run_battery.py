@@ -431,6 +431,7 @@ def dispatch_via_driver(
     tsx_bin: Path = TSX_BIN,
     driver_ts: Path = DRIVER_TS,
     max_output_tokens: int = DEFAULT_MAX_OUTPUT_TOKENS,
+    backend: str | None = None,
     extra_timeout_s: float = DRIVER_TIMEOUT_SLACK_S,
     popen_factory: PopenFactory = subprocess.Popen,
     killpg: KillpgFn = os.killpg,
@@ -459,6 +460,10 @@ def dispatch_via_driver(
     }
     if task.family is not None:
         envelope["family"] = task.family
+    if backend is not None:
+        # driver.ts forwards this as opts.backend, so the spawn goes to this
+        # backend and no other (RDR-017 P3: inkling-mac only).
+        envelope["backend"] = backend
 
     timeout_s = (task.timeout_ms / 1000.0) + extra_timeout_s
     proc = popen_factory(
@@ -513,6 +518,17 @@ def dispatch_via_driver(
     )
 
 
+def make_dispatch_fn(
+    *, max_output_tokens: int = DEFAULT_MAX_OUTPUT_TOKENS, backend: str | None = None, **dispatch_kwargs
+) -> DispatchFn:
+    """The production ``dispatch_fn``: ``dispatch_via_driver`` with the run's settings bound."""
+
+    def dispatch_fn(task: TaskSpec, tree: Path, arm: str) -> DispatchOutcome:
+        return dispatch_via_driver(task, tree, arm, max_output_tokens=max_output_tokens, backend=backend, **dispatch_kwargs)
+
+    return dispatch_fn
+
+
 # ── one task/arm/repetition ──────────────────────────────────────────────
 
 
@@ -546,6 +562,16 @@ class RunRow:
     # VERIFY_DIAGNOSTICS line). None for fixtures whose verify prints
     # nothing meaningful; never required.
     verify_stdout: str | None = None
+    # Wall-clock window of the dispatch, epoch milliseconds (RDR-017 P3, bead
+    # gj36.4.2). The serve-openai request log has no session id; its lines carry
+    # `ts`, and scripts/erisinky/battery_metrics.py ties a line to the row whose
+    # window holds it. Verify time is outside the window. None only for a row built
+    # by hand.
+    started_at_ms: int | None = None
+    ended_at_ms: int | None = None
+    # The backend that actually served the dispatch, echoed from the driver's
+    # `chosen_backend`. None when a stub dispatch did not say.
+    chosen_backend: str | None = None
 
 
 VERIFY_STDOUT_MAX_CHARS = 2000
@@ -564,15 +590,33 @@ def run_row_to_dict(r: RunRow) -> dict:
         "error": r.error,
         "resolved_extensions": r.resolved_extensions,
         "verify_stdout": r.verify_stdout,
+        "started_at_ms": r.started_at_ms,
+        "ended_at_ms": r.ended_at_ms,
+        "chosen_backend": r.chosen_backend,
     }
 
 
-def run_one(task: TaskSpec, arm: str, repetition: int, work_root: Path, dispatch_fn: DispatchFn) -> RunRow:
-    """One materialize -> dispatch -> verify cycle. A fresh tree every time."""
+def _wall_clock_ms() -> int:
+    return int(time.time() * 1000)
+
+
+def run_one(
+    task: TaskSpec,
+    arm: str,
+    repetition: int,
+    work_root: Path,
+    dispatch_fn: DispatchFn,
+    clock_ms: Callable[[], int] = _wall_clock_ms,
+) -> RunRow:
+    """One materialize -> dispatch -> verify cycle. A fresh tree every time.
+
+    ``clock_ms`` stamps the window around ``dispatch_fn`` only (see RunRow)."""
     tree = work_root / task.name / arm / f"rep-{repetition:02d}"
     materialize_tree(task, tree)
 
+    started_at_ms = clock_ms()
     outcome = dispatch_fn(task, tree, arm)
+    ended_at_ms = clock_ms()
 
     # Unconditional: verify's exit code is read regardless of `outcome.ok`.
     # This IS the "grader decides, never the model" invariant -- there is
@@ -582,6 +626,7 @@ def run_one(task: TaskSpec, arm: str, repetition: int, work_root: Path, dispatch
 
     resolved_extensions = outcome.raw.get("resolved_extensions") if outcome.raw else None
     verify_stdout_trimmed = verify_stdout[:VERIFY_STDOUT_MAX_CHARS] if verify_stdout else None
+    chosen_backend = outcome.raw.get("chosen_backend") if outcome.raw else None
 
     return RunRow(
         task=task.name,
@@ -595,6 +640,9 @@ def run_one(task: TaskSpec, arm: str, repetition: int, work_root: Path, dispatch
         error=outcome.error,
         resolved_extensions=resolved_extensions,
         verify_stdout=verify_stdout_trimmed,
+        started_at_ms=started_at_ms,
+        ended_at_ms=ended_at_ms,
+        chosen_backend=chosen_backend,
     )
 
 
@@ -780,6 +828,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--out", type=Path, default=None)
     parser.add_argument("--max-output-tokens", type=int, default=DEFAULT_MAX_OUTPUT_TOKENS)
     parser.add_argument(
+        "--backend",
+        default=None,
+        help="Pin every dispatch to this backend id (sent as opts.backend). Without it the supervisor picks by its usual routing.",
+    )
+    parser.add_argument(
         "--health-url",
         default=None,
         help="URL checked (HTTP GET, expect 200) before every dispatch; the run stops immediately on the first failure. Recommended for --dispatch against a live production box (bead 3su.10).",
@@ -818,8 +871,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
         arms = [a.strip() for a in args.arms.split(",") if a.strip()]
 
-        def dispatch_fn(task: TaskSpec, tree: Path, arm: str) -> DispatchOutcome:
-            return dispatch_via_driver(task, tree, arm, max_output_tokens=args.max_output_tokens)
+        dispatch_fn = make_dispatch_fn(max_output_tokens=args.max_output_tokens, backend=args.backend)
 
         health_check_fn = make_url_health_check(args.health_url) if args.health_url else None
 

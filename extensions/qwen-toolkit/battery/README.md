@@ -19,6 +19,9 @@ verbatim plus one additional optional field:
   `cwd` is only for ad hoc/manual driver invocation; the inner session
   then runs wherever it defaults to (`process.cwd()`), which is never
   what a real battery run wants.
+- **`backend`** (string, optional; RDR-017 P3) -- pins the spawn to this
+  backend id (`opts.backend`). `run_battery.py --backend ID` sets it on
+  every dispatch. `write_authority: true` stays unconditional.
 
 The driver also takes one CLI flag, `--arm toolkit|control`, selecting
 which `opts.extensions.only` to dispatch with (see driver.ts's header
@@ -81,6 +84,13 @@ real `resolveExtensions()` result -- never hand-derived from the arm) and
 chars) -- a fixture's `verify` can print diagnostics beyond bare
 pass/fail (see fixture 002 below: line-count and scope-check detail on
 every run, not only a failing one).
+
+Rows also carry `started_at_ms` / `ended_at_ms` (wall-clock epoch
+milliseconds around the dispatch, verify excluded) and `chosen_backend`
+(the driver's echo of the backend that served it). The window is how
+`scripts/erisinky/battery_metrics.py` ties a dispatch to the lines of an
+`inkling serve-openai` request log, which has no session id; see that
+file's docstring and `scripts/erisinky/run-battery-inkling.sh`.
 
 ## `{task_dir}` placeholder (bead 3su.11 addendum)
 

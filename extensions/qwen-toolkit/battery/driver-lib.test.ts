@@ -197,6 +197,31 @@ describe("buildSpawnOpts", () => {
     const specWithCap = parseTaskSpec(JSON.stringify({ ...JSON.parse(VALID_SPEC), max_output_tokens: 16384 }));
     expect(buildSpawnOpts(specWithCap, "toolkit").max_output_tokens).toBe(16384);
   });
+
+  it("omits backend entirely when the spec has none", () => {
+    expect("backend" in buildSpawnOpts(baseSpec, "control")).toBe(false);
+  });
+
+  it("pins opts.backend when the spec carries one (RDR-017 P3: inkling-mac only), keeping write_authority", () => {
+    const pinned = parseTaskSpec(JSON.stringify({ ...JSON.parse(VALID_SPEC), backend: "inkling-mac" }));
+    const opts = buildSpawnOpts(pinned, "control");
+    expect(opts.backend).toBe("inkling-mac");
+    expect(opts.write_authority).toBe(true);
+  });
+});
+
+describe("parseTaskSpec backend pin", () => {
+  it("carries an optional backend through when present", () => {
+    const withBackend = JSON.stringify({ ...JSON.parse(VALID_SPEC), backend: "inkling-mac" });
+    expect(parseTaskSpec(withBackend).backend).toBe("inkling-mac");
+  });
+
+  it("throws when backend is present but not a non-empty string", () => {
+    for (const bad of ["", 7, null]) {
+      const spec = { ...JSON.parse(VALID_SPEC), backend: bad };
+      expect(() => parseTaskSpec(JSON.stringify(spec))).toThrowError(/field 'backend' must be a non-empty string/);
+    }
+  });
 });
 
 // ── checkDistFreshness ───────────────────────────────────────────
