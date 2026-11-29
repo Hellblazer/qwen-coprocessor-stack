@@ -61,6 +61,12 @@ export interface DriverStdinEnvelope {
   oracle?: OracleSpec;
   cwd?: string;
   max_output_tokens?: number;
+  /**
+   * When present, pins every dispatch to this backend id (`SpawnOpts.backend`).
+   * The runner sets it so a battery run cannot be routed anywhere else
+   * (RDR-017 P3: inkling-mac is the only eligible backend).
+   */
+  backend?: string;
 }
 
 export type Arm = "toolkit" | "control";
@@ -150,6 +156,9 @@ export function parseTaskSpec(raw: string): DriverStdinEnvelope {
   if (spec["cwd"] !== undefined && typeof spec["cwd"] !== "string") {
     throw new Error("task spec field 'cwd' must be a string when present");
   }
+  if (spec["backend"] !== undefined && (typeof spec["backend"] !== "string" || spec["backend"].length === 0)) {
+    throw new Error("task spec field 'backend' must be a non-empty string when present");
+  }
   if (spec["notes"] !== undefined && typeof spec["notes"] !== "string") {
     throw new Error("task spec field 'notes' must be a string when present");
   }
@@ -170,6 +179,7 @@ export function parseTaskSpec(raw: string): DriverStdinEnvelope {
   if (spec["oracle"] !== undefined) envelope.oracle = spec["oracle"] as DriverStdinEnvelope["oracle"];
   if (spec["cwd"] !== undefined) envelope.cwd = spec["cwd"] as string;
   if (spec["max_output_tokens"] !== undefined) envelope.max_output_tokens = spec["max_output_tokens"] as number;
+  if (spec["backend"] !== undefined) envelope.backend = spec["backend"] as string;
   return envelope;
 }
 
@@ -199,6 +209,7 @@ export interface DispatchSpawnOpts {
   max_tool_calls: number;
   cwd?: string;
   max_output_tokens?: number;
+  backend?: string;
 }
 
 /**
@@ -219,6 +230,7 @@ export function buildSpawnOpts(spec: DriverStdinEnvelope, arm: Arm): DispatchSpa
   };
   if (spec.cwd !== undefined) opts.cwd = spec.cwd;
   if (spec.max_output_tokens !== undefined) opts.max_output_tokens = spec.max_output_tokens;
+  if (spec.backend !== undefined) opts.backend = spec.backend;
   return opts;
 }
 

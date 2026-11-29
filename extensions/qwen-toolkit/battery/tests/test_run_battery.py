@@ -816,6 +816,120 @@ class SummarizeTests(unittest.TestCase):
         self.assertIsNone(rb._median([]))
 
 
+class CapturingPopen(FakePopen):
+    """FakePopen that keeps the stdin envelope dispatch_via_driver sends."""
+
+    def __init__(self, **kw) -> None:
+        super().__init__(**kw)
+        self.envelope: dict | None = None
+
+    def communicate(self, input: str | None = None, timeout: float | None = None):  # noqa: A002
+        if input is not None:
+            self.envelope = json.loads(input)
+        return super().communicate(input=input, timeout=timeout)
+
+
+OK_STDOUT = json.dumps({"ok": True, "elapsed_ms": 1, "tool_calls": 1, "error": None, "chosen_backend": "inkling-mac"})
+
+
+class DispatchWindowAndBackendTests(TempDirCase):
+    """RDR-017 P3 (bead gj36.4.2): the rows carry an absolute time window so the
+    serve-openai log can be tied to them, and a dispatch can be pinned to one backend."""
+
+    def _task(self) -> rb.TaskSpec:
+        return rb.load_task_spec(write_synthetic_fixture(self.tmp, buggy_value="1", solution_value="42"))
+
+    def test_row_records_the_window_around_the_dispatch_and_not_around_verify(self) -> None:
+        task = self._task()
+        ticks = iter([1_000, 5_000, 99_999])
+        seen_at_dispatch: list[int] = []
+
+        def clock() -> int:
+            t = next(ticks)
+            seen_at_dispatch.append(t)
+            return t
+
+        def dispatch_fn(task, tree, arm):
+            # the start stamp is taken, the end stamp is not yet
+            self.assertEqual(seen_at_dispatch, [1_000])
+            return rb.DispatchOutcome(ok=True, elapsed_ms=1, tool_calls=1, error=None)
+
+        row = rb.run_one(task, "control", 1, self.tmp, dispatch_fn, clock_ms=clock)
+        self.assertEqual((row.started_at_ms, row.ended_at_ms), (1_000, 5_000))
+        self.assertEqual(seen_at_dispatch, [1_000, 5_000], "verify must not be stamped")
+
+    def test_window_and_backend_are_in_the_row_dict(self) -> None:
+        task = self._task()
+        raw = {"chosen_backend": "inkling-mac"}
+        row = rb.run_one(
+            task, "control", 1, self.tmp,
+            lambda t, tr, a: rb.DispatchOutcome(True, 1, 1, None, raw=raw),
+            clock_ms=iter([10, 20]).__next__,
+        )  # fmt: skip
+        d = rb.run_row_to_dict(row)
+        self.assertEqual((d["started_at_ms"], d["ended_at_ms"], d["chosen_backend"]), (10, 20, "inkling-mac"))
+
+    def test_chosen_backend_is_none_when_the_dispatch_did_not_say(self) -> None:
+        row = rb.run_one(self._task(), "control", 1, self.tmp, lambda t, tr, a: rb.DispatchOutcome(True, 1, 1, None))
+        self.assertIsNone(row.chosen_backend)
+
+    def test_default_clock_is_wall_clock_epoch_milliseconds(self) -> None:
+        before = int(time.time() * 1000)
+        row = rb.run_one(self._task(), "control", 1, self.tmp, lambda t, tr, a: rb.DispatchOutcome(True, 1, 1, None))
+        after = int(time.time() * 1000)
+        self.assertTrue(before <= row.started_at_ms <= row.ended_at_ms <= after)
+
+    def test_backend_pin_is_sent_to_the_driver_in_the_envelope(self) -> None:
+        fake = CapturingPopen(stdout=OK_STDOUT)
+        rb.dispatch_via_driver(self._task(), self.tmp / "t", "control", backend="inkling-mac", popen_factory=fake_popen_factory(fake))
+        self.assertEqual(fake.envelope["backend"], "inkling-mac")
+
+    def test_no_backend_pin_leaves_the_envelope_unchanged(self) -> None:
+        fake = CapturingPopen(stdout=OK_STDOUT)
+        rb.dispatch_via_driver(self._task(), self.tmp / "t", "control", popen_factory=fake_popen_factory(fake))
+        self.assertNotIn("backend", fake.envelope)
+
+    def test_make_dispatch_fn_threads_backend_and_token_cap(self) -> None:
+        fake = CapturingPopen(stdout=OK_STDOUT)
+        fn = rb.make_dispatch_fn(max_output_tokens=777, backend="inkling-mac", popen_factory=fake_popen_factory(fake))
+        fn(self._task(), self.tmp / "t", "control")
+        self.assertEqual((fake.envelope["backend"], fake.envelope["max_output_tokens"]), ("inkling-mac", 777))
+
+    def test_cli_backend_flag_reaches_make_dispatch_fn(self) -> None:
+        from unittest import mock
+
+        captured: dict = {}
+
+        def fake_make(**kw):
+            captured.update(kw)
+            return lambda t, tr, a: rb.DispatchOutcome(True, 1, 1, None)
+
+        empty = {"gold_check": [], "broken_fixtures": [], "rows": [], "summary": {}}
+        with mock.patch.object(rb, "make_dispatch_fn", side_effect=fake_make), mock.patch.object(rb, "run_battery", return_value=empty):
+            with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+                code = rb.main(
+                    ["--tasks-dir", str(REAL_TASKS_DIR), "--work-root", str(self.tmp / "w"), "--dispatch", "--backend", "inkling-mac"]
+                )
+        self.assertEqual(code, 0)
+        self.assertEqual(captured["backend"], "inkling-mac")
+        self.assertEqual(captured["max_output_tokens"], rb.DEFAULT_MAX_OUTPUT_TOKENS)
+
+    def test_cli_without_backend_flag_passes_none(self) -> None:
+        from unittest import mock
+
+        captured: dict = {}
+
+        def fake_make(**kw):
+            captured.update(kw)
+            return lambda t, tr, a: rb.DispatchOutcome(True, 1, 1, None)
+
+        empty = {"gold_check": [], "broken_fixtures": [], "rows": [], "summary": {}}
+        with mock.patch.object(rb, "make_dispatch_fn", side_effect=fake_make), mock.patch.object(rb, "run_battery", return_value=empty):
+            with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+                rb.main(["--tasks-dir", str(REAL_TASKS_DIR), "--work-root", str(self.tmp / "w"), "--dispatch"])
+        self.assertIsNone(captured["backend"])
+
+
 class CLITests(TempDirCase):
     def test_gold_check_mode_exit_0_on_real_fixture(self) -> None:
         out = self.tmp / "out.json"

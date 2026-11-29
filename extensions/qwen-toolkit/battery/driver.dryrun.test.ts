@@ -54,10 +54,12 @@ function fakeHandlers(opts: {
   spawnResult: { task_id: string; chosen_backend: string } | { error: { code: string; message: string } };
   pollResults: Array<Record<string, unknown>>;
   calls: Calls;
+  spawnArgs?: unknown[];
 }) {
   let pollIdx = 0;
   return {
-    qwen_spawn: async () => {
+    qwen_spawn: async (args: unknown) => {
+      opts.spawnArgs?.push(args);
       opts.calls.spawn++;
       return opts.spawnResult as never;
     },
@@ -111,6 +113,27 @@ describe("dispatchOne (mocked handlers, no live box)", () => {
     expect(result.ok).toBe(true);
     expect(result.resolved_extensions).toBe("none");
     expect(calls.spawn).toBe(1);
+  });
+
+  it("a backend pin in the spec reaches qwen_spawn as opts.backend, with write_authority true", async () => {
+    const calls: Calls = { spawn: 0, poll: 0, stop: 0 };
+    const spawnArgs: unknown[] = [];
+    const handlers = fakeHandlers({
+      spawnResult: { task_id: "task-pin", chosen_backend: "inkling-mac" },
+      pollResults: [{ state: "complete", last_message: "done", budget: { tool_calls: 3 } }],
+      calls,
+      spawnArgs,
+    });
+    const pinned = parseTaskSpec(
+      JSON.stringify({ name: "pin", prompt: "p", max_tool_calls: 5, timeout_ms: 1000, backend: "inkling-mac" }),
+    );
+
+    const result = await dispatchOne(handlers, fakeInstalledExtensions(["qwen-toolkit"]), pinned, "control");
+
+    expect(result.chosen_backend).toBe("inkling-mac");
+    const sent = spawnArgs[0] as { opts: { backend?: string; write_authority?: boolean } };
+    expect(sent.opts.backend).toBe("inkling-mac");
+    expect(sent.opts.write_authority).toBe(true);
   });
 
   it("unknown extension: fails BEFORE qwen_spawn is ever called, with a legible error", async () => {
