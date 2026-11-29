@@ -237,8 +237,9 @@ An entry has `kind: runtime`, `trust_tier: self-built`, `format: binary`,
 `repo`, `commit` (40-hex), `commit12`, `rustc_vV`, `cargo_V`,
 `cargo_lock_sha256`, `remap_targets`, `link_args`, `target_dir`,
 `build_command`, `build_env` (holds `ERISINKY_COMMIT`, 40-hex), `macos_sdk`,
-`ld_v`, `clt_pkg_version` and `reproduced_on` (host names, at least one; the
-laptop alone is enough for G2a). No other `build` key is accepted, and `build`
+`ld_v`, `clt_pkg_version`, `reproduced_on` (the distinct build hosts, at least
+one) and `builds` (one `{host, worktree}` per build, the checkout's realpath;
+optional, see `record-reproduction`). No other `build` key is accepted, and `build`
 is refused on every other tier.
 
 Identity strings. The commit and the binary hash are separate and are never
@@ -263,7 +264,10 @@ itself, since `add-source-build` calls it before it runs the schema);
 `commit12` is not `commit[:12]`; `build_env` holds anything but
 `ERISINKY_COMMIT`, or it is not `build.commit`; the `id` is not
 `erisinky@<commit12>`; `files` does not hold exactly one entry, or its path is
-not `erisinky-<binsha12>/inkling`. Only documented keys are allowed: on the
+not `erisinky-<binsha12>/inkling`; `build.builds`, when present, is not a list of
+`{host, worktree}` records (absolute worktree paths, two records never sharing a
+path, compared lowercased), or `reproduced_on` is not the records' distinct
+hosts in the order they first appear. Only documented keys are allowed: on the
 entry (`id kind status source format trust_tier build files verified_on
 verified_at notes`), on `source` (`host repo revision`) and on `files[0]`
 (`path sha256 size`). So `local_path`, `hf_security`, `source.url`,
@@ -310,7 +314,8 @@ Facts file: the JSON `build-facts.sh` prints. Fields used: `host`, `commit`,
 `erisinky_commit`, `macos_sdk`, `ld_v`, `clt_pkg_version` and
 `binary{path,sha256,size}`. Mapping into the entry: `repo` is `--repo`;
 `commit12` is `commit[:12]`; `reproduced_on` is `[host]` (the facts' host name,
-which is free text, not the `--host` value); `build.build_env.ERISINKY_COMMIT` is
+which is free text, not the `--host` value) and `builds` is `[{host, worktree}]`
+with `--worktree`'s realpath, the first build; `build.build_env.ERISINKY_COMMIT` is
 `erisinky_commit`; `remap_targets` and `link_args` come from `rustflags`;
 `files[0]` is the binary's sha256 and size, at `erisinky-<binsha12>/inkling`;
 `verified_on` is `[--host]`.
@@ -345,8 +350,8 @@ a refusal that needs the network comes last:
 13. `check_self_built_entry` passes on the new entry: this is where `--repo` is
     checked against `source_repos`, with the identity and allowed-key rules above.
 14. No entry with that id exists yet (a rebuilt commit is not overwritten:
-    remove the old entry on purpose, or record a second host with
-    `record-reproduction`, gj36.3.5); the manifest with the new entry validates
+    remove the old entry on purpose, or record a second build with
+    `record-reproduction`); the manifest with the new entry validates
     against the schema; and `check_self_built_manifest` returns no problem (a
     second commit that builds a byte-identical binary shares the install dir and
     is refused).
@@ -375,6 +380,53 @@ manifest stores the sorted, de-duplicated targets and link args.
 
 The manifest is written to a temp file in its directory and renamed over the
 original, keeping its permission bits. A failed write leaves the old file.
+
+#### `record-reproduction`
+
+G2a asks for two clean builds that give the same binary. On the laptop both
+builds are on one host, so the host cannot tell them apart; the checkout can. An
+entry therefore records every build as `build.builds[] = {host, worktree}`
+(`worktree` is the checkout's realpath). `add-source-build` writes the first;
+`record-reproduction` appends each later one. `build.reproduced_on` stays the
+distinct hosts, in first-seen order, and `validate` refuses an entry where the
+two disagree. An entry written before `builds` existed stays valid, and
+`record-reproduction` refuses it by name: re-record it with `add-source-build`.
+
+```bash
+# in a fresh checkout of the commit at another path, with /tmp/erisinky-build/target removed first
+bash scripts/erisinky/build-facts.sh --worktree <wt2> --binary <bin2> --target-dir /tmp/erisinky-build/target > facts2.json
+$P record-reproduction --id erisinky@<commit12> --worktree <wt2> --binary <bin2> --facts facts2.json --host mac
+```
+
+Takes `--manifest`, `--allowlist` and `--schema`. `--host` is `mac`, the only
+choice, as for `add-source-build`; the host that is recorded is the facts'. No
+network and no build. It refuses, writing nothing, in this order:
+
+1. The id names exactly one self-built entry that passes `check_self_built_entry`
+   and has a `builds` list; the facts file has the shape `add-source-build`
+   needs and `clean` is `true`.
+2. **Toolchain.** `clt_pkg_version`, `ld_v` and `macos_sdk` equal the entry's.
+   If not: `setup error: toolchain differs`, naming each field with both values.
+   This is not a reproduction result (G2a) and is checked before any file or git
+   state.
+3. The worktree is its repository's top level, HEAD is the entry's commit, and
+   the tree is clean (the same check as `add-source-build`); the binary is a
+   regular file, not a symlink, and its sha256 and size are the facts'.
+4. **Inputs.** `commit`, `erisinky_commit`, `rustc_vV`, `cargo_V`,
+   `cargo_lock_sha256`, the remap targets, the link args and `target_dir` equal
+   the entry's, and `rustflags` carries nothing else. If not: `inputs differ`,
+   naming each field. The remap sources are host paths and are not compared.
+5. **Checkout.** The worktree's realpath (compared lowercased) is not already in
+   `builds`. If it is: `same checkout, not a reproduction`. A second identical
+   call is refused here, so it appends nothing.
+6. **Hash.** The binary's sha256 equals `files[0].sha256`. If not: `not
+   reproduced`; the entry stays as it was and the mismatch goes to Sam.
+7. The manifest as it would be written passes `check_self_built_entry`, the
+   schema and `check_self_built_manifest`, and is unchanged on disk since it was
+   read at the start.
+
+On success it appends `{host, worktree}` to `builds` and the facts' host to
+`reproduced_on` if it is not there, then renames the new file into place.
 
 ### Drift and CI
 

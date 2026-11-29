@@ -476,6 +476,41 @@ def check_self_built_entry(entry: dict[str, Any], allowlist: dict[str, Any]) -> 
     if not isinstance(env, dict) or set(env) != {"ERISINKY_COMMIT"}:
         raise refuse("build_env must hold ERISINKY_COMMIT and nothing else", "record only the pinned commit")
 
+    if "builds" in build:
+        builds = build["builds"]
+        if not isinstance(builds, list) or not builds:
+            raise refuse("build.builds must be a non-empty list", "record one {host, worktree} per build")
+        hosts: list[str] = []
+        first_at: dict[str, int] = {}
+        for i, rec in enumerate(builds):
+            if not isinstance(rec, dict) or set(rec) != {"host", "worktree"} or not all(
+                isinstance(v, str) and v for v in rec.values()
+            ):
+                raise refuse(
+                    f"build.builds[{i}] must be an object of host and worktree, both non-empty strings",
+                    "record only the host and the worktree path",
+                )
+            if not rec["worktree"].startswith("/"):
+                raise refuse(
+                    f"build.builds[{i}].worktree {rec['worktree']!r} is not an absolute path",
+                    "record the realpath of the build worktree",
+                )
+            key = _worktree_key(rec["worktree"])
+            if key in first_at:
+                raise refuse(
+                    f"build.builds[{first_at[key]}] and build.builds[{i}] share worktree {rec['worktree']!r}",
+                    "one record per checkout: a second build in the same checkout is not a reproduction",
+                )
+            first_at[key] = i
+            if rec["host"] not in hosts:
+                hosts.append(rec["host"])
+        if build.get("reproduced_on") != hosts:
+            raise refuse(
+                f"build.reproduced_on {build.get('reproduced_on')!r} is not the distinct hosts of build.builds {hosts!r}, "
+                "in the order they first appear",
+                "reproduced_on lists each build host once; record-reproduction keeps it so",
+            )
+
     repo = build.get("repo")
     allowed = allowlist.get("source_repos")
     if not isinstance(allowed, list) or not isinstance(repo, str) or repo not in allowed:
@@ -528,6 +563,11 @@ def _norm_path(p: Any) -> str:
     while out.startswith("./"):
         out = out[2:]
     return out
+
+
+def _worktree_key(p: Any) -> str:
+    """The comparison key for a recorded worktree path: `_norm_path`, without a trailing `/`."""
+    return _norm_path(p).rstrip("/") or "/"
 
 
 def _under_reserved_dir(p: Any) -> bool:
@@ -1938,31 +1978,13 @@ def _load_build_facts(path: str | Path) -> dict[str, Any]:
     return facts
 
 
-def cmd_add_source_build(args: argparse.Namespace) -> int:
-    repo, commit, worktree = args.repo, args.commit, Path(args.worktree)
+def _require_clean_worktree(
+    worktree: Path, commit: str, refuse: Callable[[str, str], ProvenanceError]
+) -> None:
+    """Refuse unless `worktree` is its repository's top level, HEAD is `commit`, and nothing is modified or untracked.
 
-    def refuse(why: str, step: str) -> ProvenanceError:
-        return ProvenanceError(f"refusing: add-source-build {why}. Sanctioned next step: {step}.")
-
-    build_command = args.build_command.strip()
-    if not build_command:
-        raise refuse("--build-command is empty", "pass the exact command the build ran")
-    if not _COMMIT_RE.fullmatch(commit):
-        raise refuse(f"commit {commit!r} is not 40 lowercase hex", "pass the full commit sha")
-    allowlist = load_allowlist(args.allowlist)
-
-    # The binary: a regular file, not a link whose target could change between hashing and install.
-    binary_path = Path(args.binary)
-    if binary_path.is_symlink():
-        raise refuse(f"binary {binary_path} is a symlink", "pass the real file")
-    if not binary_path.is_file():
-        raise refuse(f"binary {binary_path} is not a file", "pass the built binary")
-
-    facts = _load_build_facts(args.facts)
-    if facts["commit"] != commit:
-        raise refuse(f"facts commit {facts['commit']!r} is not {commit}", "run build-facts.sh in the worktree at this commit")
-
-    # The worktree: HEAD is the commit and nothing is modified or untracked.
+    Shared by add-source-build and record-reproduction, which both vouch for a build made in that tree.
+    """
     head = _run_git(worktree, "rev-parse", "--verify", "HEAD")
     if head.returncode != 0 or head.stdout.strip() != commit:
         got = head.stdout.strip() or head.stderr.strip() or f"rc {head.returncode}"
@@ -1984,6 +2006,55 @@ def cmd_add_source_build(args: argparse.Namespace) -> int:
             f"worktree {worktree} is not clean (git status --porcelain is not empty)",
             "build from a clean checkout of the commit",
         )
+
+
+def _require_regular_file(binary_path: Path, refuse: Callable[[str, str], ProvenanceError]) -> None:
+    """The binary is a regular file, not a link whose target could change between hashing and install."""
+    if binary_path.is_symlink():
+        raise refuse(f"binary {binary_path} is a symlink", "pass the real file")
+    if not binary_path.is_file():
+        raise refuse(f"binary {binary_path} is not a file", "pass the built binary")
+
+
+def _require_binary_is_facts(
+    binary_path: Path, facts: dict[str, Any], refuse: Callable[[str, str], ProvenanceError]
+) -> tuple[str, int]:
+    """The binary on disk is the one the facts describe; returns its (sha256, size)."""
+    sha = sha256_file(binary_path)
+    size = binary_path.stat().st_size
+    if sha != facts["binary"]["sha256"].lower():
+        raise refuse(
+            f"binary sha256 {sha} is not the facts' {facts['binary']['sha256']}",
+            "re-run build-facts.sh on this binary, or pass the binary it described",
+        )
+    if size != facts["binary"]["size"]:
+        raise refuse(f"binary size {size} is not the facts' {facts['binary']['size']}", "re-run build-facts.sh on this binary")
+    return sha, size
+
+
+def cmd_add_source_build(args: argparse.Namespace) -> int:
+    repo, commit, worktree = args.repo, args.commit, Path(args.worktree)
+
+    def refuse(why: str, step: str) -> ProvenanceError:
+        return ProvenanceError(f"refusing: add-source-build {why}. Sanctioned next step: {step}.")
+
+    build_command = args.build_command.strip()
+    if not build_command:
+        raise refuse("--build-command is empty", "pass the exact command the build ran")
+    if not _COMMIT_RE.fullmatch(commit):
+        raise refuse(f"commit {commit!r} is not 40 lowercase hex", "pass the full commit sha")
+    allowlist = load_allowlist(args.allowlist)
+
+    # The binary: a regular file, not a link whose target could change between hashing and install.
+    binary_path = Path(args.binary)
+    _require_regular_file(binary_path, refuse)
+
+    facts = _load_build_facts(args.facts)
+    if facts["commit"] != commit:
+        raise refuse(f"facts commit {facts['commit']!r} is not {commit}", "run build-facts.sh in the worktree at this commit")
+
+    # The worktree: HEAD is the commit and nothing is modified or untracked.
+    _require_clean_worktree(worktree, commit, refuse)
 
     # The toolchain pin, read from the commit itself (no network, no working-tree file).
     shown = _run_git(worktree, "show", f"{commit}:{SOURCE_BUILD_TOOLCHAIN_FILE}")
@@ -2064,15 +2135,7 @@ def cmd_add_source_build(args: argparse.Namespace) -> int:
         )
 
     # The binary is the one the facts describe.
-    sha = sha256_file(binary_path)
-    size = binary_path.stat().st_size
-    if sha != facts["binary"]["sha256"].lower():
-        raise refuse(
-            f"binary sha256 {sha} is not the facts' {facts['binary']['sha256']}",
-            "re-run build-facts.sh on this binary, or pass the binary it described",
-        )
-    if size != facts["binary"]["size"]:
-        raise refuse(f"binary size {size} is not the facts' {facts['binary']['size']}", "re-run build-facts.sh on this binary")
+    sha, size = _require_binary_is_facts(binary_path, facts, refuse)
 
     entry: dict[str, Any] = {
         "id": f"{SELF_BUILT_NAME}@{commit[:12]}",
@@ -2097,6 +2160,7 @@ def cmd_add_source_build(args: argparse.Namespace) -> int:
             "ld_v": facts["ld_v"],
             "clt_pkg_version": facts["clt_pkg_version"],
             "reproduced_on": [facts["host"]],
+            "builds": [{"host": facts["host"], "worktree": os.path.realpath(worktree)}],
         },
         "files": [{"path": "", "sha256": sha, "size": size}],
         "verified_on": [args.host],
@@ -2115,7 +2179,7 @@ def cmd_add_source_build(args: argparse.Namespace) -> int:
     if any(a.get("id") == entry["id"] for a in manifest.get("artifacts", [])):
         raise refuse(
             f"manifest {args.manifest} already has an entry {entry['id']!r}",
-            "remove the stale entry first, or record a second build host with record-reproduction",
+            "remove the stale entry first, or record a second build with record-reproduction",
         )
     upsert_entry(manifest, entry)
     schema = json.loads(Path(args.schema).read_text())
@@ -2155,6 +2219,148 @@ def cmd_add_source_build(args: argparse.Namespace) -> int:
     save_manifest_atomic(args.manifest, manifest)
     print(f"recorded {entry['id']} -> {entry['files'][0]['path']} (reproduced_on {entry['build']['reproduced_on']})")
     LOG.info("add-source-build %s (%s) -> %s", entry["id"], repo, args.manifest)
+    return 0
+
+
+# --------------------------------------------------------------------------
+# record-reproduction (RDR-017 G2a, bead gj36.3.5)
+# --------------------------------------------------------------------------
+
+# A reproduction is only a result when the toolchain is the same: a different Command Line Tools,
+# linker or SDK is a setup error to fix, not evidence either way (G2a).
+_REPRO_TOOLCHAIN_KEYS = ("clt_pkg_version", "ld_v", "macos_sdk")
+
+
+def _repro_input_differences(entry_build: dict[str, Any], facts: dict[str, Any]) -> list[str]:
+    """What the second build was built FROM, compared with the entry; one message per difference."""
+    diffs: list[str] = []
+
+    def cmp(name: str, entry_value: Any, facts_value: Any) -> None:
+        if entry_value != facts_value:
+            diffs.append(f"{name} (entry {entry_value!r}, facts {facts_value!r})")
+
+    cmp("commit", entry_build["commit"], facts["commit"])
+    cmp("erisinky_commit", entry_build["build_env"]["ERISINKY_COMMIT"], facts["erisinky_commit"])
+    cmp("rustc_vV", entry_build["rustc_vV"], facts["rustc_vV"])
+    cmp("cargo_V", entry_build["cargo_V"], facts["cargo_V"])
+    cmp("cargo_lock_sha256", entry_build["cargo_lock_sha256"], facts["cargo_lock_sha256"])
+    if facts["rustflags"] is None:
+        diffs.append("rustflags (facts: null, RUSTFLAGS was unset)")
+    else:
+        norm = normalize_rustflags(facts["rustflags"])
+        cmp("remap targets", sorted(entry_build["remap_targets"]), sorted(set(norm.remap_targets)))
+        cmp("link args", sorted(entry_build["link_args"]), sorted(set(norm.link_args)))
+        if norm.other:
+            diffs.append(f"rustflags carry other flags the entry cannot record: {list(norm.other)}")
+    cmp("target_dir", entry_build["target_dir"], facts["target_dir"])
+    return diffs
+
+
+def cmd_record_reproduction(args: argparse.Namespace) -> int:
+    """Record a second clean build of an entry's commit, only when it rebuilt the same binary.
+
+    Each build is a `{host, worktree}` record in `build.builds` (the first one is written by
+    add-source-build); `build.reproduced_on` stays the distinct hosts. G2a on the laptop is two
+    builds on ONE host, so the checkout, not the host, is what tells two builds apart.
+    """
+    def refuse(why: str, step: str) -> ProvenanceError:
+        return ProvenanceError(f"refusing: record-reproduction {why}. Sanctioned next step: {step}.")
+
+    worktree = Path(args.worktree)
+    manifest_at_load = load_manifest(args.manifest)
+    manifest = copy.deepcopy(manifest_at_load)
+    matches = [a for a in manifest.get("artifacts", []) if a.get("id") == args.id]
+    if not matches:
+        raise refuse(
+            f"no manifest entry with id {args.id!r}",
+            "pass the id add-source-build printed (erisinky@<commit12>)",
+        )
+    if len(matches) > 1:
+        raise refuse(f"{len(matches)} manifest entries have id {args.id!r}", "remove the stale one, then re-run")
+    entry = matches[0]
+    if entry.get("trust_tier") != "self-built":
+        raise refuse(f"entry {args.id!r} is not self-built", "only a source-built entry has a build to reproduce")
+    allowlist = load_allowlist(args.allowlist)
+    check_self_built_entry(entry, allowlist)  # never amend an entry that is already wrong
+    build = entry["build"]
+    builds = build.get("builds")
+    if builds is None:
+        raise refuse(
+            f"entry {args.id!r} has no `builds` record of where it was built, so a second checkout cannot be told "
+            "from the first",
+            "re-record the first build with add-source-build, then record the reproduction",
+        )
+
+    facts = _load_build_facts(args.facts)
+
+    # 1. Toolchain, before anything else: a mismatch is a setup error and no result.
+    tool_diffs = [
+        f"{key} (entry {build[key]!r}, facts {facts[key]!r})" for key in _REPRO_TOOLCHAIN_KEYS if build[key] != facts[key]
+    ]
+    if tool_diffs:
+        raise refuse(
+            "setup error: toolchain differs: " + "; ".join(tool_diffs) + ". This is not a reproduction result",
+            "align the Command Line Tools and SDK with the first build, rebuild in a fresh checkout and re-run build-facts.sh",
+        )
+
+    # 2. The evidence is real: the tree is clean at the entry's commit, the binary is the one the facts describe.
+    _require_clean_worktree(worktree, build["commit"], refuse)
+    binary_path = Path(args.binary)
+    _require_regular_file(binary_path, refuse)
+    sha, _size = _require_binary_is_facts(binary_path, facts, refuse)
+
+    # 3. The same inputs.
+    diffs = _repro_input_differences(build, facts)
+    if diffs:
+        raise refuse(
+            "inputs differ: " + "; ".join(diffs) + ". That build was not of the same thing",
+            "rebuild with the entry's commit, rustc, RUSTFLAGS and target dir, and re-run build-facts.sh",
+        )
+
+    # 4. A different checkout: a rebuild in a tree already recorded proves nothing about the build.
+    real = os.path.realpath(worktree)
+    for rec in builds:
+        if _worktree_key(rec["worktree"]) == _worktree_key(real):
+            raise refuse(
+                f"same checkout, not a reproduction: {real} is already recorded as a build of {args.id!r} "
+                f"(host {rec['host']!r})",
+                "check the commit out in a fresh directory at another path, remove the pinned target dir, "
+                "rebuild, and re-run with that checkout",
+            )
+
+    # 5. The hash.
+    entry_sha = entry["files"][0]["sha256"].lower()
+    if sha != entry_sha:
+        raise refuse(
+            f"not reproduced: the second build's binary sha256 is {sha}, the entry's is {entry_sha}, "
+            "with the same toolchain and inputs",
+            "do not record it; the entry stays a single build. Report the mismatch (G2a) before relying on this runtime",
+        )
+
+    builds.append({"host": facts["host"], "worktree": real})
+    if facts["host"] not in build["reproduced_on"]:
+        build["reproduced_on"].append(facts["host"])
+
+    # The manifest as it would be written: the shared checks, the schema, then the cross-entry rules.
+    check_self_built_entry(entry, allowlist)
+    schema = json.loads(Path(args.schema).read_text())
+    errors = validate_instance(manifest, schema, schema)
+    if errors:
+        raise refuse("the manifest would not validate against the schema: " + "; ".join(errors), "fix the manifest and re-run")
+    problems = check_self_built_manifest(manifest.get("artifacts", []))
+    if problems:
+        raise ProvenanceError(" ".join(problems))
+    if load_manifest(args.manifest) != manifest_at_load:
+        raise refuse(
+            f"manifest {args.manifest} changed while the build was being checked",
+            "re-run record-reproduction against the current manifest",
+        )
+    save_manifest_atomic(args.manifest, manifest)
+    print(
+        f"recorded build {len(builds)} of {args.id} on {facts['host']} at {real} "
+        f"(reproduced_on {build['reproduced_on']})"
+    )
+    LOG.info("record-reproduction %s (%s at %s) -> %s", args.id, facts["host"], real, args.manifest)
     return 0
 
 
@@ -2906,6 +3112,21 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--schema", default=str(DEFAULT_SCHEMA_PATH))
     sp.add_argument("--notes", default="")
     sp.set_defaults(func=cmd_add_source_build)
+
+    sp = sub.add_parser(
+        "record-reproduction",
+        parents=[common, allow],
+        help="record a second clean build of a source-built entry's commit when it rebuilt the same binary (RDR-017 G2a)",
+    )
+    sp.add_argument("--id", required=True, help="the entry id, erisinky@<commit12>")
+    sp.add_argument(
+        "--worktree", required=True, help="this build's checkout: HEAD is the entry's commit, tree clean, a path not yet recorded"
+    )
+    sp.add_argument("--binary", required=True, help="this build's binary (a regular file)")
+    sp.add_argument("--facts", required=True, help="scripts/erisinky/build-facts.sh output for this build (JSON)")
+    sp.add_argument("--host", default="mac", choices=["mac"], help="the platform; mac is the only choice, as for add-source-build")
+    sp.add_argument("--schema", default=str(DEFAULT_SCHEMA_PATH))
+    sp.set_defaults(func=cmd_record_reproduction)
 
     sp = sub.add_parser(
         "register",

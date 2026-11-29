@@ -12,6 +12,7 @@ Run: python3 -m unittest discover -s scripts/ops/provenance/tests
 from __future__ import annotations
 
 import contextlib
+import copy
 import hashlib
 import http.client
 import io
@@ -3672,6 +3673,71 @@ class SelfBuiltSchemaTests(ProvenanceTestCase):
         entry = self.self_built_entry(build=self.build_object(reproduced_on=[]))
         self.assertRefused(entry, "$.artifacts[0].build.reproduced_on")
 
+    # -- build.builds: one record per build (host, worktree) -----------------
+
+    def test_entry_without_builds_still_validates(self) -> None:
+        # Entries written before `builds` existed stay valid; record-reproduction refuses them by name.
+        entry = self.self_built_entry()
+        self.assertNotIn("builds", entry["build"])
+        rc, text = self.validate(entry)
+        self.assertEqual(rc, 0, text)
+
+    def test_entry_with_two_builds_validates(self) -> None:
+        builds = [{"host": "laptop", "worktree": "/work/a"}, {"host": "laptop", "worktree": "/work/b"}]
+        rc, text = self.validate(self.self_built_entry(build=self.build_object(builds=builds)))
+        self.assertEqual(rc, 0, text)
+
+    def test_builds_empty_refused(self) -> None:
+        self.assertRefused(self.self_built_entry(build=self.build_object(builds=[])), "$.artifacts[0].build.builds")
+
+    def test_builds_record_with_extra_key_refused(self) -> None:
+        builds = [{"host": "laptop", "worktree": "/work/a", "sha256": "0" * 64}]
+        self.assertRefused(self.self_built_entry(build=self.build_object(builds=builds)), "sha256")
+
+    def test_builds_record_without_worktree_refused(self) -> None:
+        self.assertRefused(
+            self.self_built_entry(build=self.build_object(builds=[{"host": "laptop"}])),
+            "missing required property 'worktree'",
+        )
+
+    def test_builds_relative_worktree_refused(self) -> None:
+        builds = [{"host": "laptop", "worktree": "work/a"}]
+        self.assertRefused(self.self_built_entry(build=self.build_object(builds=builds)), "is not an absolute path")
+
+    def test_builds_sharing_a_worktree_refused_even_by_case(self) -> None:
+        # APFS is case-insensitive: /Work/A and /work/a are one directory.
+        builds = [{"host": "laptop", "worktree": "/Work/A"}, {"host": "laptop", "worktree": "/work/a"}]
+        self.assertRefused(self.self_built_entry(build=self.build_object(builds=builds)), "share worktree")
+
+    def test_builds_hosts_must_match_reproduced_on(self) -> None:
+        builds = [{"host": "laptop", "worktree": "/work/a"}, {"host": "other", "worktree": "/work/b"}]
+        self.assertRefused(
+            self.self_built_entry(build=self.build_object(builds=builds, reproduced_on=["laptop"])),
+            "reproduced_on",
+        )
+
+    def test_check_refuses_a_malformed_builds_record_without_the_schema(self) -> None:
+        # add-source-build and record-reproduction call the check before any schema pass.
+        allowlist = prov.load_allowlist(REAL_ALLOWLIST)
+        for bad in (
+            [{"host": "laptop", "worktree": "/work/a", "sha256": "0" * 64}],
+            [{"host": "laptop"}],
+            [{"host": 7, "worktree": "/work/a"}],
+            ["/work/a"],
+        ):
+            with self.subTest(bad=bad):
+                entry = self.self_built_entry(build=self.build_object(builds=bad))
+                with self.assertRaises(prov.ProvenanceError) as ctx:
+                    prov.check_self_built_entry(entry, allowlist)
+                self.assertIn("build.builds[0] must be an object of host and worktree", str(ctx.exception))
+
+    def test_reproduced_on_must_list_each_host_once_in_build_order(self) -> None:
+        builds = [{"host": "laptop", "worktree": "/work/a"}, {"host": "laptop", "worktree": "/work/b"}]
+        self.assertRefused(
+            self.self_built_entry(build=self.build_object(builds=builds, reproduced_on=["laptop", "laptop"])),
+            "reproduced_on",
+        )
+
     def test_build_lock_hash_not_64_hex_refused(self) -> None:
         entry = self.self_built_entry(build=self.build_object(cargo_lock_sha256="c" * 63))
         self.assertRefused(entry, "$.artifacts[0].build.cargo_lock_sha256")
@@ -4188,17 +4254,8 @@ class RustflagsNormalizeTests(unittest.TestCase):
                     prov.normalize_rustflags(bad)
 
 
-@unittest.skipIf(
-    sys.version_info < (3, 11),
-    "add-source-build reads rust-toolchain.toml with tomllib (3.11+); the 3.12 CI leg runs these",
-)
-class SourceBuildTests(ProvenanceTestCase):
-    """`add-source-build` (RDR-017 item 2, bead gj36.3.4).
-
-    The worktree is a throwaway git repo; the GitHub commit route is the shared FakeServer; the
-    manifest is a temp file. Every refusal asserts its own message (a bare rc 1 passes for any
-    unrelated failure) and that the manifest and its directory are exactly as they were.
-    """
+class SourceBuildFixture:
+    """Constants and builders shared by the add-source-build and record-reproduction tests."""
 
     REPO = "Hellblazer/erisinky"
     BINARY = b"FAKE-MACH-O-INKLING-SOURCE-BUILD-" * 64
@@ -4212,22 +4269,6 @@ class SourceBuildTests(ProvenanceTestCase):
         "commit-date: 2026-04-14\nhost: aarch64-apple-darwin\nrelease: 1.95.0\nLLVM version: 21.1.0"
     )
     BUILD_COMMAND = "cargo build --release --locked --offline --target-dir /tmp/erisinky-build/target"
-
-    def setUp(self) -> None:
-        td = tempfile.TemporaryDirectory()
-        self.addCleanup(td.cleanup)
-        self.tmp = Path(td.name)
-        self.wt = self.tmp / "wt"
-        self.commit = self.make_worktree(self.wt)
-        self.binary = self.tmp / "inkling"
-        self.binary.write_bytes(self.BINARY)
-        self.out = self.tmp / "out"
-        self.out.mkdir()
-        self.manifest = str(self.out / "MANIFEST.json")
-        Path(self.manifest).write_text(json.dumps({"schema_version": 1, "artifacts": []}, indent=2) + "\n")
-        self.register_commit(self.commit)
-
-    # -- fixtures -----------------------------------------------------------
 
     def git(self, cwd: Path, *argv: str) -> str:
         env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
@@ -4261,12 +4302,6 @@ class SourceBuildTests(ProvenanceTestCase):
         self.git(path, "commit", "-q", "-m", "fixture")
         return self.git(path, "rev-parse", "HEAD")
 
-    def register_commit(self, sha: str, repo: str | None = None, body: dict | None = None) -> None:
-        payload = json.dumps({"sha": sha} if body is None else body).encode()
-        self.server.routes[f"/repos/{repo or self.REPO}/commits/{sha}"] = (
-            lambda b=payload: (lambda: Response(200, {}, b))
-        )()
-
     def facts(self, **over) -> dict:
         base = {
             "host": "fixture-mac",
@@ -4289,6 +4324,41 @@ class SourceBuildTests(ProvenanceTestCase):
         }
         base.update(over)
         return base
+
+
+@unittest.skipIf(
+    sys.version_info < (3, 11),
+    "add-source-build reads rust-toolchain.toml with tomllib (3.11+); the 3.12 CI leg runs these",
+)
+class SourceBuildTests(SourceBuildFixture, ProvenanceTestCase):
+    """`add-source-build` (RDR-017 item 2, bead gj36.3.4).
+
+    The worktree is a throwaway git repo; the GitHub commit route is the shared FakeServer; the
+    manifest is a temp file. Every refusal asserts its own message (a bare rc 1 passes for any
+    unrelated failure) and that the manifest and its directory are exactly as they were.
+    """
+
+    def setUp(self) -> None:
+        td = tempfile.TemporaryDirectory()
+        self.addCleanup(td.cleanup)
+        self.tmp = Path(td.name)
+        self.wt = self.tmp / "wt"
+        self.commit = self.make_worktree(self.wt)
+        self.binary = self.tmp / "inkling"
+        self.binary.write_bytes(self.BINARY)
+        self.out = self.tmp / "out"
+        self.out.mkdir()
+        self.manifest = str(self.out / "MANIFEST.json")
+        Path(self.manifest).write_text(json.dumps({"schema_version": 1, "artifacts": []}, indent=2) + "\n")
+        self.register_commit(self.commit)
+
+    # -- fixtures -----------------------------------------------------------
+
+    def register_commit(self, sha: str, repo: str | None = None, body: dict | None = None) -> None:
+        payload = json.dumps({"sha": sha} if body is None else body).encode()
+        self.server.routes[f"/repos/{repo or self.REPO}/commits/{sha}"] = (
+            lambda b=payload: (lambda: Response(200, {}, b))
+        )()
 
     def argv(self, *, facts=None, commit=None, repo=None, worktree=None, binary=None, extra=()) -> list[str]:
         facts_path = self.tmp / "facts.json"
@@ -4360,6 +4430,7 @@ class SourceBuildTests(ProvenanceTestCase):
                     "ld_v": "@(#)PROGRAM:ld PROJECT:ld-1230.1",
                     "clt_pkg_version": "26.2.0.0.1.1764812424",
                     "reproduced_on": ["fixture-mac"],
+                    "builds": [{"host": "fixture-mac", "worktree": os.path.realpath(self.wt)}],
                 },
                 "files": [
                     {"path": f"erisinky-{binsha[:12]}/inkling", "sha256": binsha, "size": len(self.BINARY)}
@@ -4853,6 +4924,397 @@ class SourceBuildTests(ProvenanceTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class RecordReproductionTests(SourceBuildFixture, ProvenanceTestCase):
+    """`record-reproduction` (RDR-017 G2a, bead gj36.3.5): a second clean build of the same commit.
+
+    The entry is built here directly (no tomllib), so these run on the 3.9 system python too; one
+    test chains the real add-source-build in front. Every refusal asserts its own message and that
+    the manifest and its directory are byte-for-byte as they were.
+    """
+
+    def setUp(self) -> None:
+        td = tempfile.TemporaryDirectory()
+        self.addCleanup(td.cleanup)
+        # realpath: macOS reports /private/var for /var, and the entry records physical paths
+        self.tmp = Path(os.path.realpath(td.name))
+        self.wt = self.tmp / "wt"
+        self.commit = self.make_worktree(self.wt)
+        self.wt2 = self.tmp / "wt2"  # the fresh checkout at another path
+        self.git(self.tmp, "clone", "-q", str(self.wt), str(self.wt2))
+        self.binary = self.tmp / "inkling"
+        self.binary.write_bytes(self.BINARY)
+        self.binary2 = self.tmp / "inkling2"
+        self.binary2.write_bytes(self.BINARY)
+        self.out = self.tmp / "out"
+        self.out.mkdir()
+        self.manifest = str(self.out / "MANIFEST.json")
+        self.write_manifest(self.entry())
+
+    # -- fixtures -----------------------------------------------------------
+
+    def entry(self) -> dict:
+        """What add-source-build writes for the first build, from the same facts."""
+        binsha = hashlib.sha256(self.BINARY).hexdigest()
+        f = self.facts()
+        return {
+            "id": f"erisinky@{self.commit[:12]}",
+            "kind": "runtime",
+            "status": "verified",
+            "source": {"host": "local", "repo": self.REPO, "revision": self.commit},
+            "format": "binary",
+            "trust_tier": "self-built",
+            "build": {
+                "repo": self.REPO,
+                "commit": self.commit,
+                "commit12": self.commit[:12],
+                "rustc_vV": f["rustc_vV"],
+                "cargo_V": f["cargo_V"],
+                "cargo_lock_sha256": f["cargo_lock_sha256"],
+                "remap_targets": ["/build/erisinky", "/cargo"],
+                "link_args": ["-Wl,-S"],
+                "target_dir": f["target_dir"],
+                "build_command": self.BUILD_COMMAND,
+                "build_env": {"ERISINKY_COMMIT": self.commit},
+                "macos_sdk": f["macos_sdk"],
+                "ld_v": f["ld_v"],
+                "clt_pkg_version": f["clt_pkg_version"],
+                "reproduced_on": [f["host"]],
+                "builds": [{"host": f["host"], "worktree": os.path.realpath(self.wt)}],
+            },
+            "files": [{"path": f"erisinky-{binsha[:12]}/inkling", "sha256": binsha, "size": len(self.BINARY)}],
+            "verified_on": ["mac"],
+            "verified_at": "2026-11-29T00:00:00Z",
+        }
+
+    def write_manifest(self, *artifacts: dict) -> None:
+        Path(self.manifest).write_text(json.dumps({"schema_version": 1, "artifacts": list(artifacts)}, indent=2) + "\n")
+
+    def read_entry(self) -> dict:
+        return json.loads(Path(self.manifest).read_text())["artifacts"][0]
+
+    def argv(self, *, facts=None, entry_id=None, worktree=None, binary=None, extra=()) -> list[str]:
+        facts_path = self.tmp / "facts2.json"
+        facts_path.write_text(facts if isinstance(facts, str) else json.dumps(self.facts() if facts is None else facts))
+        return [
+            "record-reproduction",
+            "--id", entry_id or f"erisinky@{self.commit[:12]}",
+            "--worktree", str(worktree or self.wt2),
+            "--binary", str(binary or self.binary2),
+            "--facts", str(facts_path),
+            "--host", "mac",
+            "--manifest", self.manifest,
+            "--allowlist", REAL_ALLOWLIST,
+            *extra,
+        ]
+
+    def snapshot(self) -> tuple[bytes, list[str]]:
+        return Path(self.manifest).read_bytes(), sorted(os.listdir(self.out))
+
+    def assertRefuses(self, *needles: str, **kw) -> str:
+        before = self.snapshot()
+        with self.assertLogs("provenance", level="ERROR") as cm:
+            rc = self.run_main(self.argv(**kw))
+        text = "\n".join(cm.output)
+        self.assertEqual(rc, 1, text)
+        self.assertIn("refusing:", text)
+        self.assertIn("Sanctioned next step", text)
+        for needle in needles:
+            self.assertIn(needle, text)
+        self.assertEqual(self.snapshot(), before, "a refused record-reproduction must not touch the manifest")
+        return text
+
+    def run_ok(self, **kw) -> dict:
+        rc = self.run_main(self.argv(**kw))
+        self.assertEqual(rc, 0)
+        return self.read_entry()
+
+    def other_binary(self) -> tuple[Path, dict]:
+        """A second build whose binary differs: (the file, facts that describe it)."""
+        data = self.BINARY + b"-DIFFERENT"
+        path = self.tmp / "inkling-other"
+        path.write_bytes(data)
+        facts = self.facts()
+        facts["binary"] = {**facts["binary"], "sha256": hashlib.sha256(data).hexdigest(), "size": len(data)}
+        return path, facts
+
+    # -- the passing cases ---------------------------------------------------
+
+    def test_second_clean_build_on_the_same_host_is_recorded_as_a_second_build(self) -> None:
+        before = self.read_entry()
+        after = self.run_ok()
+        self.assertEqual(
+            after["build"]["builds"],
+            [
+                {"host": "fixture-mac", "worktree": os.path.realpath(self.wt)},
+                {"host": "fixture-mac", "worktree": os.path.realpath(self.wt2)},
+            ],
+        )
+        # reproduced_on is the distinct hosts; the same laptop twice is still one host
+        self.assertEqual(after["build"]["reproduced_on"], ["fixture-mac"])
+        # nothing else in the entry moved
+        after["build"].pop("builds")
+        before["build"].pop("builds")
+        self.assertEqual(after, before)
+        allowlist = prov.load_allowlist(REAL_ALLOWLIST)
+        prov.check_self_built_entry(self.read_entry(), allowlist)
+        self.assertEqual(self.run_main(["validate", "--manifest", self.manifest, "--allowlist", REAL_ALLOWLIST]), 0)
+        self.assertEqual(sorted(os.listdir(self.out)), ["MANIFEST.json"], "no temp file may be left behind")
+
+    def test_build_on_another_host_adds_the_host_to_reproduced_on(self) -> None:
+        after = self.run_ok(facts=self.facts(host="second-mac"))
+        self.assertEqual(after["build"]["reproduced_on"], ["fixture-mac", "second-mac"])
+        self.assertEqual([b["host"] for b in after["build"]["builds"]], ["fixture-mac", "second-mac"])
+
+    def test_other_entries_are_kept(self) -> None:
+        keep = {
+            "id": "keep-me", "kind": "model", "status": "verified",
+            "source": {"host": "huggingface", "repo": "Qwen/x", "revision": "0" * 40},
+            "format": "gguf", "trust_tier": "origin",
+            "files": [{"path": "a.gguf", "sha256": "1" * 64, "size": 1}], "verified_on": ["mac"],
+        }
+        self.write_manifest(keep, self.entry())
+        self.assertEqual(self.run_main(self.argv()), 0)
+        arts = json.loads(Path(self.manifest).read_text())["artifacts"]
+        self.assertEqual(arts[0], keep)
+        self.assertEqual(len(arts[1]["build"]["builds"]), 2)
+
+    def test_a_second_checkout_through_a_symlinked_path_is_recorded_by_its_real_path(self) -> None:
+        link = self.tmp / "link-to-wt2"
+        link.symlink_to(self.wt2)
+        after = self.run_ok(worktree=link)
+        self.assertEqual(after["build"]["builds"][1]["worktree"], os.path.realpath(self.wt2))
+
+    @unittest.skipIf(sys.version_info < (3, 11), "add-source-build needs tomllib (3.11+)")
+    def test_chained_after_the_real_add_source_build(self) -> None:
+        payload = json.dumps({"sha": self.commit}).encode()
+        self.server.routes[f"/repos/{self.REPO}/commits/{self.commit}"] = (
+            lambda b=payload: (lambda: Response(200, {}, b))
+        )()
+        self.write_manifest()
+        facts_path = self.tmp / "facts1.json"
+        facts_path.write_text(json.dumps(self.facts()))
+        rc = self.run_main([
+            "add-source-build", "--repo", self.REPO, "--commit", self.commit, "--worktree", str(self.wt),
+            "--binary", str(self.binary), "--facts", str(facts_path), "--build-command", self.BUILD_COMMAND,
+            "--host", "mac", "--manifest", self.manifest, "--allowlist", REAL_ALLOWLIST,
+            "--gh-api-base", self.server.base_url,
+        ])
+        self.assertEqual(rc, 0)
+        self.assertEqual(self.read_entry()["build"]["builds"], [{"host": "fixture-mac", "worktree": str(self.wt)}])
+        after = self.run_ok()
+        self.assertEqual([b["worktree"] for b in after["build"]["builds"]], [str(self.wt), str(self.wt2)])
+
+    # -- same checkout, not a reproduction -----------------------------------
+
+    def test_second_identical_call_refused_and_nothing_appended(self) -> None:
+        self.run_ok()
+        self.assertRefuses("same checkout, not a reproduction", "already recorded")
+
+    def test_the_first_builds_own_worktree_is_not_a_reproduction(self) -> None:
+        self.assertRefuses("same checkout, not a reproduction", worktree=self.wt, binary=self.binary)
+
+    def test_the_first_builds_worktree_through_a_symlink_is_not_a_reproduction(self) -> None:
+        link = self.tmp / "link-to-wt"
+        link.symlink_to(self.wt)
+        self.assertRefuses("same checkout, not a reproduction", worktree=link)
+
+    def test_same_checkout_with_a_different_binary_is_refused_as_same_checkout(self) -> None:
+        # the checkout check comes before the hash check: a rebuild in the same tree proves nothing either way
+        path, facts = self.other_binary()
+        text = self.assertRefuses("same checkout, not a reproduction", worktree=self.wt, binary=path, facts=facts)
+        self.assertNotIn("not reproduced", text)
+
+    # -- toolchain first (G2a: a toolchain mismatch is not a result) ---------
+
+    def test_toolchain_field_differing_is_a_setup_error_naming_the_field_and_both_values(self) -> None:
+        cases = {
+            "clt_pkg_version": "26.9.0.0.1.1",
+            "ld_v": "@(#)PROGRAM:ld PROJECT:ld-9999.9",
+            "macos_sdk": "27.0",
+        }
+        for field, value in cases.items():
+            with self.subTest(field=field):
+                text = self.assertRefuses(
+                    "setup error: toolchain differs", field, repr(value), facts=self.facts(**{field: value})
+                )
+                self.assertIn(repr(self.entry()["build"][field]), text)
+                self.assertNotIn("not reproduced", text)
+
+    def test_every_differing_toolchain_field_is_named(self) -> None:
+        text = self.assertRefuses(
+            "setup error: toolchain differs",
+            facts=self.facts(clt_pkg_version="26.9", ld_v="ld-9", macos_sdk="27"),
+        )
+        for field in ("clt_pkg_version", "ld_v", "macos_sdk"):
+            self.assertIn(field, text)
+
+    def test_toolchain_difference_wins_over_a_different_binary(self) -> None:
+        path, facts = self.other_binary()
+        facts["clt_pkg_version"] = "26.9"
+        text = self.assertRefuses("setup error: toolchain differs", binary=path, facts=facts)
+        self.assertNotIn("not reproduced", text)
+
+    def test_toolchain_is_compared_before_the_worktree_is_touched(self) -> None:
+        self.assertRefuses(
+            "setup error: toolchain differs", worktree=self.tmp / "no-such-dir", facts=self.facts(macos_sdk="27")
+        )
+
+    # -- not reproduced ------------------------------------------------------
+
+    def test_equal_toolchain_and_different_sha256_is_not_reproduced(self) -> None:
+        path, facts = self.other_binary()
+        text = self.assertRefuses("not reproduced", binary=path, facts=facts)
+        self.assertIn(facts["binary"]["sha256"], text)
+        self.assertIn(self.entry()["files"][0]["sha256"], text)
+        self.assertNotIn("setup error", text)
+
+    # -- inputs that must match ----------------------------------------------
+
+    def test_facts_commit_differing_names_commit(self) -> None:
+        other = "e" * 40
+        self.assertRefuses("inputs differ", "commit", other, facts=self.facts(commit=other))
+
+    def test_erisinky_commit_baked_in_differing_names_the_field(self) -> None:
+        self.assertRefuses("inputs differ", "erisinky_commit", facts=self.facts(erisinky_commit="e" * 40))
+
+    def test_rustc_differing_names_rustc(self) -> None:
+        self.assertRefuses(
+            "inputs differ", "rustc_vV", facts=self.facts(rustc_vV=self.RUSTC_VV.replace("1.95.0", "1.96.0"))
+        )
+
+    def test_cargo_version_and_lock_differing_are_named(self) -> None:
+        self.assertRefuses("inputs differ", "cargo_V", facts=self.facts(cargo_V="cargo 1.96.0 (x 2026-05-01)"))
+        self.assertRefuses("inputs differ", "cargo_lock_sha256", facts=self.facts(cargo_lock_sha256="d" * 64))
+
+    def test_remap_targets_differing_names_the_field(self) -> None:
+        flags = "--remap-path-prefix=/a/wt=/build/other --remap-path-prefix=/a/c=/cargo -C link-arg=-Wl,-S"
+        self.assertRefuses("inputs differ", "remap targets", facts=self.facts(rustflags=flags))
+
+    def test_a_third_remap_target_names_the_field(self) -> None:
+        flags = self.FLAGS + " --remap-path-prefix=/a/x=/extra"
+        self.assertRefuses("inputs differ", "remap targets", facts=self.facts(rustflags=flags))
+
+    def test_link_args_differing_names_the_field(self) -> None:
+        flags = self.FLAGS + " -C link-arg=-Wl,-x"
+        self.assertRefuses("inputs differ", "link args", facts=self.facts(rustflags=flags))
+
+    def test_missing_link_arg_names_the_field(self) -> None:
+        flags = "--remap-path-prefix=/a/wt=/build/erisinky --remap-path-prefix=/a/c=/cargo"
+        self.assertRefuses("inputs differ", "link args", facts=self.facts(rustflags=flags))
+
+    def test_other_rustflags_are_refused(self) -> None:
+        self.assertRefuses(
+            "inputs differ", "-C target-cpu=native", facts=self.facts(rustflags=self.FLAGS + " -Ctarget-cpu=native")
+        )
+
+    def test_remap_sources_may_differ(self) -> None:
+        # the FROM side is a host path; only the targets are compared (dogv)
+        flags = "--remap-path-prefix=/x/other/checkout=/build/erisinky --remap-path-prefix=/x/cg=/cargo -C link-arg=-Wl,-S"
+        self.run_ok(facts=self.facts(rustflags=flags))
+
+    def test_unset_rustflags_refused(self) -> None:
+        self.assertRefuses("inputs differ", "rustflags", facts=self.facts(rustflags=None))
+
+    def test_target_dir_differing_names_target_dir(self) -> None:
+        self.assertRefuses("inputs differ", "target_dir", facts=self.facts(target_dir="/tmp/elsewhere/target"))
+
+    def test_null_target_dir_refused(self) -> None:
+        self.assertRefuses("inputs differ", "target_dir", facts=self.facts(target_dir=None))
+
+    # -- evidence: facts, worktree, binary -----------------------------------
+
+    def test_facts_from_a_dirty_tree_refused(self) -> None:
+        self.assertRefuses("clean", facts=self.facts(clean=False))
+
+    def test_unreadable_facts_refused(self) -> None:
+        self.assertRefuses("facts file", facts="{not json")
+
+    def test_dirty_worktree_refused(self) -> None:
+        (self.wt2 / "stray.txt").write_text("uncommitted")
+        self.assertRefuses("not clean")
+
+    def test_worktree_at_another_commit_refused(self) -> None:
+        (self.wt2 / "more.txt").write_text("x")
+        self.git(self.wt2, "add", "-A")
+        self.git(self.wt2, "commit", "-q", "-m", "later")
+        self.assertRefuses("HEAD is")
+
+    def test_worktree_that_is_a_subdirectory_refused(self) -> None:
+        sub = self.wt2 / "sub"
+        sub.mkdir()
+        self.assertRefuses("top level", worktree=sub)
+
+    def test_binary_symlink_refused(self) -> None:
+        link = self.tmp / "inkling-link"
+        link.symlink_to(self.binary2)
+        self.assertRefuses("symlink", binary=link)
+
+    def test_binary_not_a_file_refused(self) -> None:
+        self.assertRefuses("not a file", binary=self.tmp / "nope")
+
+    def test_binary_that_is_not_the_one_the_facts_describe_refused(self) -> None:
+        self.binary2.write_bytes(self.BINARY + b"-TAMPERED")
+        self.assertRefuses("binary sha256")
+
+    def test_binary_size_that_is_not_the_facts_refused(self) -> None:
+        facts = self.facts()
+        facts["binary"]["size"] += 1
+        self.assertRefuses("binary size", facts=facts)
+
+    # -- the entry ------------------------------------------------------------
+
+    def test_unknown_id_refused(self) -> None:
+        self.assertRefuses("no manifest entry", entry_id="erisinky@000000000000")
+
+    def test_entry_that_is_not_self_built_refused(self) -> None:
+        entry = self.entry()
+        entry["trust_tier"] = "origin"
+        self.write_manifest(entry)
+        self.assertRefuses("not self-built")
+
+    def test_entry_without_a_build_record_list_refused_with_the_next_step(self) -> None:
+        entry = self.entry()
+        del entry["build"]["builds"]
+        self.write_manifest(entry)
+        self.assertRefuses("no `builds`", "add-source-build")
+
+    def test_host_other_than_mac_is_not_accepted(self) -> None:
+        argv = self.argv()
+        argv[argv.index("--host") + 1] = "box"
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            self.run_main(argv)
+
+    def test_manifest_changed_while_the_binary_was_hashed_refused_and_the_other_write_kept(self) -> None:
+        other = {"schema_version": 1, "artifacts": [{"id": "written-meanwhile"}]}
+        real = prov.sha256_file
+
+        def racing(path, *a, **kw):
+            Path(self.manifest).write_text(json.dumps(other))
+            return real(path, *a, **kw)
+
+        with mock.patch.object(prov, "sha256_file", racing):
+            with self.assertLogs("provenance", level="ERROR") as cm:
+                rc = self.run_main(self.argv())
+        self.assertEqual(rc, 1)
+        self.assertIn("changed", "\n".join(cm.output))
+        self.assertEqual(json.loads(Path(self.manifest).read_text()), other)
+        self.assertEqual(sorted(os.listdir(self.out)), ["MANIFEST.json"])
+
+    def test_a_failed_write_leaves_the_old_manifest_and_no_temp_file(self) -> None:
+        before = self.snapshot()
+        with mock.patch.object(prov.os, "replace", side_effect=OSError("disk full")):
+            with self.assertRaises(OSError):
+                self.run_main(self.argv())
+        self.assertEqual(self.snapshot(), before)
+
+    def test_a_manifest_that_breaks_a_cross_entry_rule_is_not_written(self) -> None:
+        # the whole manifest is checked as it would be written, as add-source-build does
+        clash = copy.deepcopy(self.entry())
+        clash["id"] = "erisinky@" + "f" * 12
+        self.write_manifest(self.entry(), clash)
+        self.assertRefuses("share commit12")
 
 
 class TransientHttpRetryTests(unittest.TestCase):
