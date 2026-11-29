@@ -224,7 +224,9 @@ reuse (P4).
      queue, so a probe is answered during a long prefill. `/health` and
      `/v1/models` return 503 until the model has loaded; `/props` always
      answers. `/health` also reports the queue depth, whether the engine is
-     busy, its heartbeat age, the committed length and the prefix counters.
+     busy, its heartbeat age, the committed length, the prefix counters and the
+     parked-context counters (`parks`, `swaps`, `evictions`, `park_skips`,
+     `parked_bytes`, `parked_entries`; item 4).
    - Threading as in `webui.rs`: accept thread, a thread per connection for
      HTTP parsing, one engine thread that owns `Engine` and the session, a FIFO
      job queue. The `Tokenizer` is not on the engine thread: it is one
@@ -287,11 +289,13 @@ reuse (P4).
      logits, an exact retry of the last prompt is a restore alone and prefills
      nothing. A request that diverges before both checkpoints is a full
      re-prefill, counted apart from rollbacks. Each request writes one log line
-     of 17 `key=value` fields in fixed order (`src/openai/reqlog.rs`): `ts`
+     of 18 `key=value` fields in fixed order (`src/openai/reqlog.rs`): `ts`
      (epoch ms), `req`, `outcome`, `status`, `prompt_tokens`,
      `prefilled_tokens`, `committed`, `lcp`, `rollback` (the depth, or `none`),
      `restore` (`exact` or `none`), `full_reprefill`, `prompt_s`,
-     `decode_tokens`, `decode_s`, `decode_tok_s`, `peak_ctx`, `finish_reason`.
+     `decode_tokens`, `decode_s`, `decode_tok_s`, `peak_ctx`, `finish_reason`,
+     `swapped` (`yes` when a parked context was swapped in for the request, so
+     `committed` and `lcp` are that context's; item 4).
      `restore=exact` is not a rollback and does not count in the G1d rate. So a
      template mismatch shows up as a rate, not a silent slowdown. Refused and
      skipped requests are logged too, with `-` for what they cannot know.
@@ -320,70 +324,212 @@ reuse (P4).
      recorded.
 
 2. **Source-build runtime provenance** (RDR-016 extension, in this repo).
+   Merged as PRs #171 to #177 (beads gj36.3.2 to gj36.3.7 and tm5w). The commands
+   below are documented in `docs/MODEL_PROVENANCE.md`.
    - Allowlist key `source_repos: ["Hellblazer/erisinky"]` (`Hellblazer/inkling-ikv` is added at P4 entry; see Deferred), distinct from
      `runtime_repos` (release assets) and `overlay_repos`.
-   - Schema: `trust_tier` gains `self-built`; a `build` object records repo,
-     40-hex commit, `rustc -vV`, `cargo -V`, `Cargo.lock` sha256, `RUSTFLAGS`,
-     the build command, macOS SDK and linker (`ld -v`) versions, Command Line
-     Tools versions, and `reproduced_on`.
-   - `provenance.py add-source-build --repo --commit --worktree --binary`
-     refuses unless: the worktree `HEAD` equals the commit and `git status
-     --porcelain` is empty; the commit exists on GitHub for that repo (so we
-     run code that is published on the fork); `rust-toolchain.toml` at that
-     commit pins `1.95.0` and `rustc -V` matches; the build was `cargo fetch
-     --locked` then `cargo build --release --locked --offline` with `RUSTFLAGS`
-     holding the two `--remap-path-prefix` flags (worktree and `CARGO_HOME`) and
-     `-C link-arg=-Wl,-S`, and with `--target-dir` set to the pinned path
-     `/tmp/erisinky-build/target` (inferred, not read: any fixed path works; this
-     one is named here). `add-source-build` refuses unless the recorded RUSTFLAGS
-     contain `-Wl,-S` and the recorded target-dir equals the pinned path. It
-     records the binary's sha256 and size as `files[]`.
-   - Reproducibility: the same commit built a second time on the laptop, from a
+   - Schema: `trust_tier` gains `self-built`, allowed only for `kind: runtime`
+     with `format: binary`, `source: {host: local, repo, revision}` and a
+     `build` object; `register` and `add-runtime` cannot write one. `build`
+     records `repo`, `commit` (40-hex), `commit12`, `rustc_vV`, `cargo_V`,
+     `cargo_lock_sha256`, `remap_targets`, `link_args`, `target_dir`,
+     `build_command`, `build_env` (`ERISINKY_COMMIT`), `macos_sdk`, `ld_v`,
+     `clt_pkg_version`, `reproduced_on` (the distinct build hosts) and `builds`
+     (one `{host, worktree}` record per build, the checkout's realpath, with an
+     optional `note`). No other key is accepted. `validate` also holds the
+     pinned recipe below, so a hand-edited entry cannot weaken it.
+   - Identity. The commit and the binary hash are separate and are never used
+     for each other. The manifest id is `erisinky@<commit12>`. `/props`
+     `build_info` and the backend's `expected_build` are `erisinky-<commit12>`,
+     from the commit baked in at build time through `ERISINKY_COMMIT`, which is a
+     pinned build input. `files[]` holds one entry, the binary's sha256 and size,
+     at `erisinky-<binsha12>/inkling`, where `<binsha12>` is the first 12 hex of
+     that sha256.
+   - `provenance.py add-source-build --repo --commit --worktree --binary --facts
+     --build-command --host mac` records the entry. The facts file is the JSON
+     that `scripts/erisinky/build-facts.sh` prints in the build worktree; the
+     RUSTFLAGS and target-dir are read from it, not inferred. It refuses,
+     writing nothing, unless: the repo is in `source_repos`; the worktree `HEAD`
+     equals the commit, the worktree is its repository's top level and `git
+     status --porcelain --untracked-files=all` is empty; the facts were taken in
+     that worktree, name the same commit, report a clean tree and carry
+     `erisinky_commit` equal to it; `rust-toolchain.toml` at the commit pins
+     `1.95.0` and the facts' `rustc -vV` is the 1.95.0 release; the RUSTFLAGS
+     hold exactly two remap targets, `/build/erisinky` and `/cargo`, and exactly
+     `-C link-arg=-Wl,-S`; `target_dir` is the pinned path
+     `/tmp/erisinky-build/target`; the binary's sha256 and size equal the
+     facts'; no entry with that id exists; and GitHub's commit lookup for the
+     repo answers with that sha (the lookup also resolves a commit that exists
+     only in another fork of the repo's network, bead ty5r). It needs Python 3.11
+     or later. It records `--build-command`, the exact command the build ran,
+     and does not parse it, so `--locked`, `--offline` and the order of `cargo
+     fetch` and `cargo build` are the builder's to follow, not checked.
+   - RUSTFLAGS are compared by meaning, never as a string. The string is split
+     on the ASCII space only, as cargo 1.95.0 splits it. `--remap-path-prefix=FROM=TO`
+     and `--remap-path-prefix FROM=TO` are both read, and `-C link-arg=X` and
+     `-Clink-arg=X`. The FROM sides are host paths and are not compared, so two
+     checkouts at different paths give equal flags. A token holding a quote, a
+     backslash, or any whitespace or control character other than the space is
+     refused by name.
+   - `check-path` gains `--verify-sha256`. It hashes the bytes at PATH, read
+     through a descriptor opened without following a symlink, and compares them
+     with the matched file's sha256. It refuses a missing or non-regular file, a
+     symlink and a file over 512 MiB, the size being read before any byte. The
+     cap is on size alone. Without the flag `check-path` is unchanged:
+     membership, status and size. The GGUF stays size-checked. The flag narrows
+     the window and does not close it: hashing a descriptor and then exec'ing
+     the path stays racy for a regular file renamed over or rewritten after the
+     hash, and only the final path component is checked.
+   - Reproducibility (G2a), on the laptop only (Sam's decision of
+     2026-11-28, 017-research-16): the same commit built a second time, from a
      fresh checkout at a different path and with the pinned target-dir removed
-     first, must produce the same sha256 (laptop only, by Sam's decision of
-     2026-11-28, 017-research-16). The second build uses the same Rust, flags
-     and Command Line Tools, so it exercises the path remaps and any
-     nondeterminism; the Mach-O header records the SDK and ld versions
-     (017-research-12) and the debug map records paths (017-research-13). The
-     one cross-host check, on hellmini, matched (sha 8a0cdf44, 017-research-16)
-     and stays on record.
+     first, must produce the same sha256. `add-source-build` records the first
+     build as `builds[0]`. `provenance.py record-reproduction --id --worktree
+     --binary --facts --host mac` appends the second, from facts taken in the
+     second checkout. Both builds are on one host, so `reproduced_on` stays one
+     name and the second `builds` record is what shows the second build. It
+     refuses, writing nothing: with `setup error: toolchain differs` when
+     `clt_pkg_version`, `ld_v` or `macos_sdk` differ from the entry's (checked
+     before the other comparisons; a toolchain difference is a setup error and
+     not a reproduction result); with `inputs differ` when the commit,
+     `erisinky_commit`, `rustc -vV`, `cargo -V`, the `Cargo.lock` hash, the remap
+     targets, the link args or the target-dir differ; with `same checkout, not a reproduction` when the
+     worktree is one already recorded, so a repeated call appends nothing; and
+     with `not reproduced` when toolchain and inputs are equal and the sha256
+     differs, which leaves a single-build entry and sends the route back to Sam.
+     The second build uses the same Rust, flags and Command Line Tools, so it
+     exercises the path remaps and any nondeterminism; the Mach-O header records
+     the SDK and ld versions (017-research-12) and the debug map records paths
+     (017-research-13). The one cross-host check, on hellmini, matched (sha
+     8a0cdf44, 017-research-16) and stays on record.
+   - What the record attests. Two `builds` records at distinct checkout paths,
+     with equal toolchain and inputs and a byte-equal binary, attest that and no
+     more. They do not show that the pinned target-dir was removed before the
+     second build, that the binary is not a copy of the first build's (the facts
+     name the worktree they were taken in, but they are unauthenticated JSON), or
+     that no ignored file was in the checkout (`git status` does not list them).
+     `--note` carries the recorder's own claim on those points, and nothing
+     checks it.
    - The verified binary is copied to
-     `~/.qwen-coprocessor-stack/runtimes/erisinky-<sha12>/inkling` on internal
-     storage and served from there. A later `cargo build` in the erisinky
-     checkout then cannot change what the keepalive runs.
+     `~/.qwen-coprocessor-stack/runtimes/erisinky-<binsha12>/inkling` on internal
+     storage and served from there. No command makes the copy; the keepalive
+     refuses a binary that is not in an `erisinky-<hex>/` directory. A later
+     `cargo build` in the erisinky checkout then cannot change what the keepalive
+     runs.
    - Unit tests in the RDR-016 style: stdlib `unittest`, a fake GitHub API on
      port 0, a throwaway git repo as the worktree, no network.
 
-3. **keepalive-mac slot `inkling-mac` on :8086**, modelled on coder-mac:
-   - `INKLING_ENABLED` (default 0 until P3 passes), an off-file
-     `~/.qwen-coprocessor-stack/inkling-mac.off`, a port-specific end-anchored
-     pattern on the install path (`.../erisinky-<sha12>/inkling serve-openai .*--port 8086( |$)`),
-     `reap_pat`/`guard_single` (`keepalive-mac.sh:74-108`), adoption of a server
-     that outlived the previous keepalive (`:279-284`), reaping in the shutdown
-     trap (`:275`).
-   - Provenance gate: `check-path` for the binary
-     (`--id erisinky@<sha12>`) and for the GGUF (`--id inkling-2-mini-gguf@23c938b0`),
-     each with `--size`, plus a count assert of 2, as `coder_prov_ok` does
-     (`:124-136`). Same `QWEN_PROVENANCE_ENFORCE=0` escape hatch, logged.
-   - Readiness: `/health`, plus a one-token completion until the first success
-     after a spawn (the `coder_up` pattern, `:143-151`).
-   - Memory backstop `INKLING_MIN_FREE_GB=26`: 16.3 GiB weights, 4 GiB KV at
+3. **keepalive-mac slot `inkling-mac` on :8086**, modelled on coder-mac. Merged
+   as PR #177 (bead gj36.3.7):
+   - `INKLING_ENABLED` defaults to 0 and stays 0 until P3 passes; with 0 the slot
+     does not probe :8086, look for a process or reap one. `INKLING_MANIFEST_ID`
+     defaults to `erisinky@unset`, which names no entry, so an enabled slot
+     refuses, with `REFUSING` in the log, until a real `erisinky@<commit12>`
+     entry exists and is named. An off-file
+     `~/.qwen-coprocessor-stack/inkling-mac.off` stops the server within one tick
+     and holds it down.
+   - `INKLING_PAT='.*/erisinky-[0-9a-f]+/inkling serve-openai .*--port 8086( |$)'`
+     is version-agnostic: any install directory, port 8086 only, end-anchored. It
+     spares `:80861`, `:8085` and a binary in a build tree, and a new binary hash
+     still reaps the old process. `reap_pat`, `guard_single`, adoption and the
+     shutdown trap all use it. The install path must have that shape, or the
+     gate refuses even under `QWEN_PROVENANCE_ENFORCE=0`, since the pattern could
+     not see the server.
+   - One engine at a time: while any other `inkling` engine process runs (a CLI
+     run, a bench out of a build tree), the slot refuses to launch and logs it.
+   - Adoption of a server that outlived the previous keepalive: it is adopted
+     when the process listening on :8086 matches `INKLING_PAT` and `/health`
+     answers 200 (serving) or 503 (still loading), with a fresh load budget.
+     Anything else is not adopted. Adoption does not re-run the provenance
+     gate; the gate runs at each spawn.
+   - Provenance gate, at each spawn: `check-path` for the binary
+     (`--id erisinky@<commit12>`, with `--verify-sha256`, so a same-size changed
+     byte is refused) and for the GGUF (`--id inkling-2-mini-gguf@23c938b0`, with
+     `--size` only; the 17.5 GB file is never hashed at spawn), plus a count
+     assert of 2, as `coder_prov_ok` does. Each interpreter call is bounded at
+     20 s and a timeout is a refusal. Same `QWEN_PROVENANCE_ENFORCE=0` escape
+     hatch, logged as `PROVENANCE BYPASS`; it does not launch what is not there.
+   - Readiness: `/health` (503 while the model loads, 200 once it has), plus a
+     one-token completion until the first success after a spawn (the `coder_up`
+     pattern); after that `/health` alone.
+   - Memory backstop `INKLING_MIN_FREE_GB=27`: 16.3 GiB weights, 4 GiB KV at
      128K, up to about 1.6 GiB prefill scratch (0.4 MiB/token at a 4,096-token
-     chunk, `I DESIGN.md:16`), and the parked-context cap from item 4.
+     chunk, `I DESIGN.md:16`), the 4 GiB parked-context cap from item 4, and
+     about 0.49 GiB outside that cap (the live context's two checkpoints, 0.33
+     GiB, and the live context's `tip` snapshot during a swap, 0.16 GiB). The sum
+     is 26.4, rounded up. G2f records the memory actually used at a full cap.
    - Backend entry: `id inkling-mac`, `url http://localhost:8086/v1`,
      `tier remote`, `capacity heavy`, `weight 1`, `ctx_size 131072`,
-     `modality text`, `pin_only true`, `expected_build erisinky-<sha12>`,
+     `modality text`, `pin_only true`, `expected_build erisinky-<commit12>`,
      `no_schema true`, `no_tokenize true`. Written to the live config and an
      example under `config/`.
 
 4. **Parked contexts** for interleaved sessions. With one live context, two
    qwen-code sessions alternating on the server would each re-prefill their
    whole history on every switch (28K tokens at 762 tok/s is 37 s). The engine
-   thread keeps an LRU of parked contexts, each a copy of full-attention KV
-   `[0, n_past)`, its checkpoint and its token list, capped by bytes (default
-   4 GiB, about three 32K contexts). A request whose prefix matches a parked
-   context swaps it in by copy instead of re-prefilling. The match is by token
-   prefix, not by any session id, so it needs nothing from the client.
+   thread keeps a byte-capped LRU of parked contexts (`src/openai/parked.rs`,
+   `src/openai/prefix.rs`; erisinky PR #7, bead gj36.3.1). `--park-bytes` sets the
+   cap: the default is 4 GiB, and 0 turns parking off.
+   - An entry holds the context's token list, a host copy of its full-attention
+     KV for those positions, and up to three snapshots (conv state, window ring
+     and logits, 164.4 MiB each): the live context's checkpoints, at most two,
+     and a `tip` taken at the context's last position. The tip is the third.
+     Conv state cannot be rewound, so a context swapped back in needs a snapshot
+     at exactly its end; without the tip a swap-in would prefill the last
+     generation again. An entry counts its KV (32,768 bytes a token), 4 bytes a
+     token and its snapshots against the cap, and the store never holds more
+     than the cap.
+   - What serves a request is chosen by prefill cost, not by the longest common
+     prefix. For the live context and for each parked one the server works out,
+     from lengths alone, the plan the request would get (append, rollback to a
+     checkpoint, exact retry or full re-prefill); the cost is the tokens that
+     plan prefills. A parked context is swapped in only when its cost is strictly
+     below the live context's, so a tie keeps the live context and copies
+     nothing. Among parked contexts the cheapest wins, then the longer shared
+     prefix, then the one parked more recently. Cost, because a parked context
+     that shares a long prefix but has no snapshot at or below it would prefill
+     everything anyway, and swapping to it would only throw the live one away.
+     The match uses tokens only and never a session id, so it needs nothing from
+     the client. The swap exchanges the KV block by block, so two whole copies
+     are never in memory, then restores the parked context's tip; the usual plan
+     runs on it after that.
+   - A context is parked when it is set aside, by a swap or by a request that
+     will re-prefill in full (a new conversation). A rollback or an append is the
+     same conversation going on and parks nothing. A context under
+     `MIN_PARK_TOKENS`, 2,048 tokens, is not parked, nor is one whose entry is
+     larger than the cap. The oldest entries are evicted to make room before a
+     copy is made. The length guard runs first, so a refused request parks and
+     swaps nothing.
+   - Each park, swap, evict and park_skip writes one log line to stderr, with the
+     tokens, the entry's bytes and the store's total bytes and entries after the
+     action; a swap line also gives `lcp` and `prefill`, and a park_skip line the
+     cap and a reason (`short`, `too_big`, `no_logits`, `snapshot_failed` or
+     `export_failed`). The request line gains the `swapped` key (item 1), and
+     `/health` reports `parks`, `swaps`, `evictions`, `park_skips`,
+     `parked_bytes` and `parked_entries`.
+   - Size. A 32K context is 1.0 GiB of KV and 0.48 GiB of snapshots, 1.48 GiB, so
+     4 GiB holds two of them (2.96 GiB), not three. It holds one context up to
+     about 115K tokens, or two up to about 50K each. qwen-code's contexts start
+     near 45K tokens (about 1.9 GiB), so two fit and three do not. About 0.49
+     GiB sits outside the cap: the live context's two checkpoints (0.33 GiB) and
+     the tip of the live context while a swap is under way (0.16 GiB).
+   - Side requests. The z7dk classifier found none in its three captured runs
+     (22 POSTs; the runs were too short to trigger compression or forked agents),
+     and a context under 2,048 tokens is not parked, so short ones cost nothing.
+     A side request over 2,048 tokens re-prefills in full on the live main,
+     which parks the main; with two 45K mains the store has about 0.22 GiB spare,
+     so such a request can evict the other main. A client that rewrites its early
+     history parks a context that never matches again and can push out a live
+     one. Neither is handled yet (bead 2k83).
+   - A context is parked whole, so a new conversation that shares only the
+     system prompt and the tools with a parked one still pays a full prefill (the
+     90 to 98 s of G1d). Bead eza3 is the open answer, now scoped to one pinned
+     snapshot at the end of that head.
+   - Evidence recorded on bead gj36.3.1 (the author's laptop runs): switching
+     between two interleaved 8K conversations fell from 10.1-10.6 s to
+     0.24-0.31 s; after a swap-in, an append (48,546 tokens) and a rollback
+     (47,230) gave argmax 64/64 and KL 0 against a full re-prefill, and the
+     control with the restore switched off gave 62/64 and 63/64.
 
 5. **Battery measurement** under the CLAUDE.md eval rules: control arm, 3
    repeats, serial, coder-mac off, `max_output_tokens` 16,384, a session config
@@ -413,9 +559,11 @@ reuse (P4).
 ### Bright line
 
 Nothing serves on :8086 unless both the binary and the GGUF are in
-`models/MANIFEST.json`, verified on host `mac`, at their manifested sizes. The
-keepalive refuses otherwise, through the same logged escape hatch as every other
-slot. The binary that serves is the copy in the install directory, never a path
+`models/MANIFEST.json`, verified on host `mac`: the binary at its manifested
+sha256 and the GGUF at its manifested size. The keepalive checks this at each
+spawn and refuses otherwise, through the same logged escape hatch as every other
+slot. A server that outlived the keepalive is adopted without the check. The
+binary that serves is the copy in the install directory, never a path
 inside a build tree. A cached KV segment is mounted only under a key computed
 from the exact bytes in the current request and the served GGUF's sha256.
 
@@ -515,6 +663,9 @@ engine trait, then the real engine. Gates:
 
 **P2: Provenance and keepalive (this repo, items 2-4).**
 
+Code reviewed and merged on 2026-11-29: items 2 and 3 as PRs #171 to #177 in this
+repo, item 4 as erisinky PR #7. The gates below have not been run.
+
 Entry condition: none beyond P1. The earlier condition, hellmini installs approved to labrun before G2a, no longer applies: on 2026-11-28 Sam decided that G2a runs on the laptop only and hellmini returns to CI use (017-research-16).
 
 Gates:
@@ -522,17 +673,24 @@ Gates:
 - G2a, reproducible build, on the laptop (Sam, 2026-11-28; 017-research-16).
   Two clean builds of the same commit have the same sha256: the second from a
   fresh checkout at a different path, with the pinned target-dir removed
-  first. Both use Rust 1.95.0; `--locked`; the same RUSTFLAGS (the two
-  `--remap-path-prefix` flags and `-C link-arg=-Wl,-S`); the same pinned
+  first. Both use Rust 1.95.0; `--locked`; the same RUSTFLAGS by meaning (the
+  same remap targets, `/build/erisinky` and `/cargo`, and `-C link-arg=-Wl,-S`;
+  the remap source paths are host paths and differ); the same pinned
   target-dir path; and the same Command Line Tools (017-research-12,
-  017-research-13). Falsified by a difference between the two builds; then
-  the binary is recorded as a single-build `self-built` entry and the route
-  goes back to Sam. The cross-host match on hellmini (sha 8a0cdf44) is the
-  one-time evidence that these pins also hold across hosts.
-- G2b, refusal. The keepalive refuses a binary with one byte changed, a GGUF
-  of the wrong size, and a missing file, logging `REFUSING` each time; with
-  `QWEN_PROVENANCE_ENFORCE=0` it logs the bypass and launches. Falsified by a
-  launch without a log line.
+  017-research-13). The first build is recorded by `add-source-build` and the
+  second by `record-reproduction` (item 2). A difference in
+  `clt_pkg_version`, `ld_v` or `macos_sdk` between the two is a setup error and
+  not a result. Falsified by a different sha256 with equal toolchain and inputs
+  (`not reproduced`); then the binary stays a single-build `self-built` entry
+  and the route goes back to Sam. The cross-host match on hellmini (sha
+  8a0cdf44) is the one-time evidence that these pins also hold across hosts.
+- G2b, refusal. At each spawn the keepalive refuses a binary with one byte
+  changed (the binary is hashed with `check-path --verify-sha256`, so a change
+  that keeps the size is caught), a GGUF of the wrong size (size only), and a
+  missing file, logging `REFUSING` each time; with `QWEN_PROVENANCE_ENFORCE=0` it
+  logs `PROVENANCE BYPASS` and launches, unless the binary or the GGUF is
+  missing or the binary is outside an `erisinky-<hex>/` directory. Falsified by
+  a launch without a log line.
 - G2c, unattended start. Under launchd, not a login shell, a cold start reads
   the GGUF from `/Volumes/SanHell` and serves within `LOAD_BUDGET`. This is the
   TCC check: Full Disk Access is granted to `/bin/bash`, and it is not yet known
@@ -545,12 +703,16 @@ Gates:
   bead).
 - G2e, interleaving. Two concurrent `qwen_spawn` sessions pinned to
   `inkling-mac`: after each session's first request, no request prefills more
-  than its new suffix plus 2,048 tokens. Falsified by a full re-prefill on a
-  switch.
+  than its new suffix plus 2,048 tokens. Falsified by a full re-prefill of a
+  main-loop request on a switch. Side requests (chat compression, forked
+  agents, recap) that re-prefill in full are counted and recorded as their own
+  number, as in G1d, and do not gate (Sam, 2026-11-29, ask g2e-side-requests,
+  option a). The check reads `prefilled_tokens`, `full_reprefill` and `swapped`
+  from the request log and the swap lines (item 4).
 - G2f, coexistence. With vision-mac, embed and rerank up and a 128K context
   filled, peak memory and `free_gb` are recorded, and the backstop defers a
   respawn when it should. This is a recorded measurement, not pass/fail; the
-  number feeds Decision 6.
+  number feeds Decision 6 and checks `INKLING_MIN_FREE_GB`, 27 by sum (item 3).
 
 **P3: Battery (item 5).** Arm A uses effort 0.9, the template default that
 `gajx` ran under, so the comparison with run-013 isolates the runtime. Arm B,
@@ -761,7 +923,7 @@ whether the model ever emits `<|content_invoke_tool_text|>`.
   locally. The MIT repo holds only config, keepalive and provenance changes.
 - The M4 Max runs prefill on the fallback path, so prefill-heavy numbers here
   will trail upstream's M5 figures. Decode is the measured win.
-- erisinky and coder-mac fit in memory together (about 26 GiB plus about 45 GB)
+- erisinky and coder-mac fit in memory together (about 27 GiB plus about 45 GB)
   but share 546 GB/s of bandwidth, so both slow down under concurrent load.
   Measurements in this RDR run with coder-mac off.
 
@@ -924,3 +1086,4 @@ recommendation the draft carried; his choice is recorded as given (Decisions 11 
 - 2026-11-29: Amended (wording to match reviewed P1 code, Sam's standing grant). Sections changed: Context (The chat template (T)), Decision item 1 (renderer, prefix reuse), Approach P1 (G1a, G1b), Key discoveries, Deferred item 6 (Segments), Decisions (11 added). Finding 017-research-17.
 - 2026-11-29: Amended (P1 closed; Sam's standing grant to match reviewed code, and his P1 rulings). Sections changed: Decision item 1 (routes, threading, limits, output parsing, sampling, prefix reuse and request log, guards, flags, dependencies), Approach P1 (heading, results of G1b, G1c, G1d), Context (tool-result names), Key discoveries, Decisions (1, 12 added). Finding 017-research-18.
 - 2026-11-29: Wording (standing grant): Key discoveries records the first hellmini window from 017-research-14 (installs done, cross-host sha match, the single-buffer load failure fixed by bead 51cj) and drops the stale 'will be installed' and copy-for-benchmarks sentences; residual akqn (N3).
+- 2026-11-29: Amended (wording to match the reviewed P2 code, Sam's standing grant 3; PRs #171 to #177 in this repo and erisinky PR #7). Sections changed: Decision item 1 (`/health` counters, request log), items 2, 3 and 4, Bright line, Approach P2 (status, G2a, G2b, G2e, G2f), Consequences (memory figure). Carries residual dogv (S2, S6, RUSTFLAGS comparison, add-source-build inputs) and Sam's answer to ask g2e-side-requests (option a).
