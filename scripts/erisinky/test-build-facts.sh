@@ -73,13 +73,14 @@ if python3 -I -c 'import json,sys; assert isinstance(json.load(open(sys.argv[1])
   ok "stdout is one valid JSON object"
 else fail "stdout is not a JSON object: $(head -c 300 "$j")"; fi
 expect "exact key set" \
-  "binary,cargo_V,cargo_lock_sha256,clean,clt_pkg_version,commit,erisinky_commit,host,ld_v,macos_sdk,rustc_vV,rustflags,target_dir" \
+  "binary,cargo_V,cargo_lock_sha256,clean,clt_pkg_version,commit,erisinky_commit,host,ld_v,macos_sdk,rustc_vV,rustflags,target_dir,worktree" \
   "$(jget "$j" "','.join(sorted(j))")"
 expect "binary.sha256 matches shasum" "$(shasum -a 256 "$bin" | cut -d' ' -f1)" "$(jget "$j" "j['binary']['sha256']")"
 expect "binary.size matches byte count (integer), with a GNU-style stat first on PATH" "$(wc -c < "$bin" | tr -d ' ')|int" "$(jget "$j" "str(j['binary']['size'])+'|'+type(j['binary']['size']).__name__")"
 expect "binary.path is the path given" "$bin" "$(jget "$j" "j['binary']['path']")"
 expect "binary keys" "path,sha256,size" "$(jget "$j" "','.join(sorted(j['binary']))")"
 expect "commit equals git rev-parse HEAD" "$($git rev-parse HEAD)" "$(jget "$j" "j['commit']")"
+expect "worktree is the physical path of --worktree" "$repo_phys" "$(jget "$j" "j['worktree']")"
 expect "clean is true on a clean tree" True "$(jget "$j" "j['clean']")"
 expect "cargo_lock_sha256 matches shasum" "$(shasum -a 256 "$repo/Cargo.lock" | cut -d' ' -f1)" "$(jget "$j" "j['cargo_lock_sha256']")"
 expect "rustc_vV is the full multi-line output" 4 "$(jget "$j" "len(j['rustc_vV'].split(chr(10)))")"
@@ -100,7 +101,7 @@ python3 -I - "$schema" "$j" > "$tmp/schemacheck" 2>&1 <<'PY'
 import json, re, sys
 schema = json.load(open(sys.argv[1]))["definitions"]["build"]["properties"]
 j = json.load(open(sys.argv[2]))
-not_in_build = {"host", "clean", "rustflags", "erisinky_commit", "binary"}  # inputs add-source-build maps
+not_in_build = {"host", "clean", "rustflags", "erisinky_commit", "binary", "worktree"}  # inputs add-source-build maps
 bad = []
 for k, v in j.items():
     if k in not_in_build:
@@ -218,6 +219,11 @@ run --worktree "$repo" --binary "$bin" --target-dir "$tmp/tgt-link" > "$tmp/o29"
 expect "target_dir that is a symlink to the real target dir contains the binary" 0 "$rc"
 run --worktree "$repo" --binary "$bin" --target-dir "$tmp/nodir" > "$tmp/o27" 2>"$tmp/e27"; rc=$?
 refused "target_dir that does not exist: non-zero, no stdout" "$rc" "$tmp/o27" "$tmp/e27" 'target dir not found'
+
+# 9b. worktree is the physical path: a symlinked or ..-spelled --worktree reports the same realpath
+ln -s "$repo" "$tmp/repo-link"
+run --worktree "$tmp/repo-link" --binary "$bin" > "$tmp/o30" 2>"$tmp/e30"; rc=$?
+expect "symlinked --worktree: exit 0 and worktree is the physical path" "0|$repo_phys" "$rc|$(jget "$tmp/o30" "j['worktree']")"
 
 # 10. paths that begin with a dash, and a relative binary path
 cwd="$tmp/cwd"; mkdir "$cwd"; cp "$bin" "$cwd/-dashbin"; cp -R "$repo" "$cwd/-wt"

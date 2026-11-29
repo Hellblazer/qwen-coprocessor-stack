@@ -120,7 +120,7 @@ def _sha256_stream(f: Any, max_bytes: int | None = None, chunk_size: int = 1 << 
         total += len(chunk)
         if max_bytes is not None and total > max_bytes:
             raise ProvenanceError(
-                f"refusing --verify-sha256: the file grew past the {max_bytes}-byte limit while being read"
+                f"the file grew past the {max_bytes}-byte limit while being read"
             )
         h.update(chunk)
     return h.hexdigest()
@@ -132,7 +132,8 @@ def sha256_file(path: Path, chunk_size: int = 1 << 20) -> str:
 
 
 # `check-path --verify-sha256` hashes the file at spawn, so it is for small runtime binaries; anything
-# larger (a GGUF) stays size-checked only.
+# larger (a GGUF) stays size-checked only. The cap is on size alone: a GGUF under it (a small mmproj)
+# is hashed too.
 VERIFY_SHA256_MAX_BYTES = 512 << 20
 
 
@@ -430,6 +431,15 @@ SELF_BUILT_DIR_PREFIX = f"{SELF_BUILT_NAME}-"  # install dirs, and the path name
 _SB_ENTRY_KEYS = {
     "id", "kind", "status", "source", "format", "trust_tier", "build", "files", "verified_on", "verified_at", "notes",
 }
+# The pinned build recipe. These are decisions of RDR-017 Item 2, not defaults: a build that does
+# not match them is a different build and is refused, never recorded.
+SOURCE_BUILD_RUSTC = "1.95.0"
+SOURCE_BUILD_TARGET_DIR = "/tmp/erisinky-build/target"
+# RUSTFLAGS must carry exactly these remap targets (worktree, CARGO_HOME) and exactly this link arg:
+# a third remap or another link arg is refused, not recorded. Which host path each target replaced
+# (the FROM side) is not compared (dogv).
+SOURCE_BUILD_REQUIRED_REMAP_TARGETS = ("/build/erisinky", "/cargo")
+SOURCE_BUILD_REQUIRED_LINK_ARG = "-Wl,-S"
 _SB_SOURCE_KEYS = {"host", "repo", "revision"}
 _SB_FILE_KEYS = {"path", "sha256", "size"}
 
@@ -494,6 +504,23 @@ def check_self_built_entry(entry: dict[str, Any], allowlist: dict[str, Any]) -> 
     if not isinstance(env, dict) or set(env) != {"ERISINKY_COMMIT"}:
         raise refuse("build_env must hold ERISINKY_COMMIT and nothing else", "record only the pinned commit")
 
+    # The pinned recipe, so a hand-edited entry cannot weaken what add-source-build refused to record.
+    if build.get("link_args") != [SOURCE_BUILD_REQUIRED_LINK_ARG]:
+        raise refuse(
+            f"build.link_args is {build.get('link_args')!r}, not [{SOURCE_BUILD_REQUIRED_LINK_ARG!r}]",
+            "record a build made with exactly -C link-arg=" + SOURCE_BUILD_REQUIRED_LINK_ARG,
+        )
+    if build.get("remap_targets") != sorted(SOURCE_BUILD_REQUIRED_REMAP_TARGETS):
+        raise refuse(
+            f"build.remap_targets is {build.get('remap_targets')!r}, not {sorted(SOURCE_BUILD_REQUIRED_REMAP_TARGETS)!r}",
+            "record a build made with exactly the two pinned --remap-path-prefix targets",
+        )
+    if build.get("target_dir") != SOURCE_BUILD_TARGET_DIR:
+        raise refuse(
+            f"build.target_dir is {build.get('target_dir')!r}, not {SOURCE_BUILD_TARGET_DIR!r}",
+            f"record a build made with --target-dir {SOURCE_BUILD_TARGET_DIR}",
+        )
+
     if "builds" in build:
         builds = build["builds"]
         if not isinstance(builds, list) or not builds:
@@ -501,12 +528,15 @@ def check_self_built_entry(entry: dict[str, Any], allowlist: dict[str, Any]) -> 
         hosts: list[str] = []
         first_at: dict[str, int] = {}
         for i, rec in enumerate(builds):
-            if not isinstance(rec, dict) or set(rec) != {"host", "worktree"} or not all(
-                isinstance(v, str) and v for v in rec.values()
+            if (
+                not isinstance(rec, dict)
+                or not {"host", "worktree"} <= set(rec) <= {"host", "worktree", "note"}
+                or not all(isinstance(v, str) and v for v in rec.values())
             ):
                 raise refuse(
-                    f"build.builds[{i}] must be an object of host and worktree, both non-empty strings",
-                    "record only the host and the worktree path",
+                    f"build.builds[{i}] must be an object of host and worktree, and optionally a note, "
+                    "all non-empty strings (a note must not be empty)",
+                    "record only the host, the worktree path and an optional note",
                 )
             if not rec["worktree"].startswith("/"):
                 raise refuse(
@@ -584,8 +614,12 @@ def _norm_path(p: Any) -> str:
 
 
 def _worktree_key(p: Any) -> str:
-    """The comparison key for a recorded worktree path: `_norm_path`, without a trailing `/`."""
-    return _norm_path(p).rstrip("/") or "/"
+    """The comparison key for a recorded worktree path: lowercased (APFS), without a trailing `/`.
+
+    A backslash is a legal character in a POSIX file name and stays one: `/a/b\\c` and `/a/b/c` are two
+    directories. (`_norm_path` folds it to `/` for check-path, which also reads Windows paths.)
+    """
+    return str(p or "").lower().rstrip("/") or "/"
 
 
 def _under_reserved_dir(p: Any) -> bool:
@@ -1817,21 +1851,13 @@ def cmd_add_runtime(args: argparse.Namespace) -> int:
 # add-source-build (RDR-017 item 2, bead gj36.3.4)
 # --------------------------------------------------------------------------
 
-# The pinned build recipe. These are decisions of RDR-017 Item 2, not defaults: a build that does
-# not match them is a different build and is refused, never recorded.
-SOURCE_BUILD_RUSTC = "1.95.0"
-SOURCE_BUILD_TARGET_DIR = "/tmp/erisinky-build/target"
-# RUSTFLAGS must carry exactly these remap targets (worktree, CARGO_HOME) and exactly this link arg:
-# a third remap or another link arg is refused, not recorded. Which host path each target replaced
-# (the FROM side) is not compared (dogv).
-SOURCE_BUILD_REQUIRED_REMAP_TARGETS = ("/build/erisinky", "/cargo")
-SOURCE_BUILD_REQUIRED_LINK_ARG = "-Wl,-S"
 GH_COMMIT_TIMEOUT_S = 30  # the GitHub commit lookup gives up after this long (add-runtime's calls are untimed)
 SOURCE_BUILD_TOOLCHAIN_FILE = "rust-toolchain.toml"
 
 # What build-facts.sh emits (scripts/erisinky/build-facts.sh); `rustflags`, `target_dir` and
 # `erisinky_commit` may be null there and are checked on their own.
 _FACTS_STR_KEYS = ("host", "commit", "rustc_vV", "cargo_V", "cargo_lock_sha256", "macos_sdk", "ld_v", "clt_pkg_version")
+# `worktree` (the realpath build-facts.sh ran in) is checked on its own; facts without it are refused.
 
 
 class RustflagsNorm(NamedTuple):
@@ -1981,6 +2007,11 @@ def _load_build_facts(path: str | Path) -> dict[str, Any]:
     for key in _FACTS_STR_KEYS:
         if not isinstance(facts.get(key), str) or not facts[key]:
             raise bad(f"field {key!r} is missing or not a non-empty string")
+    if not isinstance(facts.get("worktree"), str) or not facts["worktree"].startswith("/"):
+        raise bad(
+            "field 'worktree' is missing or not an absolute path (facts from an older build-facts.sh do not "
+            "name the worktree they came from)"
+        )
     if facts.get("clean") is not True:
         raise bad("`clean` is not true: the build was made from a tree with uncommitted changes")
     for key in ("rustflags", "target_dir", "erisinky_commit"):
@@ -2034,6 +2065,38 @@ def _require_regular_file(binary_path: Path, refuse: Callable[[str, str], Proven
         raise refuse(f"binary {binary_path} is not a file", "pass the built binary")
 
 
+def _same_directory(a: str | Path, b: str | Path) -> bool:
+    """True when two paths name one directory: equal realpaths, or `os.path.samefile` (firmlinks, case variants)."""
+    ra, rb = os.path.realpath(a), os.path.realpath(b)
+    if ra == rb:
+        return True
+    try:
+        return os.path.samefile(ra, rb)
+    except OSError:
+        return False
+
+
+def _require_facts_from_worktree(
+    facts: dict[str, Any], worktree: Path, refuse: Callable[[str, str], ProvenanceError]
+) -> None:
+    """The facts were taken in `worktree`: build-facts.sh records the realpath it ran in."""
+    if not _same_directory(facts["worktree"], worktree):
+        raise refuse(
+            f"facts worktree {facts['worktree']} is not --worktree {os.path.realpath(worktree)}: "
+            "the facts were taken in another checkout",
+            "run build-facts.sh in the worktree you pass, and re-run",
+        )
+
+
+def _clean_note(note: str | None, refuse: Callable[[str, str], ProvenanceError]) -> str | None:
+    """`--note TEXT` for a build record: None when not given, refused when empty."""
+    if note is None:
+        return None
+    if not note.strip():
+        raise refuse("--note is empty", "pass the sentence to record, or leave --note out")
+    return note.strip()
+
+
 def _require_binary_is_facts(
     binary_path: Path, facts: dict[str, Any], refuse: Callable[[str, str], ProvenanceError]
 ) -> tuple[str, int]:
@@ -2056,6 +2119,8 @@ def cmd_add_source_build(args: argparse.Namespace) -> int:
     def refuse(why: str, step: str) -> ProvenanceError:
         return ProvenanceError(f"refusing: add-source-build {why}. Sanctioned next step: {step}.")
 
+    note = _clean_note(getattr(args, "note", None), refuse)
+
     build_command = args.build_command.strip()
     if not build_command:
         raise refuse("--build-command is empty", "pass the exact command the build ran")
@@ -2070,6 +2135,7 @@ def cmd_add_source_build(args: argparse.Namespace) -> int:
     facts = _load_build_facts(args.facts)
     if facts["commit"] != commit:
         raise refuse(f"facts commit {facts['commit']!r} is not {commit}", "run build-facts.sh in the worktree at this commit")
+    _require_facts_from_worktree(facts, worktree, refuse)
 
     # The worktree: HEAD is the commit and nothing is modified or untracked.
     _require_clean_worktree(worktree, commit, refuse)
@@ -2185,6 +2251,8 @@ def cmd_add_source_build(args: argparse.Namespace) -> int:
         "verified_at": utc_now_iso(),
     }
     entry["files"][0]["path"] = f"{self_built_install_dir_name(entry)}/{SELF_BUILT_BINARY}"
+    if note is not None:
+        entry["build"]["builds"][0]["note"] = note
     if args.notes:
         entry["notes"] = args.notes
 
@@ -2285,6 +2353,7 @@ def cmd_record_reproduction(args: argparse.Namespace) -> int:
         return ProvenanceError(f"refusing: record-reproduction {why}. Sanctioned next step: {step}.")
 
     worktree = Path(args.worktree)
+    note = _clean_note(getattr(args, "note", None), refuse)
     manifest_at_load = load_manifest(args.manifest)
     manifest = copy.deepcopy(manifest_at_load)
     matches = [a for a in manifest.get("artifacts", []) if a.get("id") == args.id]
@@ -2298,6 +2367,15 @@ def cmd_record_reproduction(args: argparse.Namespace) -> int:
     entry = matches[0]
     if entry.get("trust_tier") != "self-built":
         raise refuse(f"entry {args.id!r} is not self-built", "only a source-built entry has a build to reproduce")
+    # The schema pass before any build[key] read: a hand-edited entry missing a build field is refused
+    # by name here, not met as a KeyError further down.
+    schema = json.loads(Path(args.schema).read_text())
+    errors = validate_instance(manifest_at_load, schema, schema)
+    if errors:
+        raise refuse(
+            f"manifest {args.manifest} does not validate against the schema: " + "; ".join(errors),
+            "fix the manifest (`validate` names each problem) and re-run",
+        )
     allowlist = load_allowlist(args.allowlist)
     check_self_built_entry(entry, allowlist)  # never amend an entry that is already wrong
     build = entry["build"]
@@ -2321,7 +2399,9 @@ def cmd_record_reproduction(args: argparse.Namespace) -> int:
             "align the Command Line Tools and SDK with the first build, rebuild in a fresh checkout and re-run build-facts.sh",
         )
 
-    # 2. The evidence is real: the tree is clean at the entry's commit, the binary is the one the facts describe.
+    # 2. The evidence is real: the facts were taken in this worktree, the tree is clean at the entry's
+    # commit, the binary is the one the facts describe.
+    _require_facts_from_worktree(facts, worktree, refuse)
     _require_clean_worktree(worktree, build["commit"], refuse)
     binary_path = Path(args.binary)
     _require_regular_file(binary_path, refuse)
@@ -2338,7 +2418,7 @@ def cmd_record_reproduction(args: argparse.Namespace) -> int:
     # 4. A different checkout: a rebuild in a tree already recorded proves nothing about the build.
     real = os.path.realpath(worktree)
     for rec in builds:
-        if _worktree_key(rec["worktree"]) == _worktree_key(real):
+        if _worktree_key(rec["worktree"]) == _worktree_key(real) or _same_directory(rec["worktree"], real):
             raise refuse(
                 f"same checkout, not a reproduction: {real} is already recorded as a build of {args.id!r} "
                 f"(host {rec['host']!r})",
@@ -2355,13 +2435,15 @@ def cmd_record_reproduction(args: argparse.Namespace) -> int:
             "do not record it; the entry stays a single build. Report the mismatch (G2a) before relying on this runtime",
         )
 
-    builds.append({"host": facts["host"], "worktree": real})
+    record: dict[str, str] = {"host": facts["host"], "worktree": real}
+    if note is not None:
+        record["note"] = note
+    builds.append(record)
     if facts["host"] not in build["reproduced_on"]:
         build["reproduced_on"].append(facts["host"])
 
     # The manifest as it would be written: the shared checks, the schema, then the cross-entry rules.
     check_self_built_entry(entry, allowlist)
-    schema = json.loads(Path(args.schema).read_text())
     errors = validate_instance(manifest, schema, schema)
     if errors:
         raise refuse("the manifest would not validate against the schema: " + "; ".join(errors), "fix the manifest and re-run")
@@ -2631,6 +2713,8 @@ def _verify_local_sha256(path: str, expected: Any) -> None:
     need not be the bytes executed), a non-regular file, a missing file, or one over
     `VERIFY_SHA256_MAX_BYTES`. The size is read from the opened descriptor and checked before any read;
     the read itself is capped too, so a file that grows meanwhile is not hashed past the limit.
+
+    This narrows the window and does not close it, and it is not a substitute for `verify`: hashing a descriptor and then exec'ing the path stays racy for a regular file renamed over or rewritten after the hash, and only the final path component is checked, so a symlinked directory is followed.
     """
     want = str(expected or "").strip().lower()
     if len(want) != 64 or any(c not in "0123456789abcdef" for c in want):
@@ -2661,14 +2745,17 @@ def _verify_local_sha256(path: str, expected: Any) -> None:
         if st.st_size > VERIFY_SHA256_MAX_BYTES:
             raise ProvenanceError(
                 f"refusing --verify-sha256 on {path}: {st.st_size} bytes exceeds the {limit_mib} MiB limit "
-                "(a model is size-checked, not hashed at spawn)"
+                "(a larger file is size-checked only, not hashed at spawn)"
             )
         f = os.fdopen(fd, "rb")
     except BaseException:
         os.close(fd)
         raise
     with f:
-        got = _sha256_stream(f, max_bytes=VERIFY_SHA256_MAX_BYTES)
+        try:
+            got = _sha256_stream(f, max_bytes=VERIFY_SHA256_MAX_BYTES)
+        except ProvenanceError as exc:
+            raise ProvenanceError(f"refusing --verify-sha256 on {path}: {exc}") from exc
     if got != want:
         raise ProvenanceError(f"sha256 mismatch for {path}: manifested {want}, on disk {got}")
 
@@ -3184,6 +3271,11 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--host", default="mac", choices=["mac"])
     sp.add_argument("--schema", default=str(DEFAULT_SCHEMA_PATH))
     sp.add_argument("--notes", default="")
+    sp.add_argument(
+        "--note",
+        help="one sentence recorded on this build's `builds` record, for what the record cannot show "
+        "(e.g. 'pinned target dir removed before build')",
+    )
     sp.set_defaults(func=cmd_add_source_build)
 
     sp = sub.add_parser(
@@ -3199,6 +3291,11 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--facts", required=True, help="scripts/erisinky/build-facts.sh output for this build (JSON)")
     sp.add_argument("--host", default="mac", choices=["mac"], help="the platform; mac is the only choice, as for add-source-build")
     sp.add_argument("--schema", default=str(DEFAULT_SCHEMA_PATH))
+    sp.add_argument(
+        "--note",
+        help="one sentence recorded on this build's `builds` record, for what the record cannot show "
+        "(e.g. 'pinned target dir removed before build')",
+    )
     sp.set_defaults(func=cmd_record_reproduction)
 
     sp = sub.add_parser(
@@ -3266,7 +3363,10 @@ def build_parser() -> argparse.ArgumentParser:
         "--verify-sha256",
         action="store_true",
         help="also hash the local file at PATH and compare with the manifest's sha256; refuses a missing "
-        "file, a symlink, or a file over 512 MiB (for small runtime binaries, never a GGUF)",
+        "file, a symlink, or a file over 512 MiB (for small runtime binaries; the cap is on size alone, so a "
+        "GGUF under it is hashed too). This narrows the window and is not a substitute for `verify`: a "
+        "regular file renamed over or rewritten after the hash is not caught, and only the final path "
+        "component is checked, so a symlinked directory is followed.",
     )
     sp.set_defaults(func=cmd_check_path)
 

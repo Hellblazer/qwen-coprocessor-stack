@@ -238,8 +238,9 @@ An entry has `kind: runtime`, `trust_tier: self-built`, `format: binary`,
 `cargo_lock_sha256`, `remap_targets`, `link_args`, `target_dir`,
 `build_command`, `build_env` (holds `ERISINKY_COMMIT`, 40-hex), `macos_sdk`,
 `ld_v`, `clt_pkg_version`, `reproduced_on` (the distinct build hosts, at least
-one) and `builds` (one `{host, worktree}` per build, the checkout's realpath;
-optional, see `record-reproduction`). No other `build` key is accepted, and `build`
+one) and `builds` (one `{host, worktree}` per build, the checkout's realpath,
+plus an optional non-empty `note`; the list itself is optional, see
+`record-reproduction`). No other `build` key is accepted, and `build`
 is refused on every other tier.
 
 Identity strings. The commit and the binary hash are separate and are never
@@ -287,12 +288,15 @@ manifest cannot make the tier vouch for another file's basename.
 The allowlist is read only when the manifest has a self-built entry, so every
 other manifest validates as before.
 
-`validate` does not compare `target_dir`, `remap_targets` or `link_args`; those
-are refused when the entry is written, by `add-source-build`. `check-path`
+`validate` and the shared check also hold the pinned recipe, so a hand-edited
+entry cannot weaken it: `link_args` is exactly `["-Wl,-S"]`, `remap_targets` is
+exactly `["/build/erisinky", "/cargo"]` and `target_dir` is
+`/tmp/erisinky-build/target`. `check-path`
 does not run these checks and still gates on membership, status and size only,
 by path or basename, unless `--verify-sha256` is passed (gj36.3.6): that hashes the
-local file and compares it with the manifest, for binaries up to 512 MiB; the
-keepalive wiring is gj36.3.7.
+local file and compares it with the manifest, for files up to 512 MiB; the
+cap is on size alone, so a GGUF under 512 MiB, such as a small mmproj, is hashed
+too. This narrows the window and does not close it, and it is not a substitute for `verify`: hashing a descriptor and then exec'ing the path stays racy for a regular file renamed over or rewritten after the hash, and only the final path component is checked, so a symlinked directory is followed. The keepalive wiring is gj36.3.7.
 
 #### `add-source-build`
 
@@ -303,7 +307,8 @@ $P add-source-build --repo Hellblazer/erisinky --commit <40-hex> --worktree <wt>
 ```
 
 Takes `--manifest`, `--allowlist`, `--schema` and `--gh-api-base` like the other
-commands, and `--notes`. There is no `--id`: the id is `erisinky@<commit12>` and
+commands, `--notes` (the entry's) and `--note TEXT` (stored on this build's
+`builds` record, for what the record cannot show; see "What the record attests"). There is no `--id`: the id is `erisinky@<commit12>` and
 the shared check refuses any other. `--host` is `mac` (the binary is a macOS one,
 and `verified_on` allows only `mac` and `box`). `--build-command` is required:
 `build-facts.sh` cannot know it. The command needs Python 3.11 or later (it
@@ -313,8 +318,10 @@ tests.
 
 Facts file: the JSON `build-facts.sh` prints. Fields used: `host`, `commit`,
 `clean`, `rustc_vV`, `cargo_V`, `cargo_lock_sha256`, `rustflags`, `target_dir`,
-`erisinky_commit`, `macos_sdk`, `ld_v`, `clt_pkg_version` and
-`binary{path,sha256,size}`. Mapping into the entry: `repo` is `--repo`;
+`erisinky_commit`, `macos_sdk`, `ld_v`, `clt_pkg_version`, `worktree` (the
+physical path `build-facts.sh` ran in) and `binary{path,sha256,size}`. Facts
+without `worktree` come from an older script and are refused: re-run
+`build-facts.sh`. Mapping into the entry: `repo` is `--repo`;
 `commit12` is `commit[:12]`; `reproduced_on` is `[host]` (the facts' host name,
 which is free text, not the `--host` value) and `builds` is `[{host, worktree}]`
 with `--worktree`'s realpath, the first build; `build.build_env.ERISINKY_COMMIT` is
@@ -330,7 +337,9 @@ a refusal that needs the network comes last:
 3. The facts file is a JSON object with every field above, `clean` is `true`, and
    `binary.sha256` is 64 hex. An older note named flat `sha256`, `size`,
    `sdk_version` and `ld_version` fields; those are not read.
-4. The facts' `commit` is `--commit`.
+4. The facts' `commit` is `--commit`, and the facts' `worktree` is `--worktree`
+   (equal realpaths, or the same directory by `os.path.samefile`): the facts
+   were taken in the checkout being vouched for.
 5. `git -C <worktree> rev-parse HEAD` is `--commit`, and `--worktree` is its own
    `rev-parse --show-toplevel` (symlinks resolved), which `build-facts.sh`
    also requires.
@@ -400,26 +409,31 @@ bash scripts/erisinky/build-facts.sh --worktree <wt2> --binary <bin2> --target-d
 $P record-reproduction --id erisinky@<commit12> --worktree <wt2> --binary <bin2> --facts facts2.json --host mac
 ```
 
-Takes `--manifest`, `--allowlist` and `--schema`. `--host` is `mac`, the only
+Takes `--manifest`, `--allowlist` and `--schema`, and `--note TEXT`, stored on
+the new `builds` record. `--host` is `mac`, the only
 choice, as for `add-source-build`; the host that is recorded is the facts'. No
 network and no build. It refuses, writing nothing, in this order:
 
-1. The id names exactly one self-built entry that passes `check_self_built_entry`
-   and has a `builds` list; the facts file has the shape `add-source-build`
-   needs and `clean` is `true`.
+1. The id names exactly one self-built entry; the manifest validates against the
+   schema (a hand-edited entry missing a `build` field is refused by name, not
+   met as a `KeyError`); the entry passes `check_self_built_entry` and has a
+   `builds` list; the facts file has the shape `add-source-build` needs
+   (including `worktree`) and `clean` is `true`.
 2. **Toolchain.** `clt_pkg_version`, `ld_v` and `macos_sdk` equal the entry's.
    If not: `setup error: toolchain differs`, naming each field with both values.
    This is not a reproduction result (G2a) and is checked before any file or git
    state.
-3. The worktree is its repository's top level, HEAD is the entry's commit, and
+3. The facts' `worktree` is `--worktree` (as for `add-source-build`). The worktree
+   is its repository's top level, HEAD is the entry's commit, and
    the tree is clean (the same check as `add-source-build`); the binary is a
    regular file, not a symlink, and its sha256 and size are the facts'.
 4. **Inputs.** `commit`, `erisinky_commit`, `rustc_vV`, `cargo_V`,
    `cargo_lock_sha256`, the remap targets, the link args and `target_dir` equal
    the entry's, and `rustflags` carries nothing else. If not: `inputs differ`,
    naming each field. The remap sources are host paths and are not compared.
-5. **Checkout.** The worktree's realpath (compared lowercased) is not already in
-   `builds`. If it is: `same checkout, not a reproduction`. A second identical
+5. **Checkout.** The worktree's realpath (compared lowercased, and by
+   `os.path.samefile` against each recorded path) is not already in
+   `builds`. A backslash in a path is an ordinary character here, not a separator. If it is: `same checkout, not a reproduction`. A second identical
    call is refused here, so it appends nothing.
 6. **Hash.** The binary's sha256 equals `files[0].sha256`. If not: `not
    reproduced`; the entry stays as it was and the mismatch goes to Sam.
@@ -427,8 +441,28 @@ network and no build. It refuses, writing nothing, in this order:
    schema and `check_self_built_manifest`, and is unchanged on disk since it was
    read at the start.
 
-On success it appends `{host, worktree}` to `builds` and the facts' host to
+On success it appends `{host, worktree}` (and the note, when given) to `builds`
+and the facts' host to
 `reproduced_on` if it is not there, then renames the new file into place.
+
+##### What the record attests
+
+Two `builds` records at distinct checkout paths, with equal toolchain and
+inputs and a byte-equal binary, attest exactly that. They do not attest:
+
+- that the pinned target dir was removed before the second build (nothing in
+  the facts shows an empty target dir);
+- that the binary is not a copy of build 1: the facts name the worktree they
+  were taken in and the command checks it is `--worktree`, but a binary hashed
+  in one place and moved into another checkout's target dir is not seen;
+- that no ignored file was present in the checkout: `git status` does not list
+  them (and `build-facts.sh` runs `git status --porcelain` without `--ignored`).
+
+`--note` is how the person making the build says what the record cannot show,
+for example `--note "pinned target dir removed before build"`. It is the
+recorder's claim, stored beside the build it is about; nothing checks it.
+The facts' `worktree` closes one gap only: the facts came from the checkout
+passed as `--worktree`, not from some other tree.
 
 ### Drift and CI
 

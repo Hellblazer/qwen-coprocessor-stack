@@ -15,8 +15,10 @@
 # exists: macos_sdk (xcrun --show-sdk-version), clt_pkg_version (the `version:` line
 # of pkgutil --pkg-info=com.apple.pkg.CLTools_Executables), rustc_vV, cargo_V,
 # cargo_lock_sha256, ld_v, commit, target_dir. host, clean, rustflags,
-# erisinky_commit and binary{path,sha256,size} are inputs add-source-build maps to
-# reproduced_on, link_args/remap_targets, build_env and files[0].
+# erisinky_commit, worktree and binary{path,sha256,size} are inputs add-source-build maps to
+# reproduced_on, link_args/remap_targets, build_env, builds[].worktree and files[0].
+# worktree is the physical path (pwd -P) of --worktree: add-source-build and
+# record-reproduction refuse facts whose worktree is not the --worktree they are given.
 # build_command is not emitted: add-source-build owns it (decided on gj36.3.4).
 #
 # `rustflags` is the whole truth: cargo takes CARGO_ENCODED_RUSTFLAGS first, then
@@ -123,7 +125,7 @@ for v in rustc_vV cargo_V macos_sdk ld_v clt_pkg_version host cargo_lock_sha256 
 done
 
 # JSON built by python's json module so multi-line values are escaped; unset env stays null
-BF_HOST=$host BF_COMMIT=$commit BF_CLEAN=$clean BF_RUSTC=$rustc_vV BF_CARGO=$cargo_V \
+BF_WORKTREE=$worktree BF_HOST=$host BF_COMMIT=$commit BF_CLEAN=$clean BF_RUSTC=$rustc_vV BF_CARGO=$cargo_V \
 BF_LOCK=$cargo_lock_sha256 BF_TARGET=$target_dir BF_SDK=$macos_sdk BF_LD=$ld_v \
 BF_CLT=$clt_pkg_version BF_BIN=$binary BF_BINSHA=$bin_sha256 BF_BINSIZE=$bin_size \
 BF_HAS_RUSTFLAGS=${RUSTFLAGS+set} BF_RUSTFLAGS=${RUSTFLAGS-} \
@@ -133,6 +135,7 @@ import json, os
 e = os.environ
 print(json.dumps({
     "host": e["BF_HOST"],
+    "worktree": e["BF_WORKTREE"],
     "commit": e["BF_COMMIT"],
     "clean": e["BF_CLEAN"] == "true",
     "rustc_vV": e["BF_RUSTC"],
