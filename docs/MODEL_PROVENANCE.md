@@ -33,6 +33,11 @@ verified upstream hash does not get served.
   tool, version, and exact command (`quantized_by`) and points at the origin
   entry (`derived_from`).
 
+- `self-built` — a runtime we compiled from source in an allowlisted repo
+  (`source_repos`, currently `Hellblazer/erisinky`). Only for `kind: runtime`,
+  `format: binary`, `source.host: local`, and only with a `build` object. See
+  "Self-built runtimes" below.
+
 Everything else is refused. Adding an owner is a PR to
 `scripts/ops/provenance/allowlist.json` with a reason in the commit.
 
@@ -218,6 +223,71 @@ surprise-removed under sustained read three times (2026-08-01/07/15) and takes
 `C:\claude-coordination\QWEN_SERVER_NEGOTIATION.md`, or hash one file at a
 time with the served model on `--no-mmap`.
 
+### Self-built runtimes (RDR-017)
+
+A runtime built from source in a repo listed under `source_repos` in
+`scripts/ops/provenance/allowlist.json` (distinct from `runtime_repos`, which
+are release assets, and `overlay_repos`). Today that is `Hellblazer/erisinky`;
+`Hellblazer/inkling-ikv` enters at P4. This step defines the schema and its
+checks; the command that writes such an entry (`add-source-build`) comes later
+and will call the same check. `register` and `add-runtime` cannot produce one.
+
+An entry has `kind: runtime`, `trust_tier: self-built`, `format: binary`,
+`source: {host: local, repo, revision}` and a `build` object. `build` records
+`repo`, `commit` (40-hex), `commit12`, `rustc_vV`, `cargo_V`,
+`cargo_lock_sha256`, `remap_targets`, `link_args`, `target_dir`,
+`build_command`, `build_env` (holds `ERISINKY_COMMIT`, 40-hex), `macos_sdk`,
+`ld_v`, `clt_pkg_version` and `reproduced_on` (host names, at least one; the
+laptop alone is enough for G2a). No other `build` key is accepted, and `build`
+is refused on every other tier.
+
+Identity strings. The commit and the binary hash are separate and are never
+used for each other:
+
+| What | Value | Comes from |
+|---|---|---|
+| manifest `id` | `erisinky@<commit12>` | `build.commit[:12]` |
+| `/props` `build_info`, backend `expected_build` | `erisinky-<commit12>` | the commit baked in through `ERISINKY_COMMIT` |
+| `files[0].path` | `erisinky-<binsha12>/inkling` | `files[0].sha256[:12]` |
+| install path | `~/.qwen-coprocessor-stack/runtimes/erisinky-<binsha12>/inkling` | same |
+
+`files[]` holds exactly one entry: the binary's `sha256` and `size`.
+
+`validate` refuses a self-built entry when: `build` is missing or `kind` is not
+`runtime`; `format` is not `binary` or `source.host` is not `local`;
+`build.repo` is not in `source_repos` (exact match against a list; a missing or
+non-list `source_repos` allows nothing); `source.repo` is not `build.repo` or
+`source.revision` is not `build.commit`; `commit` is not 40 lowercase hex,
+`commit12` not 12, or the binary's `sha256` not 64 hex (the check repeats these
+itself, since `add-source-build` will call it without a schema pass);
+`commit12` is not `commit[:12]`; `build_env` holds anything but
+`ERISINKY_COMMIT`, or it is not `build.commit`; the `id` is not
+`erisinky@<commit12>`; `files` does not hold exactly one entry, or its path is
+not `erisinky-<binsha12>/inkling`. Only documented keys are allowed: on the
+entry (`id kind status source format trust_tier build files verified_on
+verified_at notes`), on `source` (`host repo revision`) and on `files[0]`
+(`path sha256 size`). So `local_path`, `hf_security`, `source.url`,
+`source.asset`, `derived_from*`, `quantized_by`, `remote_code_*`,
+`missing_on_host` and `overlay` are refused.
+
+Across the manifest, `validate` also refuses: an id shared by two entries when
+at least one is self-built (duplicate ids with no self-built entry are left
+as they were); two self-built entries sharing `commit12`, `files[0].path` or the
+install dir; and any other entry whose `path` or `local_path` has a directory
+segment starting `erisinky-` (compared lowercased, since APFS is
+case-insensitive): that namespace belongs to the self-built install dirs.
+
+`check-path` never reads `local_path` on a self-built entry, so a hand-edited
+manifest cannot make the tier vouch for another file's basename.
+
+The allowlist is read only when the manifest has a self-built entry, so every
+other manifest validates as before.
+
+Not checked here: `target_dir`, `remap_targets` and `link_args` are recorded but
+not compared (the RUSTFLAGS and target-dir refusals belong to
+`add-source-build`); `check-path` does not run these checks and still gates on
+membership, status and size only, by path or basename (gj36.3.6 and gj36.3.7).
+
 ### Drift and CI
 
 `$P drift --all` re-fetches HF metadata at each pinned sha and re-downloads
@@ -228,7 +298,8 @@ that touch `models/**` or the tool. No schedule (cost discipline).
 ## Enforcement points
 
 - **Tool** — fail-closed at every step; refusals say what the sanctioned next
-  step is.
+  step is. `validate` also checks self-built entries against the allowlist's
+  `source_repos` and the identity rules above.
 - **Hook** — `plugins/qwen-stack/hooks/provenance-guard.sh` (`PreToolUse` on
   `Bash`; wired in the plugin and in the repo's `.claude/settings.json` so it is
   live before the next plugin release). Denies raw acquisition, unmarked

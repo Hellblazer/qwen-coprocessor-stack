@@ -3506,6 +3506,561 @@ class ListAndHfMetaTests(ProvenanceTestCase):
         self.assertIn("model.safetensors", paths)
 
 
+# --------------------------------------------------------------------------
+# self-built runtime schema (RDR-017 P2, gj36.3.2; identity strings: dogv S6)
+# --------------------------------------------------------------------------
+
+
+class SelfBuiltSchemaTests(ProvenanceTestCase):
+    """`trust_tier: self-built`, the `build` object, `source_repos` and the identity strings.
+
+    Every refusal test asserts the reason on stderr, not just rc 1: a bare rc 1 passes
+    for any unrelated schema error in the fixture.
+    """
+
+    COMMIT = sha1_commit("erisinky-fixture-commit")
+    BINARY = b"FAKE-MACH-O-INKLING-" * 64
+
+    @classmethod
+    def commit12(cls) -> str:
+        return cls.COMMIT[:12]
+
+    @classmethod
+    def binsha(cls) -> str:
+        return hashlib.sha256(cls.BINARY).hexdigest()
+
+    def build_object(self, **overrides) -> dict:
+        base = {
+            "repo": "Hellblazer/erisinky",
+            "commit": self.COMMIT,
+            "commit12": self.commit12(),
+            "rustc_vV": "rustc 1.95.0 (59807616e 2026-04-14)\nbinary: rustc\nhost: aarch64-apple-darwin",
+            "cargo_V": "cargo 1.95.0 (f2d3ce0bd 2026-03-21)",
+            "cargo_lock_sha256": "c" * 64,
+            "remap_targets": ["/erisinky", "/cargo"],
+            "link_args": ["-Wl,-S"],
+            "target_dir": "/tmp/erisinky-build/target",
+            "build_command": "cargo build --release --locked --offline --target-dir /tmp/erisinky-build/target",
+            "build_env": {"ERISINKY_COMMIT": self.COMMIT},
+            "macos_sdk": "26.2",
+            "ld_v": "@(#)PROGRAM:ld PROJECT:ld-1230.1",
+            "clt_pkg_version": "26.2.0.0.1.1764812424",
+            "reproduced_on": ["laptop"],
+        }
+        base.update(overrides)
+        return base
+
+    def self_built_entry(self, **overrides) -> dict:
+        base = {
+            "id": f"erisinky@{self.commit12()}",
+            "kind": "runtime",
+            "status": "verified",
+            "source": {"host": "local", "repo": "Hellblazer/erisinky", "revision": self.COMMIT},
+            "format": "binary",
+            "trust_tier": "self-built",
+            "build": self.build_object(),
+            "files": [
+                {
+                    "path": f"erisinky-{self.binsha()[:12]}/inkling",
+                    "sha256": self.binsha(),
+                    "size": len(self.BINARY),
+                }
+            ],
+            "verified_on": ["mac"],
+        }
+        base.update(overrides)
+        return base
+
+    def validate(self, *artifacts: dict, allowlist: str | None = None) -> tuple[int, str]:
+        import contextlib
+
+        manifest_path = self.make_manifest_path()
+        Path(manifest_path).write_text(json.dumps({"schema_version": 1, "artifacts": list(artifacts)}))
+        argv = ["validate", "--manifest", manifest_path]
+        if allowlist is not None:
+            argv += ["--allowlist", allowlist]
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            rc = self.run_main(argv)
+        return rc, err.getvalue()
+
+    def assertRefused(self, entry: dict, needle: str, allowlist: str | None = None) -> None:
+        rc, text = self.validate(entry, allowlist=allowlist)
+        self.assertEqual(rc, 1, text)
+        self.assertIn(needle, text)
+
+    # -- the accepted shape ------------------------------------------------
+
+    def test_full_self_built_entry_validates(self) -> None:
+        rc, text = self.validate(self.self_built_entry())
+        self.assertEqual(rc, 0, text)
+
+    def test_uppercase_binary_sha_still_names_install_dir_by_lowercase_prefix(self) -> None:
+        entry = self.self_built_entry()
+        entry["files"][0]["sha256"] = self.binsha().upper()
+        rc, text = self.validate(entry)
+        self.assertEqual(rc, 0, text)
+
+    # -- schema: tier, kind, format, build presence ------------------------
+
+    def test_self_built_without_build_refused(self) -> None:
+        entry = self.self_built_entry()
+        del entry["build"]
+        self.assertRefused(entry, "missing required property 'build'")
+
+    def test_self_built_with_kind_model_refused(self) -> None:
+        self.assertRefused(self.self_built_entry(kind="model"), "$.artifacts[0].kind")
+
+    def test_build_object_on_origin_entry_refused(self) -> None:
+        entry = self.self_built_entry(trust_tier="origin", format="zip")
+        self.assertRefused(entry, "$.artifacts[0].trust_tier")
+
+    def test_build_object_on_self_quantized_entry_refused(self) -> None:
+        entry = self.self_built_entry(trust_tier="self-quantized", format="zip")
+        self.assertRefused(entry, "$.artifacts[0].trust_tier")
+
+    def test_self_built_with_zip_format_refused(self) -> None:
+        self.assertRefused(self.self_built_entry(format="zip"), "$.artifacts[0].format")
+
+    def test_binary_format_on_origin_entry_refused(self) -> None:
+        entry = self.self_built_entry(trust_tier="origin")
+        del entry["build"]
+        self.assertRefused(entry, "$.artifacts[0].trust_tier")
+
+    def test_self_built_with_github_source_refused(self) -> None:
+        entry = self.self_built_entry(
+            source={"host": "github", "repo": "Hellblazer/erisinky", "revision": self.COMMIT, "asset": "inkling"}
+        )
+        self.assertRefused(entry, "$.artifacts[0].source.host")
+
+    def test_self_built_source_revision_not_40_hex_refused(self) -> None:
+        entry = self.self_built_entry(source={"host": "local", "repo": "Hellblazer/erisinky", "revision": "main"})
+        self.assertRefused(entry, "$.artifacts[0].source.revision")
+
+    # -- schema: build object fields --------------------------------------
+
+    def test_build_commit_not_40_hex_refused(self) -> None:
+        for bad in (self.COMMIT[:39], self.COMMIT.upper(), self.COMMIT + "0", "g" * 40):
+            with self.subTest(commit=bad):
+                entry = self.self_built_entry(build=self.build_object(commit=bad))
+                self.assertRefused(entry, "$.artifacts[0].build.commit")
+
+    def test_build_commit12_not_12_hex_refused(self) -> None:
+        entry = self.self_built_entry(build=self.build_object(commit12=self.COMMIT[:11]))
+        self.assertRefused(entry, "$.artifacts[0].build.commit12")
+
+    def test_each_required_build_field_is_required(self) -> None:
+        for field in self.build_object():
+            with self.subTest(field=field):
+                build = self.build_object()
+                del build[field]
+                self.assertRefused(self.self_built_entry(build=build), f"missing required property '{field}'")
+
+    def test_unknown_build_field_refused(self) -> None:
+        entry = self.self_built_entry(build=self.build_object(rustflags="-C opt-level=3"))
+        self.assertRefused(entry, "additional property 'rustflags'")
+
+    def test_reproduced_on_empty_refused(self) -> None:
+        entry = self.self_built_entry(build=self.build_object(reproduced_on=[]))
+        self.assertRefused(entry, "$.artifacts[0].build.reproduced_on")
+
+    def test_build_lock_hash_not_64_hex_refused(self) -> None:
+        entry = self.self_built_entry(build=self.build_object(cargo_lock_sha256="c" * 63))
+        self.assertRefused(entry, "$.artifacts[0].build.cargo_lock_sha256")
+
+    def test_build_env_must_carry_erisinky_commit_as_40_hex(self) -> None:
+        for env in ({}, {"ERISINKY_COMMIT": self.commit12()}):
+            with self.subTest(env=env):
+                entry = self.self_built_entry(build=self.build_object(build_env=env))
+                self.assertRefused(entry, "$.artifacts[0].build.build_env")
+
+    # -- allowlist: source_repos -------------------------------------------
+
+    def test_real_allowlist_source_repos_is_exactly_erisinky(self) -> None:
+        # inkling-ikv enters at P4 entry (RDR-017 Deferred), not before.
+        data = json.loads(Path(REAL_ALLOWLIST).read_text())
+        self.assertEqual(data["source_repos"], ["Hellblazer/erisinky"])
+
+    def test_inkling_ikv_refused_until_p4(self) -> None:
+        entry = self.self_built_entry(
+            source={"host": "local", "repo": "Hellblazer/inkling-ikv", "revision": self.COMMIT},
+            build=self.build_object(repo="Hellblazer/inkling-ikv"),
+        )
+        self.assertRefused(entry, "'Hellblazer/inkling-ikv' is not in the allowlist source_repos")
+
+    def test_repo_not_in_source_repos_refused(self) -> None:
+        entry = self.self_built_entry(build=self.build_object(repo="Eriskii/erisinky"))
+        self.assertRefused(entry, "'Eriskii/erisinky' is not in the allowlist source_repos")
+
+    def test_repo_match_is_exact_not_prefix_or_case_folded(self) -> None:
+        for repo in ("Hellblazer/erisinky-evil", "hellblazer/erisinky", "Hellblazer/erisink", "Hellblazer/erisinky "):
+            with self.subTest(repo=repo):
+                entry = self.self_built_entry(
+                    source={"host": "local", "repo": repo, "revision": self.COMMIT},
+                    build=self.build_object(repo=repo),
+                )
+                self.assertRefused(entry, "is not in the allowlist source_repos")
+
+    def test_allowlist_without_source_repos_fails_closed(self) -> None:
+        data = json.loads(Path(REAL_ALLOWLIST).read_text())
+        del data["source_repos"]
+        td = tempfile.TemporaryDirectory()
+        self.addCleanup(td.cleanup)
+        p = Path(td.name) / "allowlist.json"
+        p.write_text(json.dumps(data))
+        self.assertRefused(self.self_built_entry(), "is not in the allowlist source_repos", allowlist=str(p))
+
+    def test_missing_allowlist_file_refuses_a_self_built_entry(self) -> None:
+        self.assertRefused(self.self_built_entry(), "allowlist not found", allowlist="/nonexistent/allowlist.json")
+
+    def test_malformed_allowlist_refuses_a_self_built_entry(self) -> None:
+        td = tempfile.TemporaryDirectory()
+        self.addCleanup(td.cleanup)
+        p = Path(td.name) / "allowlist.json"
+        p.write_text("{not json")
+        rc, text = self.validate(self.self_built_entry(), allowlist=str(p))
+        self.assertEqual(rc, 1, text)
+        self.assertTrue(text.strip(), "refusal must say why")
+
+    def test_missing_allowlist_file_does_not_affect_manifest_without_self_built(self) -> None:
+        # RDR-016 behaviour unchanged: validate on a manifest with no self-built entry never reads the allowlist.
+        good = {
+            "id": "x",
+            "kind": "model",
+            "status": "verified",
+            "source": {"host": "huggingface", "repo": "a/b", "revision": "0" * 40},
+            "format": "gguf",
+            "trust_tier": "origin",
+            "files": [{"path": "f", "sha256": "0" * 64, "size": 1}],
+            "verified_on": ["mac"],
+        }
+        rc, text = self.validate(good, allowlist="/nonexistent/allowlist.json")
+        self.assertEqual(rc, 0, text)
+
+    def test_source_repo_other_than_build_repo_refused(self) -> None:
+        entry = self.self_built_entry(source={"host": "local", "repo": "Eriskii/erisinky", "revision": self.COMMIT})
+        self.assertRefused(entry, "source.repo")
+
+    # -- identity strings (dogv S6) ----------------------------------------
+
+    def test_commit12_not_prefix_of_commit_refused(self) -> None:
+        wrong = "0" * 12 if self.commit12() != "0" * 12 else "1" * 12
+        entry = self.self_built_entry(id=f"erisinky@{wrong}", build=self.build_object(commit12=wrong))
+        self.assertRefused(entry, "commit12")
+
+    def test_id_must_be_repo_name_at_commit12(self) -> None:
+        for bad in (f"erisinky@{self.binsha()[:12]}", f"erisinky@{self.COMMIT}", f"erisinky@{self.commit12()[:8]}", "erisinky"):
+            with self.subTest(id=bad):
+                self.assertRefused(self.self_built_entry(id=bad), "manifest id")
+
+    def test_install_path_names_binary_sha_not_commit(self) -> None:
+        # The conflation dogv S6 names: commit12 and binsha12 are never used for each other.
+        entry = self.self_built_entry()
+        entry["files"][0]["path"] = f"erisinky-{self.commit12()}/inkling"
+        self.assertRefused(entry, "erisinky-" + self.binsha()[:12] + "/inkling")
+
+    def test_install_path_leaf_must_be_inkling(self) -> None:
+        entry = self.self_built_entry()
+        entry["files"][0]["path"] = f"erisinky-{self.binsha()[:12]}/inkling-debug"
+        self.assertRefused(entry, "erisinky-" + self.binsha()[:12] + "/inkling")
+
+    def test_exactly_one_file_required(self) -> None:
+        entry = self.self_built_entry()
+        entry["files"].append({"path": "extra", "sha256": "d" * 64, "size": 1})
+        self.assertRefused(entry, "exactly one")
+
+    def test_erisinky_commit_env_must_equal_build_commit(self) -> None:
+        other = sha1_commit("some-other-commit")
+        entry = self.self_built_entry(build=self.build_object(build_env={"ERISINKY_COMMIT": other}))
+        self.assertRefused(entry, "ERISINKY_COMMIT")
+
+    def test_source_revision_must_equal_build_commit(self) -> None:
+        other = sha1_commit("some-other-commit")
+        entry = self.self_built_entry(source={"host": "local", "repo": "Hellblazer/erisinky", "revision": other})
+        self.assertRefused(entry, "source.revision")
+
+    def test_build_info_string_is_erisinky_commit12(self) -> None:
+        self.assertEqual(prov.self_built_build_info(self.self_built_entry()), f"erisinky-{self.commit12()}")
+
+    def test_install_dir_name_is_erisinky_binsha12(self) -> None:
+        self.assertEqual(
+            prov.self_built_install_dir_name(self.self_built_entry()), f"erisinky-{self.binsha()[:12]}"
+        )
+        self.assertNotEqual(self.commit12(), self.binsha()[:12])
+
+    # -- existing surface unchanged ----------------------------------------
+
+    def test_register_cannot_write_a_self_built_entry(self) -> None:
+        import contextlib
+
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            prov.build_parser().parse_args(
+                ["register", "--id", "x", "--format", "gguf", "--trust-tier", "self-built",
+                 "--derived-from", "a/b@" + "0" * 40, "--root", "/tmp"]
+            )
+
+    def test_register_cannot_write_binary_format(self) -> None:
+        import contextlib
+
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            prov.build_parser().parse_args(
+                ["register", "--id", "x", "--format", "binary", "--derived-from", "a/b@" + "0" * 40, "--root", "/tmp"]
+            )
+
+    # -- fix round 1 (review r1 of 9b4f04f) ---------------------------------
+
+    def make_entry(self, seed: str, **overrides) -> dict:
+        """A second, distinct, fully valid self-built entry (own commit and own binary)."""
+        commit = sha1_commit(seed)
+        binary = (seed.encode() + b"-BIN-") * 64
+        sha = hashlib.sha256(binary).hexdigest()
+        entry = self.self_built_entry(
+            id=f"erisinky@{commit[:12]}",
+            source={"host": "local", "repo": "Hellblazer/erisinky", "revision": commit},
+            build=self.build_object(commit=commit, commit12=commit[:12], build_env={"ERISINKY_COMMIT": commit}),
+            files=[{"path": f"erisinky-{sha[:12]}/inkling", "sha256": sha, "size": len(binary)}],
+        )
+        entry.update(overrides)
+        return entry
+
+    def origin_entry(self, **overrides) -> dict:
+        base = {
+            "id": "plain",
+            "kind": "model",
+            "status": "verified",
+            "source": {"host": "huggingface", "repo": "a/b", "revision": "0" * 40},
+            "format": "gguf",
+            "trust_tier": "origin",
+            "files": [{"path": "f.gguf", "sha256": "0" * 64, "size": 1}],
+            "verified_on": ["mac"],
+        }
+        base.update(overrides)
+        return base
+
+    def assertManifestRefused(self, artifacts: list[dict], needle: str) -> None:
+        rc, text = self.validate(*artifacts)
+        self.assertEqual(rc, 1, text)
+        self.assertIn(needle, text)
+
+    # S1: cross-entry checks
+
+    def test_two_distinct_self_built_entries_validate(self) -> None:
+        rc, text = self.validate(self.self_built_entry(), self.make_entry("second"))
+        self.assertEqual(rc, 0, text)
+
+    def test_duplicate_id_between_two_self_built_entries_refused(self) -> None:
+        self.assertManifestRefused([self.self_built_entry(), self.self_built_entry()], "duplicate manifest id")
+
+    def test_duplicate_id_between_self_built_and_another_tier_refused(self) -> None:
+        other = self.origin_entry(id=f"erisinky@{self.commit12()}")
+        self.assertManifestRefused([self.self_built_entry(), other], "duplicate manifest id")
+
+    def test_duplicate_id_with_no_self_built_involved_still_accepted(self) -> None:
+        # RDR-016 behaviour unchanged: only ids that involve a self-built entry are refused.
+        rc, text = self.validate(self.origin_entry(), self.origin_entry(), self.self_built_entry())
+        self.assertEqual(rc, 0, text)
+
+    def test_two_self_built_entries_sharing_commit12_refused(self) -> None:
+        other_commit = self.COMMIT[:12] + "0" * 28
+        other = self.make_entry("shared-c12")
+        other["source"]["revision"] = other_commit
+        other["build"].update(commit=other_commit, commit12=self.commit12(), build_env={"ERISINKY_COMMIT": other_commit})
+        other["id"] = f"erisinky@{self.commit12()}"
+        self.assertManifestRefused([self.self_built_entry(), other], "share commit12")
+
+    def test_two_self_built_entries_sharing_install_dir_refused(self) -> None:
+        # Same binary built from two commits: distinct ids, one install path.
+        other = self.make_entry("same-binary")
+        other["files"] = [dict(self.self_built_entry()["files"][0])]
+        self.assertManifestRefused([self.self_built_entry(), other], "share files[0].path")
+
+    def test_non_self_built_file_under_erisinky_dir_refused(self) -> None:
+        for path in (
+            f"erisinky-{self.binsha()[:12]}/inkling",
+            "ERISINKY-ABCDEF123456/inkling",
+            "erisinky-abc\\inkling",
+            "./erisinky-abc/inkling",
+            "nested/Erisinky-abc/anything",
+        ):
+            with self.subTest(path=path):
+                other = self.origin_entry(files=[{"path": path, "sha256": "0" * 64, "size": 1}])
+                self.assertManifestRefused([self.self_built_entry(), other], "reserved for self-built")
+
+    def test_non_self_built_local_path_under_erisinky_dir_refused(self) -> None:
+        other = self.origin_entry(
+            files=[{"path": "f.gguf", "sha256": "0" * 64, "size": 1, "local_path": "/x/Erisinky-1/inkling"}]
+        )
+        self.assertManifestRefused([self.self_built_entry(), other], "reserved for self-built")
+
+    def test_erisinky_prefix_alone_is_not_reserved(self) -> None:
+        # Only a directory segment starting `erisinky-` is reserved, not any file that merely contains the word.
+        other = self.origin_entry(files=[{"path": "erisinky-notes.txt", "sha256": "0" * 64, "size": 1}])
+        rc, text = self.validate(self.self_built_entry(), other)
+        self.assertEqual(rc, 0, text)
+
+    # S2: no pass-through fields
+
+    def test_extra_entry_fields_on_self_built_refused(self) -> None:
+        extras = {
+            "derived_from": "a/b@" + "0" * 40,
+            "derived_from_files": [{"path": "x"}],
+            "quantized_by": {"tool": "t"},
+            "remote_code_files": [],
+            "remote_code_present": False,
+            "missing_on_host": {"box": ["x"]},
+            "overlay": {
+                "repo": "r", "run_id": 1, "artifact": "a", "file": "f", "sha256": "0" * 64, "bytes": 1,
+                "base_tag": "t", "base_sha": "s", "patch_path": "p", "patch_sha256": "0" * 64,
+                "verification": "offline-unverified",
+            },
+        }
+        for key, value in extras.items():
+            with self.subTest(key=key):
+                entry = self.self_built_entry()
+                entry[key] = value
+                if key == "derived_from":
+                    entry["derived_from_files"] = [{"path": "x"}]
+                self.assertRefused(entry, "not permitted on a self-built entry")
+
+    def test_extra_source_fields_on_self_built_refused(self) -> None:
+        for key in ("url", "asset"):
+            with self.subTest(key=key):
+                source = {"host": "local", "repo": "Hellblazer/erisinky", "revision": self.COMMIT, key: "x"}
+                self.assertRefused(self.self_built_entry(source=source), "not permitted on a self-built entry")
+
+    def test_extra_file_fields_on_self_built_refused(self) -> None:
+        for key, value in (("local_path", "model.gguf"), ("hf_security", {"status": "safe"})):
+            with self.subTest(key=key):
+                entry = self.self_built_entry()
+                entry["files"][0][key] = value
+                self.assertRefused(entry, "not permitted on a self-built entry")
+
+    def test_check_path_does_not_honour_local_path_on_self_built(self) -> None:
+        # The review's exploit: local_path "model.gguf" on a self-built entry made check-path vouch for any
+        # MODEL.GGUF of the same size. check-path does not validate the manifest, so it must not match it itself.
+        entry = self.self_built_entry()
+        entry["files"][0]["local_path"] = "model.gguf"
+        manifest_path = self.make_manifest_path()
+        Path(manifest_path).write_text(json.dumps({"schema_version": 1, "artifacts": [entry]}))
+        size = str(len(self.BINARY))
+        evil = ["check-path", "/Volumes/x/Models/MODEL.GGUF", "--host", "mac", "--size", size, "--manifest", manifest_path]
+        self.assertEqual(self.run_main(evil), 1)
+        # Positive control: the real install path still passes, with local_path present.
+        good = ["check-path", f"/home/u/runtimes/erisinky-{self.binsha()[:12]}/inkling", "--host", "mac",
+                "--size", size, "--manifest", manifest_path]
+        self.assertEqual(self.run_main(good), 0)
+
+    def test_check_path_still_honours_local_path_on_other_tiers(self) -> None:
+        entry = self.origin_entry(
+            files=[{"path": "f.gguf", "sha256": "0" * 64, "size": 7, "local_path": "elsewhere/model.gguf"}]
+        )
+        manifest_path = self.make_manifest_path()
+        Path(manifest_path).write_text(json.dumps({"schema_version": 1, "artifacts": [entry]}))
+        argv = ["check-path", "/q/MODEL.GGUF", "--host", "mac", "--size", "7", "--manifest", manifest_path]
+        self.assertEqual(self.run_main(argv), 0)
+
+    def test_extra_build_env_keys_refused(self) -> None:
+        env = {"ERISINKY_COMMIT": self.COMMIT, "CARGO_HOME": "/x"}
+        self.assertRefused(self.self_built_entry(build=self.build_object(build_env=env)), "build_env")
+
+    # S3: the helper does not trust the schema for hex shape (add-source-build calls it directly)
+
+    def test_direct_call_refuses_non_hex_commit(self) -> None:
+        bad = "../../../../../etc/passwd" + "x" * 15
+        self.assertEqual(len(bad), 40)
+        entry = self.self_built_entry(
+            id=f"erisinky@{bad[:12]}",
+            source={"host": "local", "repo": "Hellblazer/erisinky", "revision": bad},
+            build=self.build_object(commit=bad, commit12=bad[:12], build_env={"ERISINKY_COMMIT": bad}),
+        )
+        with self.assertRaises(prov.ProvenanceError) as cm:
+            prov.check_self_built_entry(entry, prov.load_allowlist(REAL_ALLOWLIST))
+        self.assertIn("40 lowercase hex", str(cm.exception))
+
+    def test_direct_call_refuses_commit_with_trailing_newline(self) -> None:
+        # `$` in a pattern matches before a trailing newline; the helper must use a full match.
+        bad = self.COMMIT + "\n"
+        entry = self.self_built_entry(
+            source={"host": "local", "repo": "Hellblazer/erisinky", "revision": bad},
+            build=self.build_object(commit=bad, build_env={"ERISINKY_COMMIT": bad}),
+        )
+        with self.assertRaises(prov.ProvenanceError) as cm:
+            prov.check_self_built_entry(entry, prov.load_allowlist(REAL_ALLOWLIST))
+        self.assertIn("40 lowercase hex", str(cm.exception))
+
+    def test_direct_call_refuses_non_hex_commit12(self) -> None:
+        # commit is valid hex, commit12 is not: only the helper's own 12-hex check says "12 lowercase hex".
+        entry = self.self_built_entry(build=self.build_object(commit12="../../etc/pw"))
+        entry["id"] = "erisinky@../../etc/pw"
+        with self.assertRaises(prov.ProvenanceError) as cm:
+            prov.check_self_built_entry(entry, prov.load_allowlist(REAL_ALLOWLIST))
+        self.assertIn("12 lowercase hex", str(cm.exception))
+
+    def test_direct_call_refuses_non_hex_binary_sha(self) -> None:
+        bad = "../../../../../etc/passwd" + "x" * 39
+        self.assertEqual(len(bad), 64)
+        entry = self.self_built_entry(files=[{"path": f"erisinky-{bad[:12]}/inkling", "sha256": bad, "size": 1}])
+        with self.assertRaises(prov.ProvenanceError) as cm:
+            prov.check_self_built_entry(entry, prov.load_allowlist(REAL_ALLOWLIST))
+        self.assertIn("64 hex", str(cm.exception))
+
+    def test_install_dir_name_lowercases_uppercase_sha(self) -> None:
+        entry = self.self_built_entry()
+        entry["files"][0]["sha256"] = "ABCDEF0123456789" + "0" * 48
+        self.assertEqual(prov.self_built_install_dir_name(entry), "erisinky-abcdef012345")
+
+    # S4 / minors: allowlist shapes
+
+    def test_non_list_source_repos_refused(self) -> None:
+        for value in ("Hellblazer/erisinky", {"Hellblazer/erisinky": 1}, None, 7):
+            with self.subTest(source_repos=value):
+                data = json.loads(Path(REAL_ALLOWLIST).read_text())
+                data["source_repos"] = value
+                td = tempfile.TemporaryDirectory()
+                self.addCleanup(td.cleanup)
+                p = Path(td.name) / "allowlist.json"
+                p.write_text(json.dumps(data))
+                self.assertRefused(self.self_built_entry(), "is not in the allowlist source_repos", allowlist=str(p))
+
+    def test_non_dict_allowlist_refuses_with_a_message(self) -> None:
+        for text in ("[]", '"x"', "7", "null"):
+            with self.subTest(allowlist=text):
+                td = tempfile.TemporaryDirectory()
+                self.addCleanup(td.cleanup)
+                p = Path(td.name) / "allowlist.json"
+                p.write_text(text)
+                rc, out = self.validate(self.self_built_entry(), allowlist=str(p))
+                self.assertEqual(rc, 1, out)
+                self.assertIn("allowlist", out)
+
+    def test_directory_as_allowlist_refuses_with_a_message(self) -> None:
+        td = tempfile.TemporaryDirectory()
+        self.addCleanup(td.cleanup)
+        rc, out = self.validate(self.self_built_entry(), allowlist=td.name)
+        self.assertEqual(rc, 1, out)
+        self.assertIn("allowlist", out)
+
+    # B: every self-built entry is checked, not just the first
+
+    def test_second_self_built_entry_is_checked_too(self) -> None:
+        bad = self.make_entry("second-bad", id="erisinky@000000000000")
+        self.assertManifestRefused([self.self_built_entry(), bad], "manifest id")
+
+    def test_real_manifest_validates_and_every_self_built_entry_passes_the_check(self) -> None:
+        manifest = json.loads(Path(prov.DEFAULT_MANIFEST_PATH).read_text())
+        self.assertTrue(manifest["artifacts"], "manifest empty: vacuous")
+        allowlist = prov.load_allowlist(REAL_ALLOWLIST)
+        examined = 0
+        for entry in manifest["artifacts"]:
+            if entry["trust_tier"] == "self-built":
+                prov.check_self_built_entry(entry, allowlist)
+                examined += 1
+            else:
+                self.assertNotIn("build", entry)
+        print(f"self-built entries examined in the real manifest: {examined}")
+        self.assertEqual(self.run_main(["validate"]), 0)
+
+
 if __name__ == "__main__":
     unittest.main()
 

@@ -397,6 +397,200 @@ def check_allowlist(owner: str, allowlist: dict[str, Any], allow_packager: bool)
     )
 
 
+# Self-built runtimes (RDR-017 item 2, bead gj36.3.2). Identity strings, kept apart on purpose
+# (dogv S6): the manifest id and `build_info` name the COMMIT (commit12); the install directory
+# names the BINARY (binsha12). Neither is ever derived from the other.
+SELF_BUILT_NAME = "erisinky"
+SELF_BUILT_BINARY = "inkling"  # the install file name; P4 (inkling-ikv) will need its own
+SELF_BUILT_DIR_PREFIX = f"{SELF_BUILT_NAME}-"  # install dirs, and the path namespace only self-built entries may use
+
+# The only keys a self-built entry may carry. Anything else is a pass-through field that another
+# code path (check-path's local_path match, overlay, lineage) could read as a vouching for something else.
+_SB_ENTRY_KEYS = {
+    "id", "kind", "status", "source", "format", "trust_tier", "build", "files", "verified_on", "verified_at", "notes",
+}
+_SB_SOURCE_KEYS = {"host", "repo", "revision"}
+_SB_FILE_KEYS = {"path", "sha256", "size"}
+
+_COMMIT_RE = re.compile(r"^[0-9a-f]{40}$")
+_COMMIT12_RE = re.compile(r"^[0-9a-f]{12}$")
+_SHA256_RE = re.compile(r"^[0-9a-fA-F]{64}$")
+
+
+def self_built_build_info(entry: dict[str, Any]) -> str:
+    """`/props` build_info and the backend's expected_build: `erisinky-<commit12>`."""
+    return f"{SELF_BUILT_NAME}-{entry['build']['commit12']}"
+
+
+def self_built_install_dir_name(entry: dict[str, Any]) -> str:
+    """Directory under ~/.qwen-coprocessor-stack/runtimes/: `erisinky-<binsha12>` (the binary's hash)."""
+    return f"{SELF_BUILT_DIR_PREFIX}{entry['files'][0]['sha256'][:12].lower()}"
+
+
+def check_self_built_entry(entry: dict[str, Any], allowlist: dict[str, Any]) -> None:
+    """Refuse a `self-built` manifest entry that the schema alone cannot judge.
+
+    The schema checks shape (tier, kind, format, `build` fields, hex patterns). This checks what
+    JSON Schema cannot: the repo against the allowlist's `source_repos`, the cross-field identity
+    rules, and that nothing but the documented keys is present. It re-asserts the hex patterns
+    itself, because `add-source-build` will call it directly, with no schema pass before it, and
+    these strings become a directory name. Called by `validate` for every self-built entry. Fails
+    closed: a missing or malformed `source_repos` allows nothing.
+    """
+    eid = entry.get("id")
+
+    def refuse(why: str, step: str) -> ProvenanceError:
+        return ProvenanceError(f"refusing: self-built entry {eid!r}: {why}. Sanctioned next step: {step}.")
+
+    if entry.get("trust_tier") != "self-built":
+        raise refuse("trust_tier is not 'self-built'", "call this check only for self-built entries")
+    if not isinstance(allowlist, dict):
+        raise refuse("the allowlist is not a JSON object", "restore scripts/ops/provenance/allowlist.json")
+    build = entry.get("build")
+    if not isinstance(build, dict):
+        raise refuse("no `build` object", "record the build facts with add-source-build")
+    if entry.get("kind") != "runtime":
+        raise refuse("kind is not 'runtime'", "self-built is for runtimes only")
+
+    for key in sorted(set(entry) - _SB_ENTRY_KEYS):
+        raise refuse(f"field {key!r} is not permitted on a self-built entry", "remove it; only documented keys are allowed")
+    source = entry.get("source")
+    if not isinstance(source, dict):
+        raise refuse("no `source` object", "record source host, repo and revision")
+    for key in sorted(set(source) - _SB_SOURCE_KEYS):
+        raise refuse(f"source.{key} is not permitted on a self-built entry", "remove it; only host, repo, revision")
+    files = entry.get("files")
+    if not isinstance(files, list) or len(files) != 1 or not isinstance(files[0], dict):
+        raise refuse(
+            f"files must hold exactly one entry (the binary), got {len(files) if isinstance(files, list) else files!r}",
+            "record only the binary's sha256 and size",
+        )
+    for key in sorted(set(files[0]) - _SB_FILE_KEYS):
+        raise refuse(
+            f"files[0].{key} is not permitted on a self-built entry", "remove it; only path, sha256, size"
+        )
+    env = build.get("build_env")
+    if not isinstance(env, dict) or set(env) != {"ERISINKY_COMMIT"}:
+        raise refuse("build_env must hold ERISINKY_COMMIT and nothing else", "record only the pinned commit")
+
+    repo = build.get("repo")
+    allowed = allowlist.get("source_repos")
+    if not isinstance(allowed, list) or not isinstance(repo, str) or repo not in allowed:
+        raise refuse(
+            f"build.repo {repo!r} is not in the allowlist source_repos {allowed!r}",
+            "add the repo to source_repos in scripts/ops/provenance/allowlist.json after review, "
+            "or use an already-allowlisted repo",
+        )
+
+    commit, commit12, binsha = build.get("commit"), build.get("commit12"), files[0].get("sha256")
+    if not isinstance(commit, str) or not _COMMIT_RE.fullmatch(commit):
+        raise refuse(f"build.commit {commit!r} is not 40 lowercase hex", "record the full commit sha")
+    if not isinstance(commit12, str) or not _COMMIT12_RE.fullmatch(commit12):
+        raise refuse(f"build.commit12 {commit12!r} is not 12 lowercase hex", "derive commit12 from the commit")
+    if not isinstance(binsha, str) or not _SHA256_RE.fullmatch(binsha):
+        raise refuse(f"files[0].sha256 {binsha!r} is not 64 hex", "record the binary's sha256")
+    if source.get("repo") != repo:
+        raise refuse(f"source.repo {source.get('repo')!r} is not build.repo {repo!r}", "record the same repo in both")
+    if source.get("revision") != commit:
+        raise refuse(
+            f"source.revision {source.get('revision')!r} is not build.commit {commit!r}",
+            "record the built commit as the source revision",
+        )
+    if commit12 != commit[:12]:
+        raise refuse(
+            f"build.commit12 {commit12!r} is not the first 12 characters of build.commit {commit!r}",
+            "derive commit12 from the commit; never from the binary hash",
+        )
+    pinned = env["ERISINKY_COMMIT"]
+    if pinned != commit:
+        raise refuse(
+            f"build_env.ERISINKY_COMMIT {pinned!r} is not build.commit {commit!r}",
+            "the commit embedded in build_info must be the commit recorded",
+        )
+    want_id = f"{SELF_BUILT_NAME}@{commit12}"
+    if eid != want_id:
+        raise refuse(f"manifest id must be {want_id!r}", "id is `erisinky@<commit12>`, the commit and not the binary hash")
+
+    want_path = f"{self_built_install_dir_name(entry)}/{SELF_BUILT_BINARY}"
+    if files[0].get("path") != want_path:
+        raise refuse(
+            f"files[0].path {files[0].get('path')!r} must be {want_path!r} (install dir named by the binary's sha256 prefix)",
+            "the install directory is erisinky-<binsha12>, never erisinky-<commit12>",
+        )
+
+
+def _norm_path(p: Any) -> str:
+    """Lowercased, `/`-separated, leading `./` stripped: APFS is case-insensitive, and `check-path` folds the same way."""
+    out = str(p or "").replace("\\", "/").lower()
+    while out.startswith("./"):
+        out = out[2:]
+    return out
+
+
+def _under_reserved_dir(p: Any) -> bool:
+    segments = [seg for seg in _norm_path(p).split("/") if seg][:-1]  # directory segments only
+    return any(seg.startswith(SELF_BUILT_DIR_PREFIX) for seg in segments)
+
+
+def check_self_built_manifest(artifacts: list[dict[str, Any]]) -> list[str]:
+    """Cross-entry rules for self-built entries; returns one message per problem (empty when clean).
+
+    - an id shared with a self-built entry is refused (ids shared by entries with no self-built
+      entry among them are left alone: that is existing RDR-016 behaviour);
+    - two self-built entries may not share commit12, `files[0].path` or the install dir;
+    - no other entry may put a file (or local_path) under an `erisinky-*/` directory: that
+      namespace is the self-built install dirs, and `check-path` matches by path and basename.
+    Entries are compared lowercased. Malformed self-built entries are skipped here; the per-entry
+    check reports them.
+    """
+    problems: list[str] = []
+    by_id: dict[Any, list[dict[str, Any]]] = {}
+    for a in artifacts:
+        by_id.setdefault(a.get("id"), []).append(a)
+    for eid, group in by_id.items():
+        if len(group) > 1 and any(a.get("trust_tier") == "self-built" for a in group):
+            problems.append(
+                f"refusing: duplicate manifest id {eid!r} ({len(group)} entries, at least one self-built). "
+                "Sanctioned next step: give each entry its own id, or remove the stale one."
+            )
+
+    seen: dict[tuple[str, str], Any] = {}
+    for a in artifacts:
+        if a.get("trust_tier") != "self-built":
+            continue
+        build = a.get("build") if isinstance(a.get("build"), dict) else {}
+        files = a.get("files") if isinstance(a.get("files"), list) else []
+        path = _norm_path(files[0].get("path")) if files and isinstance(files[0], dict) else ""
+        keys = [
+            ("commit12", str(build.get("commit12", "")).lower()),
+            ("files[0].path", path),
+            ("install dir", path.rsplit("/", 1)[0] if "/" in path else ""),
+        ]
+        for kind, value in keys:
+            if not value:
+                continue
+            if (kind, value) in seen:
+                problems.append(
+                    f"refusing: self-built entries {seen[(kind, value)]!r} and {a.get('id')!r} share {kind} {value!r}. "
+                    "Sanctioned next step: one entry per commit and per binary; remove the stale one."
+                )
+            seen.setdefault((kind, value), a.get("id"))
+
+    for a in artifacts:
+        if a.get("trust_tier") == "self-built":
+            continue
+        for f in a.get("files", []) if isinstance(a.get("files"), list) else []:
+            if not isinstance(f, dict):
+                continue
+            for field in ("path", "local_path"):
+                if _under_reserved_dir(f.get(field)):
+                    problems.append(
+                        f"refusing: entry {a.get('id')!r} {field} {f.get(field)!r} is under {SELF_BUILT_DIR_PREFIX}*/, "
+                        "which is reserved for self-built install dirs. Sanctioned next step: use another directory name."
+                    )
+    return problems
+
+
 def _select_entries(manifest: dict[str, Any], entry_id: str | None, select_all: bool) -> list[dict[str, Any]]:
     artifacts = manifest.get("artifacts", [])
     if entry_id:
@@ -845,6 +1039,27 @@ def cmd_validate(args: argparse.Namespace) -> int:
     if errors:
         for e in errors:
             print(e, file=sys.stderr)
+        return 1
+    # Self-built entries also need the allowlist (JSON Schema cannot read it). The allowlist is
+    # loaded only when such an entry exists, so every other manifest validates as before.
+    artifacts = manifest.get("artifacts", [])
+    problems: list[str] = []
+    self_built = [a for a in artifacts if a.get("trust_tier") == "self-built"]
+    if self_built:
+        try:
+            allowlist = load_allowlist(args.allowlist)
+        except (ProvenanceError, ValueError, OSError) as exc:  # ValueError: not JSON; OSError: unreadable, a directory
+            problems.append(f"refusing: cannot use allowlist {args.allowlist}: {exc}")
+        else:
+            for entry in self_built:  # every one, not just the first
+                try:
+                    check_self_built_entry(entry, allowlist)
+                except ProvenanceError as exc:
+                    problems.append(str(exc))
+    problems.extend(check_self_built_manifest(artifacts))
+    if problems:
+        for msg in problems:
+            print(msg, file=sys.stderr)
         return 1
     print(f"OK: {manifest_path} valid against {schema_path}")
     return 0
@@ -1808,7 +2023,12 @@ def cmd_check_path(args: argparse.Namespace) -> int:
             if fp.startswith("zip:"):
                 continue
             fp_norm = fp.replace("\\", "/").lower()
-            local_norm = (f.get("local_path") or "").replace("\\", "/").lower()
+            # A self-built entry is matched by its path only: its `local_path` is never read, so the tier
+            # cannot be made to vouch for another file's basename (validate refuses the field; this
+            # holds when check-path reads a manifest that validate has not seen).
+            local_norm = (
+                "" if entry.get("trust_tier") == "self-built" else (f.get("local_path") or "").replace("\\", "/").lower()
+            )
             matched = fp_norm == target_lower or fp_norm.rsplit("/", 1)[-1] == target_name
             matched = matched or (
                 local_norm and (local_norm == target_lower or local_norm.rsplit("/", 1)[-1] == target_name)
@@ -2219,7 +2439,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="provenance.py", description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
 
-    sp = sub.add_parser("validate", parents=[common], help="validate models/MANIFEST.json against its schema")
+    sp = sub.add_parser("validate", parents=[common, allow], help="validate models/MANIFEST.json against its schema")
     sp.add_argument("--schema", default=str(DEFAULT_SCHEMA_PATH))
     sp.set_defaults(func=cmd_validate)
 
