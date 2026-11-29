@@ -22,6 +22,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import copy
+import errno
 import fnmatch
 import hashlib
 import http.client
@@ -30,6 +31,7 @@ import logging
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -107,15 +109,31 @@ def split_repo(repo_id: str) -> tuple[str, str]:
     return owner, name
 
 
-def sha256_file(path: Path, chunk_size: int = 1 << 20) -> str:
+def _sha256_stream(f: Any, max_bytes: int | None = None, chunk_size: int = 1 << 20) -> str:
+    """sha256 of a binary file object, read in `chunk_size` pieces; refuses past `max_bytes` when given."""
     h = hashlib.sha256()
-    with open(path, "rb") as f:
-        while True:
-            chunk = f.read(chunk_size)
-            if not chunk:
-                break
-            h.update(chunk)
+    total = 0
+    while True:
+        chunk = f.read(chunk_size)
+        if not chunk:
+            break
+        total += len(chunk)
+        if max_bytes is not None and total > max_bytes:
+            raise ProvenanceError(
+                f"refusing --verify-sha256: the file grew past the {max_bytes}-byte limit while being read"
+            )
+        h.update(chunk)
     return h.hexdigest()
+
+
+def sha256_file(path: Path, chunk_size: int = 1 << 20) -> str:
+    with open(path, "rb") as f:
+        return _sha256_stream(f, chunk_size=chunk_size)
+
+
+# `check-path --verify-sha256` hashes the file at spawn, so it is for small runtime binaries; anything
+# larger (a GGUF) stays size-checked only.
+VERIFY_SHA256_MAX_BYTES = 512 << 20
 
 
 def git_blob_sha1(data: bytes) -> str:
@@ -2606,15 +2624,68 @@ def hash_directory(root: Path) -> dict[str, str]:
     return result
 
 
+def _verify_local_sha256(path: str, expected: Any) -> None:
+    """Refuse unless the regular file at `path` hashes to `expected` (`check-path --verify-sha256`).
+
+    Never hashes a symlink (it can be re-pointed between this hash and the spawn, so the bytes hashed
+    need not be the bytes executed), a non-regular file, a missing file, or one over
+    `VERIFY_SHA256_MAX_BYTES`. The size is read from the opened descriptor and checked before any read;
+    the read itself is capped too, so a file that grows meanwhile is not hashed past the limit.
+    """
+    want = str(expected or "").strip().lower()
+    if len(want) != 64 or any(c not in "0123456789abcdef" for c in want):
+        raise ProvenanceError(f"refusing --verify-sha256 on {path}: the manifest has no valid sha256 for it")
+    limit_mib = VERIFY_SHA256_MAX_BYTES >> 20
+    try:
+        pre = os.lstat(path)
+    except OSError as exc:
+        raise ProvenanceError(
+            f"refusing --verify-sha256 on {path}: missing, there is no such file here ({exc.strerror or exc})"
+        ) from exc
+    if stat.S_ISLNK(pre.st_mode):
+        raise ProvenanceError(
+            f"refusing --verify-sha256 on {path}: it is a symlink; pass the real file's path"
+        )
+    if not stat.S_ISREG(pre.st_mode):
+        raise ProvenanceError(f"refusing --verify-sha256 on {path}: not a regular file")
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
+    try:
+        fd = os.open(path, flags)
+    except OSError as exc:
+        what = "it is a symlink" if exc.errno == errno.ELOOP else f"cannot open it ({exc.strerror or exc})"
+        raise ProvenanceError(f"refusing --verify-sha256 on {path}: {what}") from exc
+    try:
+        st = os.fstat(fd)
+        if (st.st_dev, st.st_ino) != (pre.st_dev, pre.st_ino):
+            raise ProvenanceError(f"refusing --verify-sha256 on {path}: it changed between the check and the open (a moment ago it was a different file)")
+        if st.st_size > VERIFY_SHA256_MAX_BYTES:
+            raise ProvenanceError(
+                f"refusing --verify-sha256 on {path}: {st.st_size} bytes exceeds the {limit_mib} MiB limit "
+                "(a model is size-checked, not hashed at spawn)"
+            )
+        f = os.fdopen(fd, "rb")
+    except BaseException:
+        os.close(fd)
+        raise
+    with f:
+        got = _sha256_stream(f, max_bytes=VERIFY_SHA256_MAX_BYTES)
+    if got != want:
+        raise ProvenanceError(f"sha256 mismatch for {path}: manifested {want}, on disk {got}")
+
+
 def cmd_check_path(args: argparse.Namespace) -> int:
     """Cheap membership+status+size gate -- the keepalive's per-respawn check.
 
-    No hashing. `PATH` may be a Windows path; matched by normalized relative
+    No hashing unless `--verify-sha256`. `PATH` may be a Windows path; matched by normalized relative
     path or by basename against any `verified` entry's `files[]` whose
     `verified_on` includes `--host`. `--id` restricts the search to one
     artifact (e.g. a runtime entry, `llama.cpp@b10078`). `--size`, when
     given, must equal the manifested size (TOCTOU narrowing for the
     keepalive, not a substitute for `verify`).
+
+    `--verify-sha256` also hashes the file at PATH and compares it with the matched manifest file's
+    sha256, so a basename-and-size match is no longer enough. It is for small runtime binaries: the file
+    must exist locally as a regular file (not a symlink) of at most `VERIFY_SHA256_MAX_BYTES`.
     """
     manifest = load_manifest(args.manifest)
     target = args.path.replace("\\", "/")
@@ -2680,7 +2751,9 @@ def cmd_check_path(args: argparse.Namespace) -> int:
         # verified entry.
         candidates = sorted(candidates, key=lambda ef: ef[0].get("verified_at") or "", reverse=True)
 
-    matched_entry, _ = candidates[0]
+    matched_entry, matched_file = candidates[0]
+    if getattr(args, "verify_sha256", False):
+        _verify_local_sha256(args.path, matched_file.get("sha256"))
     if args.print_id:
         print(matched_entry["id"])
     return 0
@@ -3182,13 +3255,19 @@ def build_parser() -> argparse.ArgumentParser:
     sp = sub.add_parser(
         "check-path",
         parents=[common],
-        help="cheap membership+status+size gate (no hashing) -- what the keepalive calls per respawn",
+        help="cheap membership+status+size gate (no hashing unless --verify-sha256) -- what the keepalive calls per respawn",
     )
     sp.add_argument("path")
     sp.add_argument("--host", default="mac")
     sp.add_argument("--size", type=int)
     sp.add_argument("--id")
     sp.add_argument("--print-id", action="store_true")
+    sp.add_argument(
+        "--verify-sha256",
+        action="store_true",
+        help="also hash the local file at PATH and compare with the manifest's sha256; refuses a missing "
+        "file, a symlink, or a file over 512 MiB (for small runtime binaries, never a GGUF)",
+    )
     sp.set_defaults(func=cmd_check_path)
 
     sp = sub.add_parser("list", parents=[common], help="list manifest entries")

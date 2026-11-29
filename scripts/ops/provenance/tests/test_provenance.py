@@ -11,12 +11,14 @@ Run: python3 -m unittest discover -s scripts/ops/provenance/tests
 
 from __future__ import annotations
 
+import argparse
 import contextlib
 import copy
 import hashlib
 import http.client
 import io
 import json
+import logging
 import os
 import shutil
 import subprocess
@@ -2614,6 +2616,298 @@ class VerifyTests(ProvenanceTestCase):
             ["check-path", "Qwen3-Coder-Next-UD-Q4_K_XL.gguf", "--host", "box", "--manifest", manifest_path]
         )
         self.assertEqual(rc, 1)
+
+
+# --------------------------------------------------------------------------
+# check-path --verify-sha256 (bead gj36.3.6)
+# --------------------------------------------------------------------------
+
+
+class CheckPathVerifySha256Tests(unittest.TestCase):
+    """`check-path --verify-sha256` hashes the file at PATH; the default path stays hash-free.
+
+    Each test names the mutation it kills. Refusals are asserted by their reason in the ERROR log
+    (`assertLogs`), since a bare rc 1 passes for any unrelated refusal.
+    """
+
+    GOOD = b"FAKE-MACH-O-INKLING-" * 64
+
+    def setUp(self) -> None:
+        td = tempfile.TemporaryDirectory()
+        self.addCleanup(td.cleanup)
+        self.tmp = Path(td.name)
+        self.good_sha = hashlib.sha256(self.GOOD).hexdigest()
+        self.manifest_path = str(self.tmp / "MANIFEST.json")
+        self.write_manifest()
+
+    def entry(self, **overrides) -> dict:
+        base = {
+            "id": "erisinky@abcdef012345",
+            "kind": "runtime",
+            "status": "verified",
+            "source": {"host": "local", "repo": "Hellblazer/erisinky", "revision": "a" * 40},
+            "format": "binary",
+            "trust_tier": "self-built",
+            "files": [
+                {"path": f"erisinky-{self.good_sha[:12]}/inkling", "sha256": self.good_sha, "size": len(self.GOOD)}
+            ],
+            "verified_on": ["mac"],
+        }
+        base.update(overrides)
+        return base
+
+    def write_manifest(self, *entries: dict) -> None:
+        entries = entries or (self.entry(),)
+        Path(self.manifest_path).write_text(json.dumps({"schema_version": 1, "artifacts": list(entries)}))
+
+    def put(self, name: str, data: bytes) -> str:
+        p = self.tmp / name
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(data)
+        return str(p)
+
+    def run_check(self, path: str, *extra: str) -> tuple[int, str, list[str]]:
+        """(rc, stdout, ERROR messages)."""
+        out = io.StringIO()
+        with self.assertLogs(prov.LOG, level="DEBUG") as logs, contextlib.redirect_stdout(out):
+            # assertLogs needs one record; the sentinel keeps a clean pass from raising.
+            prov.LOG.debug("check-path test sentinel")
+            rc = prov.main(["check-path", path, "--host", "mac", "--manifest", self.manifest_path, *extra])
+        errors = [r.getMessage() for r in logs.records if r.levelno >= logging.ERROR]
+        return rc, out.getvalue(), errors
+
+    def assertRefusedWith(self, path: str, needle: str, *extra: str) -> list[str]:
+        rc, _out, errors = self.run_check(path, "--verify-sha256", *extra)
+        self.assertEqual(rc, 1, errors)
+        self.assertTrue(any(needle in e for e in errors), (needle, errors))
+        return errors
+
+    # -- the file is hashed ------------------------------------------------
+
+    def test_correct_file_passes(self) -> None:
+        # Kills: a gate that refuses every file, or compares against the wrong digest.
+        path = self.put("inkling", self.GOOD)
+        rc, out, errors = self.run_check(path, "--verify-sha256", "--size", str(len(self.GOOD)))
+        self.assertEqual((rc, out, errors), (0, "", []))
+
+    def test_print_id_prints_only_after_the_hash_passes(self) -> None:
+        # Kills: --print-id emitted before the hash check (a caller reading stdout would see an id for a refused file).
+        good = self.put("a/inkling", self.GOOD)
+        rc, out, _ = self.run_check(good, "--verify-sha256", "--print-id")
+        self.assertEqual((rc, out.strip()), (0, "erisinky@abcdef012345"))
+        bad = self.put("b/inkling", self.GOOD[:-1] + b"X")
+        rc, out, _ = self.run_check(bad, "--verify-sha256", "--print-id")
+        self.assertEqual((rc, out), (1, ""))
+
+    def test_one_byte_changed_at_same_size_refused(self) -> None:
+        # Kills: dropping the digest compare (size and basename alone would pass this file).
+        flipped = bytearray(self.GOOD)
+        flipped[len(flipped) // 2] ^= 0x01
+        path = self.put("inkling", bytes(flipped))
+        self.assertEqual(len(flipped), len(self.GOOD))
+        # Positive control: without the flag the cheap gate cannot see the change, even with --size.
+        rc, _out, errors = self.run_check(path, "--size", str(len(self.GOOD)))
+        self.assertEqual((rc, errors), (0, []))
+        errors = self.assertRefusedWith(path, "sha256 mismatch", "--size", str(len(self.GOOD)))
+        self.assertIn(self.good_sha, errors[0])
+        self.assertIn(hashlib.sha256(bytes(flipped)).hexdigest(), errors[0])
+
+    def test_basename_match_at_the_wrong_path_with_other_content_refused(self) -> None:
+        # Kills: trusting the basename/path match. A self-built entry matched by basename "inkling" at an
+        # unrelated directory is exactly what the cheap gate vouches for today.
+        path = self.put("elsewhere/not/the/install/inkling", b"some other binary entirely")
+        rc, _out, errors = self.run_check(path)
+        self.assertEqual((rc, errors), (0, []))
+        self.assertRefusedWith(path, "sha256 mismatch")
+
+    def test_correct_content_passes_whatever_the_directory(self) -> None:
+        # Pins the identity: content, not location, is what the flag vouches for (the manifested dir
+        # name is an install-dir convention, matched by the existing basename rule).
+        path = self.put("anywhere/inkling", self.GOOD)
+        self.assertEqual(self.run_check(path, "--verify-sha256")[0], 0)
+
+    def test_manifest_digest_compared_case_insensitively(self) -> None:
+        # Kills: removing .lower() on the manifested digest (hashlib emits lowercase).
+        e = self.entry()
+        e["files"][0]["sha256"] = self.good_sha.upper()
+        self.write_manifest(e)
+        self.assertEqual(self.run_check(self.put("inkling", self.GOOD), "--verify-sha256")[0], 0)
+
+    def test_hashes_the_matched_file_not_files_zero(self) -> None:
+        # Kills: hard-coding files[0]. The entry lists a decoy first; PATH matches the second file.
+        e = self.entry()
+        e["files"].insert(0, {"path": "decoy.bin", "sha256": "0" * 64, "size": 3})
+        self.write_manifest(e)
+        self.assertEqual(self.run_check(self.put("inkling", self.GOOD), "--verify-sha256")[0], 0)
+
+    def test_malformed_manifest_digest_refused(self) -> None:
+        # Kills: an unguarded .lower() on a missing digest (a traceback, not a refusal), and a pass on
+        # an empty or non-hex digest.
+        for bad in (None, "", "abc", "z" * 64):
+            with self.subTest(sha=bad):
+                e = self.entry()
+                if bad is None:
+                    del e["files"][0]["sha256"]
+                else:
+                    e["files"][0]["sha256"] = bad
+                self.write_manifest(e)
+                self.assertRefusedWith(self.put("inkling", self.GOOD), "no valid sha256")
+
+    # -- what is never hashed ----------------------------------------------
+
+    def test_600_mib_sparse_file_refused_with_size_reason_and_never_read(self) -> None:
+        # Kills: a missing size cap, or a cap applied after the read. The manifest digest is a dummy, so
+        # a hashed file would fail with "mismatch", not the size reason; the stream patch proves no read.
+        big = self.tmp / "inkling"
+        with open(big, "wb") as f:
+            f.truncate(600 << 20)
+        e = self.entry()
+        e["files"][0].update({"sha256": "0" * 64, "size": 600 << 20})
+        self.write_manifest(e)
+        with mock.patch.object(prov, "_sha256_stream", side_effect=AssertionError("hashed an oversize file")):
+            errors = self.assertRefusedWith(str(big), "512 MiB", "--size", str(600 << 20))
+        self.assertIn(str(600 << 20), errors[0])
+
+    def test_size_cap_boundary_is_inclusive(self) -> None:
+        # Kills: > turned into >= (a file exactly at the cap would be refused).
+        with mock.patch.object(prov, "VERIFY_SHA256_MAX_BYTES", len(self.GOOD)):
+            self.assertEqual(self.run_check(self.put("inkling", self.GOOD), "--verify-sha256")[0], 0)
+        with mock.patch.object(prov, "VERIFY_SHA256_MAX_BYTES", len(self.GOOD) - 1):
+            self.assertRefusedWith(self.put("inkling", self.GOOD), "exceeds")
+
+    def test_stream_stops_when_a_file_grows_past_the_cap_while_read(self) -> None:
+        # Kills: trusting the earlier stat size. A file that grows between stat and read must not be
+        # hashed past the cap. Exactly at the cap is fine.
+        with self.assertRaises(prov.ProvenanceError):
+            prov._sha256_stream(io.BytesIO(b"x" * 101), max_bytes=100, chunk_size=64)
+        self.assertEqual(
+            prov._sha256_stream(io.BytesIO(b"x" * 100), max_bytes=100, chunk_size=64),
+            hashlib.sha256(b"x" * 100).hexdigest(),
+        )
+
+    def test_file_is_read_in_bounded_chunks(self) -> None:
+        # Kills: read-the-whole-file-into-memory. No read() asks for more than one chunk.
+        sizes: list[int] = []
+
+        class Spy(io.BytesIO):
+            def read(self, n: int = -1) -> bytes:
+                sizes.append(n)
+                return super().read(n)
+
+        prov._sha256_stream(Spy(b"x" * 1000), chunk_size=64)
+        self.assertTrue(sizes and all(0 < n <= 64 for n in sizes), sizes)
+
+    # -- what is not a plain local file ------------------------------------
+
+    def test_symlink_at_path_refused_even_when_the_target_is_correct(self) -> None:
+        # Decision: refuse, do not resolve. A link can be re-pointed between this hash and the spawn,
+        # so the bytes hashed need not be the bytes executed. Kills: following links
+        # (stat instead of lstat, and open without O_NOFOLLOW).
+        target = self.put("real/inkling", self.GOOD)
+        link = self.tmp / "link" / "inkling"
+        link.parent.mkdir()
+        os.symlink(target, link)
+        self.assertEqual(self.run_check(str(link))[0], 0)  # the cheap gate still passes it
+        self.assertRefusedWith(str(link), "symlink")
+
+    def test_dangling_symlink_refused_as_symlink(self) -> None:
+        # Kills: an exists()-first check that reports a dangling link as merely missing.
+        link = self.tmp / "inkling"
+        os.symlink(self.tmp / "nowhere", link)
+        self.assertRefusedWith(str(link), "symlink")
+
+    def test_symlink_swapped_in_after_the_lstat_is_refused_by_open(self) -> None:
+        # Kills: dropping O_NOFOLLOW (the lstat-to-open window). Simulates the race by making the
+        # lstat see a plain file while the path is a link.
+        target = self.put("real/inkling", self.GOOD)
+        link = self.tmp / "link" / "inkling"
+        link.parent.mkdir()
+        os.symlink(target, link)
+        real_lstat = os.lstat(target)
+        with mock.patch.object(prov.os, "lstat", return_value=real_lstat):
+            self.assertRefusedWith(str(link), "symlink")
+
+    def test_fifo_at_path_refused_without_blocking(self) -> None:
+        # Kills: opening a non-regular file (a FIFO open without O_NONBLOCK would hang the spawn).
+        fifo = self.tmp / "fifo" / "inkling"
+        fifo.parent.mkdir()
+        os.mkfifo(fifo)
+        self.assertRefusedWith(str(fifo), "regular file")
+
+    def test_path_swapped_for_another_file_between_lstat_and_open_refused(self) -> None:
+        # Kills: dropping the (device, inode) comparison of the opened descriptor against the earlier
+        # lstat. Simulates the swap by letting lstat describe a different file than the one opened.
+        path = self.put("inkling", self.GOOD)
+        other = os.lstat(self.put("other", self.GOOD))
+        with mock.patch.object(prov.os, "lstat", return_value=other):
+            self.assertRefusedWith(path, "changed between")
+
+    def test_missing_file_refused(self) -> None:
+        # Kills: treating a missing path as "nothing to check, pass".
+        self.assertRefusedWith(str(self.tmp / "absent" / "inkling"), "missing")
+
+    def test_windows_path_that_does_not_exist_locally_refused(self) -> None:
+        # The cheap gate accepts a box path by basename; the flag must refuse it because there is
+        # nothing local to hash. Kills: skipping the hash when the path is not local.
+        win = r"C:\inkling\runtimes\erisinky-abc\inkling"
+        self.assertEqual(self.run_check(win)[0], 0)
+        self.assertRefusedWith(win, "missing")
+
+    def test_directory_at_path_refused(self) -> None:
+        # Kills: removing the regular-file check (a directory named like the binary would reach read()).
+        d = self.tmp / "dir" / "inkling"
+        d.mkdir(parents=True)
+        self.assertRefusedWith(str(d), "regular file")
+
+    # -- ambiguity is not loosened by hashing ------------------------------
+
+    def test_ambiguous_different_content_still_refused_even_if_file_matches_one(self) -> None:
+        # Kills: letting the flag resolve an ambiguity by picking whichever candidate the file matches.
+        other = self.entry(id="erisinky@000000000000")
+        other["files"][0]["sha256"] = "1" * 64
+        self.write_manifest(self.entry(), other)
+        self.assertRefusedWith(self.put("inkling", self.GOOD), "ambiguous")
+
+    # -- default behaviour is untouched ------------------------------------
+
+    def test_without_the_flag_the_file_is_never_opened_or_hashed(self) -> None:
+        # Pins "byte-identical for existing callers": no stat, no open, no read, same output, for a
+        # corrupt file, a symlink, a missing file and a Windows path. Kills: hashing by default.
+        flipped = self.put("c/inkling", self.GOOD[:-1] + b"X")
+        link = self.tmp / "l" / "inkling"
+        link.parent.mkdir()
+        os.symlink(flipped, link)
+        paths = [flipped, str(link), str(self.tmp / "absent" / "inkling"), r"C:\x\inkling"]
+        boom = AssertionError("touched the file without --verify-sha256")
+        with mock.patch.object(prov, "_sha256_stream", side_effect=boom), \
+                mock.patch.object(prov, "_verify_local_sha256", side_effect=boom), \
+                mock.patch.object(prov, "sha256_file", side_effect=boom), \
+                mock.patch.object(prov.os, "lstat", side_effect=boom), \
+                mock.patch.object(prov.os, "open", side_effect=boom):
+            for p in paths:
+                with self.subTest(path=p):
+                    self.assertEqual(self.run_check(p), (0, "", []))
+                    self.assertEqual(self.run_check(p, "--print-id"), (0, "erisinky@abcdef012345\n", []))
+
+    def test_namespace_without_the_attribute_behaves_as_without_the_flag(self) -> None:
+        # cmd_status (and any other caller) builds its own Namespace with no verify_sha256 field.
+        # Kills: args.verify_sha256 read without a default (AttributeError in `status --served`).
+        args = argparse.Namespace(
+            manifest=self.manifest_path, path=str(self.tmp / "absent" / "inkling"), host="mac",
+            size=None, id=None, print_id=False,
+        )
+        self.assertEqual(prov.cmd_check_path(args), 0)
+
+    def test_help_documents_the_flag_and_the_cap(self) -> None:
+        # Kills: shipping the flag undocumented, dropping its limits from the help, or leaving the old
+        # "no hashing" subcommand help standing.
+        sub = next(a for a in prov.build_parser()._actions if isinstance(a, argparse._SubParsersAction))
+        listing = {a.dest: a.help for a in sub._choices_actions}
+        self.assertIn("unless --verify-sha256", listing["check-path"])
+        flag = next(a for a in sub.choices["check-path"]._actions if "--verify-sha256" in a.option_strings)
+        text = " ".join(flag.help.split())
+        self.assertIn("512 MiB", text)
+        self.assertIn("symlink", text)
 
 
 # --------------------------------------------------------------------------

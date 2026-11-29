@@ -14,6 +14,12 @@ the **Claude Code plugin** at `.claude-plugin/plugin.json`.
 
 ## [Unreleased]
 
+### Added
+
+- `provenance.py check-path --verify-sha256`: hashes the local file at PATH and compares it with the
+  manifest's sha256. Refuses a missing file, a symlink, a non-regular file and anything over 512 MiB.
+  Without the flag `check-path` is unchanged (RDR-017 P2, gj36.3.6).
+
 ## [0.14.0] - 2026-10-12
 
 Makes one-shot dispatch dependable with models that narrate before they act. A dispatched
