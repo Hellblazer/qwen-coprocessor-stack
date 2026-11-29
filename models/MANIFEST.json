@@ -7385,6 +7385,67 @@
         "mac"
       ],
       "verified_at": "2026-11-29T14:31:39Z"
+    },
+    {
+      "id": "erisinky@9792189fa312",
+      "kind": "runtime",
+      "status": "verified",
+      "source": {
+        "host": "local",
+        "repo": "Hellblazer/erisinky",
+        "revision": "9792189fa312c8e6bf0acea2bbdb367c6fce1275"
+      },
+      "format": "binary",
+      "trust_tier": "self-built",
+      "build": {
+        "repo": "Hellblazer/erisinky",
+        "commit": "9792189fa312c8e6bf0acea2bbdb367c6fce1275",
+        "commit12": "9792189fa312",
+        "rustc_vV": "rustc 1.95.0 (59807616e 2026-04-14)\nbinary: rustc\ncommit-hash: 59807616e1fa2540724bfbac14d7976d7e4a3860\ncommit-date: 2026-04-14\nhost: aarch64-apple-darwin\nrelease: 1.95.0\nLLVM version: 22.1.2",
+        "cargo_V": "cargo 1.95.0 (f2d3ce0bd 2026-03-21)",
+        "cargo_lock_sha256": "d16b39ba1919c777d869f75c61ef9de8ba874047ef7527cfd8a8cc520c35bfa5",
+        "remap_targets": [
+          "/build/erisinky",
+          "/cargo"
+        ],
+        "link_args": [
+          "-Wl,-S"
+        ],
+        "target_dir": "/tmp/erisinky-build/target",
+        "build_command": "ERISINKY_COMMIT=9792189fa312c8e6bf0acea2bbdb367c6fce1275 RUSTFLAGS=\"--remap-path-prefix=/Volumes/SanHell/tmp/erisinky-r2a=/build/erisinky --remap-path-prefix=/Users/hal.hildebrand/.cargo=/cargo -C link-arg=-Wl,-S\" cargo build --release --locked --offline --target-dir /tmp/erisinky-build/target",
+        "build_env": {
+          "ERISINKY_COMMIT": "9792189fa312c8e6bf0acea2bbdb367c6fce1275"
+        },
+        "macos_sdk": "27.2",
+        "ld_v": "@(#)PROGRAM:ld PROJECT:ld-27106.1\nBUILD 19:06:34 Oct 19 2026\nconfigured to support archs: armv6 armv7 armv7s arm64 arm64e arm64_32 i386 x86_64 x86_64h armv6m armv7k armv7m armv7em armv8m.main armv8.1m.main\nLTO support using: LLVM version 21.0.0 (static support for 30, runtime is 30)\nTAPI support using: Apple TAPI version 21.0.0 (tapi-2100.3.8.1)",
+        "clt_pkg_version": "27.2.0.0.1792721180",
+        "reproduced_on": [
+          "constantine"
+        ],
+        "builds": [
+          {
+            "host": "constantine",
+            "worktree": "/Volumes/SanHell/tmp/erisinky-r2a",
+            "note": "pinned target dir removed before build"
+          },
+          {
+            "host": "constantine",
+            "worktree": "/Volumes/SanHell/tmp/erisinky-r2b",
+            "note": "pinned target dir removed before build; fresh clone at a second path"
+          }
+        ]
+      },
+      "files": [
+        {
+          "path": "erisinky-aacedf738229/inkling",
+          "sha256": "aacedf738229572392bdad0bdf31c31aab4d5a4babf25cdbc61e0eef2446e00c",
+          "size": 3003752
+        }
+      ],
+      "verified_on": [
+        "mac"
+      ],
+      "verified_at": "2026-11-29T20:37:44Z"
     }
   ]
 }
