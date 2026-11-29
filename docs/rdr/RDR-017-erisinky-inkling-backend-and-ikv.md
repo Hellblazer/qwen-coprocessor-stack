@@ -18,7 +18,7 @@ related_issues: [qwen-coprocessor-stack-ijzg, qwen-coprocessor-stack-gajx]
 
 ## Status
 
-**Draft (2026-11-28).** Sam asked for a plan before any code, covering the
+**Accepted (2026-11-28); P1 closed and P2 code merged (2026-11-29).** Sam asked for a plan before any code, covering the
 backend and `.ikv` reuse together. Bead `ijzg` recorded the measurement that
 starts this: erisinky `4be5bed` with the LM Studio Q4_K_M
 (`inkling-2-mini-gguf@23c938b0`, verified on mac) decodes at 79-80 tok/s on the
@@ -26,9 +26,11 @@ M4 Max at 2.4K context and 53.7 tok/s at 28.5K, against 20 tok/s for the
 Unsloth llama.cpp fork with the dspark drafter that bead `gajx` served. Prefill
 is 1068 tok/s at 2.4K and 762 at 28.5K. The M4 Max has no M5 neural
 accelerators, so the engine falls back to its slower prefill path; upstream's
-2,200 tok/s is an M5 Pro figure (`erisinky/README.md:55`, `:148`). Nothing in
-this RDR is built yet. Sam's decisions on the open questions are recorded under
-Decisions (2026-11-28); the RDR is ready for the gate. On 2026-11-28, after gate round 1, Sam deferred P4 (`.ikv` reuse) within this RDR; see Decision 10 and the Deferred section.
+2,200 tok/s is an M5 Pro figure (`erisinky/README.md:55`, `:148`). When the RDR
+was written nothing was built. Sam's decisions on the open questions are recorded
+under Decisions (2026-11-28); the RDR passed the gate and was accepted that day.
+P1 closed on 2026-11-29 (see Phase 1). The P2 code is merged (items 2 to 4), gate
+G2a passed on 2026-11-29, and G2b to G2f have not run. On 2026-11-28, after gate round 1, Sam deferred P4 (`.ikv` reuse) within this RDR; see Decision 10 and the Deferred section.
 
 ## Problem Statement
 
@@ -97,8 +99,9 @@ What the engine is:
 - Metal shaders are compiled at load time from source embedded with
   `include_str!` (`E src/engine.rs:514`, `src/metal.rs:30`). The binary's hash
   therefore covers the shader source; the Metal compiler is the OS's.
-- There is no `rust-toolchain` file. The `rustc` on PATH is 1.61.0; the bead `ijzg`
-  bench used 1.95. `Cargo.lock` (v4) pins the five direct dependencies, nine third-party
+- At `4be5bed` there was no `rust-toolchain` file, the `rustc` on PATH was 1.61.0,
+  and the bead `ijzg` bench used 1.95. The erisinky commit G2a built
+  (`234938483af0`) pins channel 1.95.0 in `rust-toolchain.toml`. `Cargo.lock` (v4) pins the five direct dependencies, nine third-party
   packages in all, with checksums.
 - The default model path is LM Studio's (`E src/main.rs:12`; same in
   `I src/main.rs:8-9`), so every launch must pass `-m` explicitly.
@@ -336,8 +339,10 @@ reuse (P4).
      `build_command`, `build_env` (`ERISINKY_COMMIT`), `macos_sdk`, `ld_v`,
      `clt_pkg_version`, `reproduced_on` (the distinct build hosts) and `builds`
      (one `{host, worktree}` record per build, the checkout's realpath, with an
-     optional `note`). No other key is accepted. `validate` also holds the
-     pinned recipe below, so a hand-edited entry cannot weaken it.
+     optional `note`). No other key is accepted. `validate` holds the
+     pinned recipe below (the link args, the remap targets, the target-dir and
+     rustc 1.95.0), so a hand-edited entry cannot weaken it there; what the
+     serve path checks is under `check-path` below.
    - Identity. The commit and the binary hash are separate and are never used
      for each other. The manifest id is `erisinky@<commit12>`. `/props`
      `build_info` and the backend's `expected_build` are `erisinky-<commit12>`,
@@ -355,8 +360,8 @@ reuse (P4).
      that worktree, name the same commit, report a clean tree and carry
      `erisinky_commit` equal to it; `rust-toolchain.toml` at the commit pins
      `1.95.0` and the facts' `rustc -vV` is the 1.95.0 release; the RUSTFLAGS
-     hold exactly two remap targets, `/build/erisinky` and `/cargo`, and exactly
-     `-C link-arg=-Wl,-S`; `target_dir` is the pinned path
+     hold two distinct remap targets, `/build/erisinky` and `/cargo` (either may
+     repeat), and no link arg but `-C link-arg=-Wl,-S`; `target_dir` is the pinned path
      `/tmp/erisinky-build/target`; the binary's sha256 and size equal the
      facts'; no entry with that id exists; and GitHub's commit lookup for the
      repo answers with that sha (the lookup also resolves a commit that exists
@@ -375,8 +380,14 @@ reuse (P4).
      through a descriptor opened without following a symlink, and compares them
      with the matched file's sha256. It refuses a missing or non-regular file, a
      symlink and a file over 512 MiB, the size being read before any byte. The
-     cap is on size alone. Without the flag `check-path` is unchanged:
-     membership, status and size. The GGUF stays size-checked. The flag narrows
+     cap is on size alone. After the hash passes it also vouches for the entry,
+     because the keepalive runs `check-path` and not `validate`: a self-built
+     entry must pass the manifest schema and `check_self_built_entry`, the checks
+     `validate` applies, which pin rustc 1.95.0, the link args, the remap targets
+     and the target-dir; an entry that is not self-built but puts a file under an
+     `erisinky-*/` directory is refused; an unreadable schema or allowlist
+     refuses. Without the flag `check-path` is unchanged: membership, status and
+     size. The GGUF stays size-checked. The flag narrows
      the window and does not close it: hashing a descriptor and then exec'ing
      the path stays racy for a regular file renamed over or rewritten after the
      hash, and only the final path component is checked.
@@ -431,7 +442,8 @@ reuse (P4).
    - `INKLING_PAT='.*/erisinky-[0-9a-f]+/inkling serve-openai .*--port 8086( |$)'`
      is version-agnostic: any install directory, port 8086 only, end-anchored. It
      spares `:80861`, `:8085` and a binary in a build tree, and a new binary hash
-     still reaps the old process. `reap_pat`, `guard_single`, adoption and the
+     still reaps the old process, unless the adopt gate has refused it (below).
+     `reap_pat`, `guard_single`, adoption and the
      shutdown trap all use it. The install path must have that shape, or the
      gate refuses even under `QWEN_PROVENANCE_ENFORCE=0`, since the pattern could
      not see the server.
@@ -451,9 +463,13 @@ reuse (P4).
        and `-c`/`--ctx` and `--effort`, each with a value. Every other flag,
        `-m=PATH`, a positional argument or a path containing a space is refused.
      - `inkling_prov_ok`, the spawn gate below, on the files on disk.
-     - A binary whose mtime is newer than the process start is refused as a
-       stale image (`inkling_stale_ok`): the hash would vouch for a file the
-       process never loaded. A start time that cannot be parsed fails closed.
+     - A binary whose change time (ctime, `stat -f %c`) is later than the
+       process start is refused as a stale image (`inkling_stale_ok`): the hash
+       would vouch for a file the process never loaded. The ctime is used and
+       not the mtime because `cp -p` and `rsync -t` restore the mtime and
+       nothing can set the ctime; a later chmod, xattr change or hard link on the
+       binary also refuses. A start time or change time that cannot be read
+       fails closed.
      On a refusal the keepalive logs `ALERT inkling-mac adopt gate: <reason>` and
      leaves the server running. It never kills it: the tick runs neither
      `guard_single` nor `ensure_mlx`, so it neither reaps nor respawns, and the
@@ -461,10 +477,19 @@ reuse (P4).
      repeats an alert for the same cause hourly. A pass is reused for its pid for
      an hour; a new pid is gated at once. The off-file is the one way to stop a
      server the gate refused. With `QWEN_PROVENANCE_ENFORCE=0` a refusal logs
-     `PROVENANCE BYPASS` and the server is managed. Limits: a binary installed
-     with its old mtime preserved passes the stale check, though the hash must
-     still match; and a flag later added to `start_inkling` must also be added to
-     the argv allow-list, or the gate refuses the keepalive's own server.
+     `PROVENANCE BYPASS` and the server is managed. A flag added to
+     `start_inkling` must also be added to the argv allow-list, or the gate
+     refuses the keepalive's own server; the keepalive's test feeds the line
+     `start_inkling` launched to the gate, so one added without the other fails
+     the test (gj36.3.9 S3). After `INKLING_MANIFEST_ID` changes, the old
+     server's argv0 is no longer the manifested binary, so the gate refuses it and
+     it is not replaced; stop it with the off-file, then remove the off-file.
+   - A foreign listener: a process on :8086 that `INKLING_PAT` does not match (a
+     hand-run engine, any other server) is outside what the keepalive launches or
+     adopts. It is not gated, never reported up, never killed, and no engine is
+     started beside it. The keepalive logs `ALERT inkling-mac: foreign listener`
+     at start, for each new pid and then hourly (Sam, ask
+     inkling-foreign-listener, option a, alert only, 2026-11-29; PR #180).
    - Provenance gate, at each spawn and in the adopt gate: `check-path` for the binary
      (`--id erisinky@<commit12>`, with `--verify-sha256`, so a same-size changed
      byte is refused) and for the GGUF (`--id inkling-2-mini-gguf@23c938b0`, with
@@ -487,8 +512,8 @@ reuse (P4).
    - Backend entry: `id inkling-mac`, `url http://localhost:8086/v1`,
      `tier remote`, `capacity heavy`, `weight 1`, `ctx_size 131072`,
      `modality text`, `pin_only true`, `expected_build erisinky-<commit12>`,
-     `no_schema true`, `no_tokenize true`. Written to the live config and an
-     example under `config/`.
+     `no_schema true`, `no_tokenize true`. Not written yet (bead gj36.3.12): it
+     goes to the live config and an example under `config/`.
 
 4. **Parked contexts** for interleaved sessions. With one live context, two
    qwen-code sessions alternating on the server would each re-prefill their
@@ -584,13 +609,18 @@ reuse (P4).
 
 ### Bright line
 
-Nothing serves on :8086 unless both the binary and the GGUF are in
+The keepalive serves nothing on :8086 unless both the binary and the GGUF are in
 `models/MANIFEST.json`, verified on host `mac`: the binary at its manifested
-sha256 and the GGUF at its manifested size. The keepalive checks this at every
-spawn and at adoption, and refuses otherwise, through the same logged escape
-hatch as every other slot. The
-binary that serves is the copy in the install directory, never a path
-inside a build tree. A cached KV segment is mounted only under a key computed
+sha256 and the GGUF at its manifested size. It checks this at every spawn and at
+adoption, and refuses otherwise, through the same logged escape hatch as every
+other slot. The binary it launches or adopts is the copy in the install
+directory, never a path inside a build tree. This holds for what the keepalive
+launches and adopts, and no further. A listener on :8086 that `INKLING_PAT` does
+not match, such as a hand-run engine, is not gated: it is never treated as up,
+never killed, and nothing is started beside it, and the keepalive alerts about it
+at start, for each new pid and hourly. A server the adopt gate refuses is left
+running and alerted about, not stopped. The supervisor's `expected_build` probe
+checks the commit, not the binary hash. A cached KV segment is mounted only under a key computed
 from the exact bytes in the current request and the served GGUF's sha256.
 
 ### Approach
@@ -710,18 +740,30 @@ Gates:
   (`not reproduced`); then the binary stays a single-build `self-built` entry
   and the route goes back to Sam. The cross-host match on hellmini (sha
   8a0cdf44) is the one-time evidence that these pins also hold across hosts.
+  Result, 2026-11-29 (erisinky `234938483af0`, bead gj36.3.10): PASS. Both
+  laptop builds gave sha256 `3bb579f7...076720` and 3,002,776 bytes: the first
+  in `/Volumes/SanHell/tmp/erisinky-g2a`, the second in a fresh clone,
+  `erisinky-g2a-2`, with the target-dir removed first. Toolchain: rustc and cargo
+  1.95.0, Command Line Tools 27.2.0.0.1792721180, SDK 27.2. Commit, tree state,
+  `rustc -vV`, `cargo -V`, the `Cargo.lock` hash, target-dir, `erisinky_commit`,
+  SDK, `ld -v`, CLT version, remap targets and link arg were equal in both facts
+  files; only the worktree and the remap source prefix differed. Nothing was
+  written to the manifest.
 - G2b, refusal. At each spawn the keepalive refuses a binary with one byte
   changed (the binary is hashed with `check-path --verify-sha256`, so a change
   that keeps the size is caught), a GGUF of the wrong size (size only), and a
-  missing file, logging `REFUSING` each time; with `QWEN_PROVENANCE_ENFORCE=0` it
+  missing file, logging one `REFUSING` line per cause and a new line whenever the
+  cause changes; with `QWEN_PROVENANCE_ENFORCE=0` it
   logs `PROVENANCE BYPASS` and launches, unless the binary or the GGUF is
   missing or the binary is outside an `erisinky-<hex>/` directory. The same
   gate runs on a server already listening on :8086 when the keepalive starts,
   and again when its pid changes and hourly. It refuses a server started with
-  another model, port or host, with an extra or repeated flag, or from a binary
-  newer than the process, and a changed binary or a wrong-size GGUF on disk. It
-  logs `ALERT inkling-mac adopt gate` and leaves that server running, unadopted
-  and not reaped. Falsified by a launch or an adoption without a log line.
+  another model, port or host, with an extra or repeated flag, or whose binary
+  changed after the process started (by ctime), and a changed binary or a
+  wrong-size GGUF on disk. It logs `ALERT inkling-mac adopt gate` and leaves that
+  server running, unadopted and not reaped. A listener that `INKLING_PAT` does
+  not match is not gated; it is alerted about and left alone (item 3). Falsified
+  by a launch or an adoption without a log line.
 - G2c, unattended start. Under launchd, not a login shell, a cold start reads
   the GGUF from `/Volumes/SanHell` and serves within `LOAD_BUDGET`. This is the
   TCC check: Full Disk Access is granted to `/bin/bash`, and it is not yet known
@@ -1118,3 +1160,4 @@ recommendation the draft carried; his choice is recorded as given (Decisions 11 
 - 2026-11-29: Amended (P1 closed; Sam's standing grant to match reviewed code, and his P1 rulings). Sections changed: Decision item 1 (routes, threading, limits, output parsing, sampling, prefix reuse and request log, guards, flags, dependencies), Approach P1 (heading, results of G1b, G1c, G1d), Context (tool-result names), Key discoveries, Decisions (1, 12 added). Finding 017-research-18.
 - 2026-11-29: Wording (standing grant): Key discoveries records the first hellmini window from 017-research-14 (installs done, cross-host sha match, the single-buffer load failure fixed by bead 51cj) and drops the stale 'will be installed' and copy-for-benchmarks sentences; residual akqn (N3).
 - 2026-11-29: Amended (wording to match the reviewed P2 code, Sam's standing grant 3; PRs #171 to #177 and #179 in this repo and erisinky PR #7). Sections changed: Decision item 1 (`/health` counters, request log), items 2, 3 and 4, Bright line, Approach P2 (status, G2a, G2b, G2e, G2f), Consequences (memory figure). Carries residual dogv (S2, S6, RUSTFLAGS comparison, add-source-build inputs) and Sam's answer to ask g2e-side-requests (option a). Extended after PR #179 (bead mfe3): Sam chose to gate adoption, so item 3, the Bright line and G2b describe the adopt gate.
+- 2026-11-29: Amended (wording to match the P2 critique and its fixes, PR #180, bead gj36.3.9; Sam's standing grant 3 and his ask inkling-foreign-listener, option a). Sections changed: Status, Context (rust-toolchain), Bright line (scoped to what the keepalive launches and adopts; foreign listener alerted, not gated), item 2 (what `validate` and `check-path --verify-sha256` check, rustc pin, distinct remap targets), item 3 (foreign listener, ctime stale check, backend entry not yet written), Approach G2a (result: passed on `234938483af0`), G2b (one REFUSING line per cause, ctime).
