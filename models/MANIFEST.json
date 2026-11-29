@@ -7324,6 +7324,67 @@
       ],
       "verified_at": "2026-11-29T03:04:32Z",
       "notes": "Headers-only use (bead z5od, RDR-017 FC1): public headers for building tools/ref_logits.cpp against the manifested llama.cpp@b12649-macos-arm64 dylibs; build the dumper from these headers and link that entry's libllama/libggml dylibs, not the framework binary. Headers: build-apple/llama.xcframework/macos-arm64_x86_64/llama.framework/Versions/A/Headers/{llama.h,ggml.h,ggml-cpu.h,ggml-backend.h,ggml-opt.h,ggml-alloc.h,gguf.h,ggml-blas.h,ggml-metal.h,mtmd.h,mtmd-helper.h}. Checked 2026-11-29: all 240 llama_* functions declared in llama.h are exported by the manifested b12649 libllama.1.0.0.dylib and vice versa; llama.h carries the batch_ext/llama_process API ref_logits uses."
+    },
+    {
+      "id": "erisinky@234938483af0",
+      "kind": "runtime",
+      "status": "verified",
+      "source": {
+        "host": "local",
+        "repo": "Hellblazer/erisinky",
+        "revision": "234938483af06cfe5bd1a8084705afed1b2ed863"
+      },
+      "format": "binary",
+      "trust_tier": "self-built",
+      "build": {
+        "repo": "Hellblazer/erisinky",
+        "commit": "234938483af06cfe5bd1a8084705afed1b2ed863",
+        "commit12": "234938483af0",
+        "rustc_vV": "rustc 1.95.0 (59807616e 2026-04-14)\nbinary: rustc\ncommit-hash: 59807616e1fa2540724bfbac14d7976d7e4a3860\ncommit-date: 2026-04-14\nhost: aarch64-apple-darwin\nrelease: 1.95.0\nLLVM version: 22.1.2",
+        "cargo_V": "cargo 1.95.0 (f2d3ce0bd 2026-03-21)",
+        "cargo_lock_sha256": "d16b39ba1919c777d869f75c61ef9de8ba874047ef7527cfd8a8cc520c35bfa5",
+        "remap_targets": [
+          "/build/erisinky",
+          "/cargo"
+        ],
+        "link_args": [
+          "-Wl,-S"
+        ],
+        "target_dir": "/tmp/erisinky-build/target",
+        "build_command": "ERISINKY_COMMIT=234938483af06cfe5bd1a8084705afed1b2ed863 RUSTFLAGS=\"--remap-path-prefix=/Volumes/SanHell/tmp/erisinky-g2a=/build/erisinky --remap-path-prefix=/Users/hal.hildebrand/.cargo=/cargo -C link-arg=-Wl,-S\" cargo build --release --locked --offline --target-dir /tmp/erisinky-build/target",
+        "build_env": {
+          "ERISINKY_COMMIT": "234938483af06cfe5bd1a8084705afed1b2ed863"
+        },
+        "macos_sdk": "27.2",
+        "ld_v": "@(#)PROGRAM:ld PROJECT:ld-27106.1\nBUILD 19:06:34 Oct 19 2026\nconfigured to support archs: armv6 armv7 armv7s arm64 arm64e arm64_32 i386 x86_64 x86_64h armv6m armv7k armv7m armv7em armv8m.main armv8.1m.main\nLTO support using: LLVM version 21.0.0 (static support for 30, runtime is 30)\nTAPI support using: Apple TAPI version 21.0.0 (tapi-2100.3.8.1)",
+        "clt_pkg_version": "27.2.0.0.1792721180",
+        "reproduced_on": [
+          "constantine"
+        ],
+        "builds": [
+          {
+            "host": "constantine",
+            "worktree": "/Volumes/SanHell/tmp/erisinky-g2a",
+            "note": "pinned target dir removed before build"
+          },
+          {
+            "host": "constantine",
+            "worktree": "/Volumes/SanHell/tmp/erisinky-g2a-2",
+            "note": "pinned target dir removed before build; fresh clone at a second path"
+          }
+        ]
+      },
+      "files": [
+        {
+          "path": "erisinky-3bb579f77731/inkling",
+          "sha256": "3bb579f7773182821c058812de27e1f7ae2c7cf1e93fd9493c91e8e5f7076720",
+          "size": 3002776
+        }
+      ],
+      "verified_on": [
+        "mac"
+      ],
+      "verified_at": "2026-11-29T14:31:39Z"
     }
   ]
 }
