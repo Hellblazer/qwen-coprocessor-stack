@@ -2828,11 +2828,83 @@ class CheckPathVerifySha256Tests(unittest.TestCase):
             self.assertRefusedWith(str(link), "symlink")
 
     def test_fifo_at_path_refused_without_blocking(self) -> None:
-        # Kills: opening a non-regular file (a FIFO open without O_NONBLOCK would hang the spawn).
+        # The lstat check refuses a FIFO before any open, so by itself it cannot show that the open
+        # is non-blocking. Race it: lstat reports a regular file (a swap after the lstat) while the
+        # path is a FIFO with no writer. With O_NONBLOCK the open returns at once and the
+        # (device, inode) comparison refuses. Kills: dropping O_NONBLOCK, where os.open blocks forever.
         fifo = self.tmp / "fifo" / "inkling"
         fifo.parent.mkdir()
         os.mkfifo(fifo)
+        regular = os.lstat(self.put("regular", self.GOOD))
+        result: list = []
+
+        def attempt() -> None:
+            try:
+                prov._verify_local_sha256(str(fifo), self.good_sha)
+                result.append(None)
+            except BaseException as exc:  # noqa: BLE001 - the test reports whatever came back
+                result.append(exc)
+
+        with mock.patch.object(prov.os, "lstat", return_value=regular):
+            worker = threading.Thread(target=attempt, daemon=True)
+            worker.start()
+            worker.join(timeout=10)
+            hung = worker.is_alive()
+            if hung:
+                # free the blocked open (a writer end releases it) so the test leaves no thread behind
+                with contextlib.suppress(OSError):
+                    os.close(os.open(fifo, os.O_WRONLY | os.O_NONBLOCK))
+                worker.join(timeout=5)
+        self.assertFalse(hung, "opening a FIFO blocked: the open must be O_NONBLOCK")
+        self.assertEqual(len(result), 1)
+        self.assertIsInstance(result[0], prov.ProvenanceError)
+        self.assertIn("changed between", str(result[0]))
+
+    def test_the_fifo_is_also_refused_by_the_lstat_check_alone(self) -> None:
+        # the ordinary path: no race, the lstat says FIFO
+        fifo = self.tmp / "fifo2" / "inkling"
+        fifo.parent.mkdir()
+        os.mkfifo(fifo)
         self.assertRefusedWith(str(fifo), "regular file")
+
+    def test_cap_message_names_the_flag_through_verify_not_the_generic_stream(self) -> None:
+        # tm5w item 10: _sha256_stream is generic, so its own message must not name --verify-sha256;
+        # the check-path caller adds that context
+        with self.assertRaises(prov.ProvenanceError) as ctx:
+            prov._sha256_stream(io.BytesIO(b"x" * 101), max_bytes=100, chunk_size=64)
+        self.assertNotIn("--verify-sha256", str(ctx.exception))
+        self.assertIn("100-byte limit", str(ctx.exception))
+        path = self.put("grows/inkling", self.GOOD)
+        real = os.lstat(path)
+        understated = mock.Mock(st_dev=real.st_dev, st_ino=real.st_ino, st_size=0)  # the file grew after the size check
+        with mock.patch.object(prov, "VERIFY_SHA256_MAX_BYTES", len(self.GOOD) - 1), \
+                mock.patch.object(prov.os, "fstat", return_value=understated):
+            errors = self.assertRefusedWith(path, "refusing --verify-sha256")
+        self.assertIn("limit while being read", errors[0])
+
+    def test_the_residual_race_is_stated_in_all_four_places_and_the_size_only_cap_in_the_docs(self) -> None:
+        # tm5w items 7 and 9. One honest sentence in each place; the wording matches check-path's
+        # `--size` text ("not a substitute for `verify`"). Kills: a place that still claims more.
+        root = Path(prov.__file__).resolve().parents[3]
+        sub = next(a for a in prov.build_parser()._actions if isinstance(a, argparse._SubParsersAction))
+        flag = next(a for a in sub.choices["check-path"]._actions if "--verify-sha256" in a.option_strings)
+        places = {
+            "docstring": prov._verify_local_sha256.__doc__,
+            "help": flag.help,
+            "SKILL.md": (root / "plugins/qwen-stack/skills/provenance/SKILL.md").read_text(),
+            "MODEL_PROVENANCE.md": (root / "docs/MODEL_PROVENANCE.md").read_text(),
+        }
+        for name, raw in places.items():
+            text = " ".join(raw.split())
+            with self.subTest(place=name):
+                self.assertIn("not a substitute for `verify`", text)
+                self.assertIn("renamed over or rewritten after the hash", text)
+                self.assertIn("final path component", text)
+        for name in ("SKILL.md", "MODEL_PROVENANCE.md"):
+            text = " ".join(places[name].split())
+            with self.subTest(place=name, item=9):
+                self.assertIn("a GGUF under 512 MiB", text)
+        self.assertNotIn("never a GGUF", " ".join(flag.help.split()))
 
     def test_path_swapped_for_another_file_between_lstat_and_open_refused(self) -> None:
         # Kills: dropping the (device, inode) comparison of the opened descriptor against the earlier
@@ -3840,7 +3912,7 @@ class SelfBuiltSchemaTests(ProvenanceTestCase):
             "rustc_vV": "rustc 1.95.0 (59807616e 2026-04-14)\nbinary: rustc\nhost: aarch64-apple-darwin",
             "cargo_V": "cargo 1.95.0 (f2d3ce0bd 2026-03-21)",
             "cargo_lock_sha256": "c" * 64,
-            "remap_targets": ["/erisinky", "/cargo"],
+            "remap_targets": ["/build/erisinky", "/cargo"],
             "link_args": ["-Wl,-S"],
             "target_dir": "/tmp/erisinky-build/target",
             "build_command": "cargo build --release --locked --offline --target-dir /tmp/erisinky-build/target",
@@ -4024,6 +4096,46 @@ class SelfBuiltSchemaTests(ProvenanceTestCase):
                 with self.assertRaises(prov.ProvenanceError) as ctx:
                     prov.check_self_built_entry(entry, allowlist)
                 self.assertIn("build.builds[0] must be an object of host and worktree", str(ctx.exception))
+
+    def test_builds_record_may_carry_a_note(self) -> None:
+        builds = [{"host": "laptop", "worktree": "/work/a", "note": "pinned target dir removed before build"}]
+        rc, text = self.validate(self.self_built_entry(build=self.build_object(builds=builds)))
+        self.assertEqual(rc, 0, text)
+
+    def test_builds_record_note_must_be_a_non_empty_string(self) -> None:
+        # schema and check agree; the check runs with no schema pass before it
+        allowlist = prov.load_allowlist(REAL_ALLOWLIST)
+        for bad in ("", 7, None, ["x"]):
+            with self.subTest(note=bad):
+                builds = [{"host": "laptop", "worktree": "/work/a", "note": bad}]
+                entry = self.self_built_entry(build=self.build_object(builds=builds))
+                self.assertRefused(entry, "note")
+                with self.assertRaises(prov.ProvenanceError) as ctx:
+                    prov.check_self_built_entry(entry, allowlist)
+                self.assertIn("note", str(ctx.exception))
+
+    def test_check_refuses_a_weakened_pinned_build(self) -> None:
+        # tm5w item 5: a hand-edited entry cannot loosen link_args, remap_targets or target_dir
+        allowlist = prov.load_allowlist(REAL_ALLOWLIST)
+        cases = {
+            "link_args": [["-Wl,-S", "-Wl,-x"], ["-Wl,-x"], ["-Wl,-S", "-Wl,-S"]],
+            "remap_targets": [["/cargo"], ["/build/erisinky", "/cargo", "/extra"], ["/build/erisinky", "/other"]],
+            "target_dir": ["/tmp/elsewhere/target", "/tmp/erisinky-build/target/"],
+        }
+        for field, values in cases.items():
+            for value in values:
+                with self.subTest(field=field, value=value):
+                    entry = self.self_built_entry(build=self.build_object(**{field: value}))
+                    with self.assertRaises(prov.ProvenanceError) as ctx:
+                        prov.check_self_built_entry(entry, allowlist)
+                    self.assertIn(field, str(ctx.exception))
+                    self.assertRefused(entry, field)
+
+    def test_worktree_paths_differing_only_by_a_backslash_are_two_checkouts(self) -> None:
+        # tm5w item 6: a backslash is a legal POSIX filename character, not a separator
+        builds = [{"host": "laptop", "worktree": "/a/b\\c"}, {"host": "laptop", "worktree": "/a/b/c"}]
+        rc, text = self.validate(self.self_built_entry(build=self.build_object(builds=builds)))
+        self.assertEqual(rc, 0, text)
 
     def test_reproduced_on_must_list_each_host_once_in_build_order(self) -> None:
         builds = [{"host": "laptop", "worktree": "/work/a"}, {"host": "laptop", "worktree": "/work/b"}]
@@ -4610,6 +4722,7 @@ class SourceBuildFixture:
             "macos_sdk": "26.2",
             "ld_v": "@(#)PROGRAM:ld PROJECT:ld-1230.1",
             "clt_pkg_version": "26.2.0.0.1.1764812424",
+            "worktree": os.path.realpath(self.wt),
             "binary": {
                 "path": "/tmp/erisinky-build/target/release/inkling",
                 "sha256": hashlib.sha256(self.BINARY).hexdigest(),
@@ -4656,7 +4769,9 @@ class SourceBuildTests(SourceBuildFixture, ProvenanceTestCase):
 
     def argv(self, *, facts=None, commit=None, repo=None, worktree=None, binary=None, extra=()) -> list[str]:
         facts_path = self.tmp / "facts.json"
-        facts_path.write_text(facts if isinstance(facts, str) else json.dumps(self.facts() if facts is None else facts))
+        if facts is None:  # the facts of a build made in the worktree being passed
+            facts = self.facts(worktree=os.path.realpath(worktree or self.wt))
+        facts_path.write_text(facts if isinstance(facts, str) else json.dumps(facts))
         return [
             "add-source-build",
             "--repo", repo or self.REPO,
@@ -5094,6 +5209,48 @@ class SourceBuildTests(SourceBuildFixture, ProvenanceTestCase):
         del facts["macos_sdk"]
         self.assertRefuses("macos_sdk", facts=facts)
 
+    # -- tm5w item 3: the facts name the worktree they came from --------------
+
+    def test_facts_without_a_worktree_refused_with_the_rerun_step(self) -> None:
+        facts = self.facts()
+        del facts["worktree"]
+        text = self.assertRefuses("worktree", facts=facts)
+        self.assertIn("build-facts.sh", text)
+
+    def test_facts_worktree_not_a_string_or_relative_refused(self) -> None:
+        for bad in (None, "", 7, "relative/wt"):
+            with self.subTest(worktree=bad):
+                self.assertRefuses("field 'worktree' is missing or not an absolute path", facts=self.facts(worktree=bad))
+
+    def test_facts_from_another_worktree_refused_naming_both(self) -> None:
+        other = self.tmp / "other-wt"
+        other.mkdir()
+        text = self.assertRefuses("facts worktree", facts=self.facts(worktree=os.path.realpath(other)))
+        self.assertIn(os.path.realpath(other), text)
+        self.assertIn(os.path.realpath(self.wt), text)
+
+    def test_facts_worktree_spelled_through_a_symlink_is_the_same_worktree(self) -> None:
+        link = self.tmp / "link-to-wt"
+        link.symlink_to(self.wt)
+        self.run_ok(facts=self.facts(worktree=str(link)))
+
+    def test_note_is_stored_on_the_build_record_only(self) -> None:
+        entry = self.run_ok(extra=("--note", "pinned target dir removed before build"))["artifacts"][0]
+        self.assertEqual(
+            entry["build"]["builds"],
+            [{"host": "fixture-mac", "worktree": os.path.realpath(self.wt), "note": "pinned target dir removed before build"}],
+        )
+        self.assertNotIn("notes", entry)
+
+    def test_no_note_means_no_note_key(self) -> None:
+        entry = self.run_ok()["artifacts"][0]
+        self.assertEqual(set(entry["build"]["builds"][0]), {"host", "worktree"})
+
+    def test_empty_note_refused(self) -> None:
+        for bad in ("", "   "):
+            with self.subTest(note=bad):
+                self.assertRefuses("--note", extra=("--note", bad))
+
     def test_facts_with_the_old_flat_hash_field_names_refused(self) -> None:
         facts = self.facts()
         del facts["binary"]
@@ -5248,6 +5405,10 @@ class RecordReproductionTests(SourceBuildFixture, ProvenanceTestCase):
 
     # -- fixtures -----------------------------------------------------------
 
+    def facts(self, **over) -> dict:
+        """Facts of the second build, made in wt2 unless a test says otherwise."""
+        return super().facts(**{"worktree": os.path.realpath(self.wt2), **over})
+
     def entry(self) -> dict:
         """What add-source-build writes for the first build, from the same facts."""
         binsha = hashlib.sha256(self.BINARY).hexdigest()
@@ -5290,7 +5451,9 @@ class RecordReproductionTests(SourceBuildFixture, ProvenanceTestCase):
 
     def argv(self, *, facts=None, entry_id=None, worktree=None, binary=None, extra=()) -> list[str]:
         facts_path = self.tmp / "facts2.json"
-        facts_path.write_text(facts if isinstance(facts, str) else json.dumps(self.facts() if facts is None else facts))
+        if facts is None:  # the facts of a build made in the worktree being passed
+            facts = self.facts(worktree=os.path.realpath(worktree or self.wt2))
+        facts_path.write_text(facts if isinstance(facts, str) else json.dumps(facts))
         return [
             "record-reproduction",
             "--id", entry_id or f"erisinky@{self.commit[:12]}",
@@ -5388,7 +5551,7 @@ class RecordReproductionTests(SourceBuildFixture, ProvenanceTestCase):
         )()
         self.write_manifest()
         facts_path = self.tmp / "facts1.json"
-        facts_path.write_text(json.dumps(self.facts()))
+        facts_path.write_text(json.dumps(self.facts(worktree=os.path.realpath(self.wt))))  # the first build was made in wt
         rc = self.run_main([
             "add-source-build", "--repo", self.REPO, "--commit", self.commit, "--worktree", str(self.wt),
             "--binary", str(self.binary), "--facts", str(facts_path), "--build-command", self.BUILD_COMMAND,
@@ -5417,6 +5580,7 @@ class RecordReproductionTests(SourceBuildFixture, ProvenanceTestCase):
     def test_same_checkout_with_a_different_binary_is_refused_as_same_checkout(self) -> None:
         # the checkout check comes before the hash check: a rebuild in the same tree proves nothing either way
         path, facts = self.other_binary()
+        facts["worktree"] = os.path.realpath(self.wt)
         text = self.assertRefuses("same checkout, not a reproduction", worktree=self.wt, binary=path, facts=facts)
         self.assertNotIn("not reproduced", text)
 
@@ -5556,6 +5720,88 @@ class RecordReproductionTests(SourceBuildFixture, ProvenanceTestCase):
         facts = self.facts()
         facts["binary"]["size"] += 1
         self.assertRefuses("binary size", facts=facts)
+
+    # -- tm5w items 1, 2, 3, 4 -------------------------------------------------
+
+    def test_entry_missing_a_build_field_refused_by_name_not_a_keyerror(self) -> None:
+        # item 1: the schema pass runs before any build[key] read
+        for field in ("clt_pkg_version", "ld_v", "macos_sdk", "cargo_V", "commit", "target_dir"):
+            with self.subTest(field=field):
+                entry = self.entry()
+                del entry["build"][field]
+                self.write_manifest(entry)
+                self.assertRefuses(field, "schema")
+
+    def test_entry_with_a_wrong_typed_build_field_refused_by_name(self) -> None:
+        entry = self.entry()
+        entry["build"]["ld_v"] = 5
+        self.write_manifest(entry)
+        self.assertRefuses("ld_v", "schema")
+
+    def test_facts_missing_a_toolchain_key_refused_by_name(self) -> None:
+        # item 4: a missing key is a refusal naming the key, never a KeyError or a silent pass
+        for field in ("clt_pkg_version", "ld_v", "macos_sdk"):
+            with self.subTest(field=field):
+                facts = self.facts()
+                del facts[field]
+                self.assertRefuses(field, "facts file", facts=facts)
+
+    def test_firmlink_spelling_of_the_recorded_worktree_is_refused(self) -> None:
+        # item 2: /System/Volumes/Data/<path> is the same directory as <path> on macOS. Today the
+        # top-level check refuses it (git reports the canonical spelling); this pins that the
+        # recorded checkout cannot be passed again by another spelling and appended.
+        firm = "/System/Volumes/Data" + os.path.realpath(self.wt)
+        if not os.path.isdir(firm):
+            self.skipTest("no firmlink view of the temp dir on this platform")
+        self.assertRefuses("is not the top level of its repository", worktree=firm, binary=self.binary)
+
+    def test_case_variant_of_the_recorded_worktree_is_refused(self) -> None:
+        variant = os.path.realpath(self.wt).upper()
+        if not os.path.isdir(variant):
+            self.skipTest("case-sensitive file system")
+        self.assertRefuses("is not the top level of its repository", worktree=variant, binary=self.binary)
+
+    def test_recorded_worktree_that_is_another_spelling_of_this_directory_is_the_same_checkout(self) -> None:
+        # item 2, the part a spelling comparison cannot see: a recorded path that reaches this
+        # directory by another route (here a symlink) is the same checkout
+        alias = self.tmp / "alias-of-wt2"
+        alias.symlink_to(self.wt2)
+        entry = self.entry()
+        entry["build"]["builds"].append({"host": "fixture-mac", "worktree": str(alias)})
+        self.write_manifest(entry)
+        self.assertRefuses("same checkout, not a reproduction")
+
+    def test_facts_without_a_worktree_refused_with_the_rerun_step(self) -> None:
+        facts = self.facts()
+        del facts["worktree"]
+        text = self.assertRefuses("worktree", facts=facts)
+        self.assertIn("build-facts.sh", text)
+
+    def test_facts_from_another_worktree_refused_naming_both(self) -> None:
+        # the facts were taken in wt (the first checkout) but --worktree says wt2
+        text = self.assertRefuses("facts worktree", facts=self.facts(worktree=os.path.realpath(self.wt)))
+        self.assertIn(os.path.realpath(self.wt), text)
+        self.assertIn(os.path.realpath(self.wt2), text)
+
+    def test_facts_worktree_mismatch_is_refused_before_the_clean_check(self) -> None:
+        (self.wt2 / "stray.txt").write_text("uncommitted")
+        other = self.tmp / "other-wt"
+        other.mkdir()
+        text = self.assertRefuses("facts worktree", facts=self.facts(worktree=os.path.realpath(other)))
+        self.assertNotIn("not clean", text)
+
+    def test_note_is_stored_on_the_new_build_record_only(self) -> None:
+        after = self.run_ok(extra=("--note", "pinned target dir removed before build"))
+        self.assertEqual(set(after["build"]["builds"][0]), {"host", "worktree"})
+        self.assertEqual(after["build"]["builds"][1]["note"], "pinned target dir removed before build")
+
+    def test_no_note_means_no_note_key(self) -> None:
+        self.assertEqual(set(self.run_ok()["build"]["builds"][1]), {"host", "worktree"})
+
+    def test_empty_note_refused(self) -> None:
+        for bad in ("", "  "):
+            with self.subTest(note=bad):
+                self.assertRefuses("--note", extra=("--note", bad))
 
     # -- the entry ------------------------------------------------------------
 

@@ -120,8 +120,9 @@ closed — pass `--id`. The keepalive pins `CODER_MANIFEST_ID` for exactly this.
 manifest file's `sha256`, so a basename-and-size match no longer vouches for a self-built binary.
 It is refused, with the reason, when PATH does not exist here (a box path), is a symlink (a link can
 be re-pointed between the hash and the spawn; pass the real path), is not a regular file, or is over
-512 MiB (a GGUF is size-checked, never hashed at spawn). `--print-id` prints only after the hash
-passes. Without the flag nothing about the file is read.
+512 MiB (a larger file, such as most GGUFs, is size-checked only; the cap is on size alone, so a GGUF under 512 MiB,
+such as a small mmproj, is hashed too). `--print-id` prints only after the hash
+passes. Without the flag nothing about the file is read. This narrows the window and does not close it, and it is not a substitute for `verify`: hashing a descriptor and then exec'ing the path stays racy for a regular file renamed over or rewritten after the hash, and only the final path component is checked, so a symlinked directory is followed.
 
 ### `list [--json]` / `drift --all` / `status --served PATH ...` / `match`
 
