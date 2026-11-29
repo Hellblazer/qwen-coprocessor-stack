@@ -420,7 +420,7 @@ reuse (P4).
      port 0, a throwaway git repo as the worktree, no network.
 
 3. **keepalive-mac slot `inkling-mac` on :8086**, modelled on coder-mac. Merged
-   as PR #177 (bead gj36.3.7):
+   as PRs #177 and #179 (beads gj36.3.7, mfe3):
    - `INKLING_ENABLED` defaults to 0 and stays 0 until P3 passes; with 0 the slot
      does not probe :8086, look for a process or reap one. `INKLING_MANIFEST_ID`
      defaults to `erisinky@unset`, which names no entry, so an enabled slot
@@ -437,18 +437,44 @@ reuse (P4).
      not see the server.
    - One engine at a time: while any other `inkling` engine process runs (a CLI
      run, a bench out of a build tree), the slot refuses to launch and logs it.
-   - Adoption of a server that outlived the previous keepalive: it is adopted
-     when the process listening on :8086 matches `INKLING_PAT` and `/health`
-     answers 200 (serving) or 503 (still loading), with a fresh load budget.
-     Anything else is not adopted. Adoption does not re-run the provenance
-     gate; the gate runs at each spawn.
-   - Provenance gate, at each spawn: `check-path` for the binary
+   - Adoption of a server that outlived the previous keepalive (PR #179, bead
+     mfe3; Sam chose to gate adoption, 2026-11-29). The process listening on
+     :8086 must match `INKLING_PAT` and pass the adopt gate, and `/health` must
+     answer 200 (serving) or 503 (still loading); it is then adopted with a fresh
+     load budget. Anything else is not adopted. The adopt gate has three parts,
+     in this order:
+     - The command line (`inkling_argv_ok`). argv0 is the install-path binary
+       (compared by realpath) and the subcommand is `serve-openai`. The
+       allow-list is narrower than erisinky's parser, which takes the last of
+       several `-m` flags: exactly one `-m` or `--model`, equal to the
+       manifested GGUF; `--port 8086` once; `--host` absent or `127.0.0.1` once;
+       and `-c`/`--ctx` and `--effort`, each with a value. Every other flag,
+       `-m=PATH`, a positional argument or a path containing a space is refused.
+     - `inkling_prov_ok`, the spawn gate below, on the files on disk.
+     - A binary whose mtime is newer than the process start is refused as a
+       stale image (`inkling_stale_ok`): the hash would vouch for a file the
+       process never loaded. A start time that cannot be parsed fails closed.
+     On a refusal the keepalive logs `ALERT inkling-mac adopt gate: <reason>` and
+     leaves the server running. It never kills it: the tick runs neither
+     `guard_single` nor `ensure_mlx`, so it neither reaps nor respawns, and the
+     shutdown trap skips it. The gate retries after 60 s, then every 300 s, and
+     repeats an alert for the same cause hourly. A pass is reused for its pid for
+     an hour; a new pid is gated at once. The off-file is the one way to stop a
+     server the gate refused. With `QWEN_PROVENANCE_ENFORCE=0` a refusal logs
+     `PROVENANCE BYPASS` and the server is managed. Limits: a binary installed
+     with its old mtime preserved passes the stale check, though the hash must
+     still match; and a flag later added to `start_inkling` must also be added to
+     the argv allow-list, or the gate refuses the keepalive's own server.
+   - Provenance gate, at each spawn and in the adopt gate: `check-path` for the binary
      (`--id erisinky@<commit12>`, with `--verify-sha256`, so a same-size changed
      byte is refused) and for the GGUF (`--id inkling-2-mini-gguf@23c938b0`, with
      `--size` only; the 17.5 GB file is never hashed at spawn), plus a count
      assert of 2, as `coder_prov_ok` does. Each interpreter call is bounded at
      20 s and a timeout is a refusal. Same `QWEN_PROVENANCE_ENFORCE=0` escape
      hatch, logged as `PROVENANCE BYPASS`; it does not launch what is not there.
+     `PROV_MANIFEST`, `INKLING_MANIFEST_ID` and `INKLING_BIN` taken from the
+     environment replace the gate's inputs, so each one that differs from the
+     shipped default is logged as `override: ...` at start.
    - Readiness: `/health` (503 while the model loads, 200 once it has), plus a
      one-token completion until the first success after a spawn (the `coder_up`
      pattern); after that `/health` alone.
@@ -560,9 +586,9 @@ reuse (P4).
 
 Nothing serves on :8086 unless both the binary and the GGUF are in
 `models/MANIFEST.json`, verified on host `mac`: the binary at its manifested
-sha256 and the GGUF at its manifested size. The keepalive checks this at each
-spawn and refuses otherwise, through the same logged escape hatch as every other
-slot. A server that outlived the keepalive is adopted without the check. The
+sha256 and the GGUF at its manifested size. The keepalive checks this at every
+spawn and at adoption, and refuses otherwise, through the same logged escape
+hatch as every other slot. The
 binary that serves is the copy in the install directory, never a path
 inside a build tree. A cached KV segment is mounted only under a key computed
 from the exact bytes in the current request and the served GGUF's sha256.
@@ -663,7 +689,7 @@ engine trait, then the real engine. Gates:
 
 **P2: Provenance and keepalive (this repo, items 2-4).**
 
-Code reviewed and merged on 2026-11-29: items 2 and 3 as PRs #171 to #177 in this
+Code reviewed and merged on 2026-11-29: items 2 and 3 as PRs #171 to #177 and #179 in this
 repo, item 4 as erisinky PR #7. The gates below have not been run.
 
 Entry condition: none beyond P1. The earlier condition, hellmini installs approved to labrun before G2a, no longer applies: on 2026-11-28 Sam decided that G2a runs on the laptop only and hellmini returns to CI use (017-research-16).
@@ -689,8 +715,13 @@ Gates:
   that keeps the size is caught), a GGUF of the wrong size (size only), and a
   missing file, logging `REFUSING` each time; with `QWEN_PROVENANCE_ENFORCE=0` it
   logs `PROVENANCE BYPASS` and launches, unless the binary or the GGUF is
-  missing or the binary is outside an `erisinky-<hex>/` directory. Falsified by
-  a launch without a log line.
+  missing or the binary is outside an `erisinky-<hex>/` directory. The same
+  gate runs on a server already listening on :8086 when the keepalive starts,
+  and again when its pid changes and hourly. It refuses a server started with
+  another model, port or host, with an extra or repeated flag, or from a binary
+  newer than the process, and a changed binary or a wrong-size GGUF on disk. It
+  logs `ALERT inkling-mac adopt gate` and leaves that server running, unadopted
+  and not reaped. Falsified by a launch or an adoption without a log line.
 - G2c, unattended start. Under launchd, not a login shell, a cold start reads
   the GGUF from `/Volumes/SanHell` and serves within `LOAD_BUDGET`. This is the
   TCC check: Full Disk Access is granted to `/bin/bash`, and it is not yet known
@@ -1086,4 +1117,4 @@ recommendation the draft carried; his choice is recorded as given (Decisions 11 
 - 2026-11-29: Amended (wording to match reviewed P1 code, Sam's standing grant). Sections changed: Context (The chat template (T)), Decision item 1 (renderer, prefix reuse), Approach P1 (G1a, G1b), Key discoveries, Deferred item 6 (Segments), Decisions (11 added). Finding 017-research-17.
 - 2026-11-29: Amended (P1 closed; Sam's standing grant to match reviewed code, and his P1 rulings). Sections changed: Decision item 1 (routes, threading, limits, output parsing, sampling, prefix reuse and request log, guards, flags, dependencies), Approach P1 (heading, results of G1b, G1c, G1d), Context (tool-result names), Key discoveries, Decisions (1, 12 added). Finding 017-research-18.
 - 2026-11-29: Wording (standing grant): Key discoveries records the first hellmini window from 017-research-14 (installs done, cross-host sha match, the single-buffer load failure fixed by bead 51cj) and drops the stale 'will be installed' and copy-for-benchmarks sentences; residual akqn (N3).
-- 2026-11-29: Amended (wording to match the reviewed P2 code, Sam's standing grant 3; PRs #171 to #177 in this repo and erisinky PR #7). Sections changed: Decision item 1 (`/health` counters, request log), items 2, 3 and 4, Bright line, Approach P2 (status, G2a, G2b, G2e, G2f), Consequences (memory figure). Carries residual dogv (S2, S6, RUSTFLAGS comparison, add-source-build inputs) and Sam's answer to ask g2e-side-requests (option a).
+- 2026-11-29: Amended (wording to match the reviewed P2 code, Sam's standing grant 3; PRs #171 to #177 and #179 in this repo and erisinky PR #7). Sections changed: Decision item 1 (`/health` counters, request log), items 2, 3 and 4, Bright line, Approach P2 (status, G2a, G2b, G2e, G2f), Consequences (memory figure). Carries residual dogv (S2, S6, RUSTFLAGS comparison, add-source-build inputs) and Sam's answer to ask g2e-side-requests (option a). Extended after PR #179 (bead mfe3): Sam chose to gate adoption, so item 3, the Bright line and G2b describe the adopt gate.
