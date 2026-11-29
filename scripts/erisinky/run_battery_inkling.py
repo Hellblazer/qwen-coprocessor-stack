@@ -29,7 +29,13 @@ Three things, each independent:
 
 ## Refusals (exit 2, all problems listed, nothing dispatched)
 
-- ``coder-mac.off`` is missing from the state dir (coder-mac must be off);
+- ``coder-mac.off`` is missing from the state dir, or something answers on
+  localhost:8085 (``--coder-mac-port``; a refused connection or a timeout within 1 s
+  counts as off): the file only asks the keepalive to stop it, and stops it within 20 s;
+- ``--expected-build`` is empty (every build would match);
+- ``--out`` or its ``.metrics.json`` already exists, unless ``--force``. With ``--force``
+  both are deleted before the run, so a battery that dies before writing cannot leave
+  an earlier result to be relabelled and extracted as this run's;
 - ``GET /props`` fails, its ``build_info`` does not contain ``--expected-build``,
   or its ``effort`` is not the arm's effort (compared as numbers);
 - the supervisor ``dist/server.js`` is missing or older than a ``src/*.ts``;
@@ -41,7 +47,7 @@ fails and the run is refused.
 
 ## Output
 
-``--out`` (default ``extensions/qwen-toolkit/battery/results/run-inkling-mac-arm-<A|B>-<date>.json``)
+``--out`` (default ``extensions/qwen-toolkit/battery/results/run-inkling-mac-arm-<A|B>-<YYYY-MM-DDTHHMMSS>.json``)
 is the battery document plus an ``inkling_run`` block (arm, effort, backend,
 repeats, build). ``<out>.metrics.json`` is battery_metrics.py's per-dispatch
 extraction against ``--log`` (default the keepalive's ``inkling-mac.log``).
@@ -54,6 +60,7 @@ import argparse
 import datetime as dt
 import json
 import os
+import socket
 import subprocess
 import sys
 import urllib.request
@@ -70,8 +77,9 @@ RUN_BATTERY = BATTERY_DIR / "run_battery.py"
 DEFAULT_POOL_CONFIG = REPO_ROOT / "config" / "coprocessor-pool-inkling-mac.example.json"
 SUPERVISOR_DIR = REPO_ROOT / "mcp-bridges" / "qwen-agent-server"
 
-BACKEND_ID = "inkling-mac"
-ARM_EFFORT = {"A": 0.9, "B": 0.1}
+BACKEND_ID = battery_metrics.BACKEND_ID
+ARM_EFFORT = battery_metrics.ARM_EFFORT  # one table, so the runner and the summary cannot disagree
+CODER_MAC_PORT = 8085
 DEFAULT_REPEATS = 3
 MAX_OUTPUT_TOKENS = 16384
 DEFAULT_PROPS_URL = "http://127.0.0.1:8086/props"
@@ -81,6 +89,16 @@ BatteryFn = Callable[[list[str], dict[str, str]], int]
 
 
 # ── preconditions ───────────────────────────────────────────────────────
+
+
+def coder_mac_answering(port: int, *, timeout_s: float = 1.0, connect=socket.create_connection) -> bool:
+    """True when something answers on localhost:port. Refused, unreachable and a timeout all mean no."""
+    try:
+        conn = connect(("localhost", port), timeout=timeout_s)
+    except OSError:  # includes ConnectionRefusedError and the socket timeout
+        return False
+    conn.close()
+    return True
 
 
 def fetch_props(url: str, timeout_s: float = 5.0) -> dict:
@@ -119,10 +137,18 @@ def check_preconditions(
     src_dir: Path,
     environ: Mapping[str, str],
     props_fn: Callable[[str], dict] = fetch_props,
+    coder_mac_port: int = CODER_MAC_PORT,
+    coder_mac_probe: Callable[[int], bool] = coder_mac_answering,
 ) -> tuple[list[str], dict | None]:
     """The list of reasons to refuse (empty when the run may start), and the /props body if it was read."""
     problems: list[str] = []
     props: dict | None = None
+
+    if not expected_build.strip():
+        problems.append("--expected-build is empty: every build would match; pass the erisinky-<sha12> that /props reports")
+
+    if coder_mac_probe(coder_mac_port):
+        problems.append(f"something answers on localhost:{coder_mac_port}: coder-mac is still serving (the off file stops it within 20 s; wait and retry)")
 
     if not (state_dir / "coder-mac.off").exists():
         problems.append(f"{state_dir / 'coder-mac.off'} is missing: coder-mac must be off for the eval (touch it, wait for it to stop)")
@@ -192,8 +218,8 @@ def _subprocess_battery(cmd: list[str], env: dict[str, str]) -> int:
     return subprocess.run(cmd, env=env, check=False).returncode  # noqa: S603
 
 
-def _default_out(arm: str, today: dt.date) -> Path:
-    return BATTERY_DIR / "results" / f"run-inkling-mac-arm-{arm}-{today.isoformat()}.json"
+def _default_out(arm: str, now: dt.datetime) -> Path:
+    return BATTERY_DIR / "results" / f"run-inkling-mac-arm-{arm}-{now.strftime('%Y-%m-%dT%H%M%S')}.json"
 
 
 def main(
@@ -202,7 +228,7 @@ def main(
     battery_fn: BatteryFn = _subprocess_battery,
     environ: Mapping[str, str] | None = None,
     props_fn: Callable[[str], dict] = fetch_props,
-    today: Callable[[], dt.date] = dt.date.today,
+    now: Callable[[], dt.datetime] = dt.datetime.now,
 ) -> int:
     parser = argparse.ArgumentParser(description="Run one effort arm of the RDR-017 P3 battery against inkling-mac")
     parser.add_argument("--arm", required=True, choices=sorted(ARM_EFFORT), help="A = effort 0.9, B = effort 0.1")
@@ -211,6 +237,8 @@ def main(
     parser.add_argument("--dry-run", action="store_true", help="check, print the environment and command, dispatch nothing")
     parser.add_argument("--out", type=Path, default=None)
     parser.add_argument("--log", type=Path, default=None, help="serve-openai stderr log (default: the keepalive's inkling-mac.log)")
+    parser.add_argument("--force", action="store_true", help="replace an existing --out (and its .metrics.json)")
+    parser.add_argument("--coder-mac-port", type=int, default=CODER_MAC_PORT)
     parser.add_argument("--state-dir", type=Path, default=DEFAULT_STATE_DIR)
     parser.add_argument("--props-url", default=DEFAULT_PROPS_URL)
     parser.add_argument("--pool-config", type=Path, default=DEFAULT_POOL_CONFIG)
@@ -220,14 +248,19 @@ def main(
 
     environ = os.environ if environ is None else environ
     arm, effort = args.arm, ARM_EFFORT[args.arm]
-    out = args.out if args.out is not None else _default_out(arm, today())
+    out = args.out if args.out is not None else _default_out(arm, now())
+    metrics_path = out.with_name(out.stem + ".metrics.json")
     log_path = args.log if args.log is not None else args.state_dir / "logs" / "inkling-mac.log"
     health_url = args.props_url[: -len("/props")] + "/health" if args.props_url.endswith("/props") else args.props_url
 
     problems, props = check_preconditions(
         arm=arm, expected_build=args.expected_build, state_dir=args.state_dir, props_url=args.props_url,
         dist_server=args.dist_server, src_dir=args.src_dir, environ=environ, props_fn=props_fn,
+        coder_mac_port=args.coder_mac_port,
     )  # fmt: skip
+    for earlier in (out, metrics_path):
+        if earlier.exists() and not args.force:
+            problems.append(f"{earlier} exists: an earlier result would be overwritten or relabelled as this run's; pass --force to replace it")
     try:
         entry = backend_entry(args.pool_config, args.expected_build)
     except (ValueError, OSError) as exc:
@@ -250,6 +283,8 @@ def main(
         ))  # fmt: skip
         return 0
 
+    for stale in (out, metrics_path):  # a dead battery must not leave an earlier result to be labelled as this run's
+        stale.unlink(missing_ok=True)
     rc = battery_fn(cmd, env)
 
     if not out.exists():
@@ -266,15 +301,22 @@ def main(
     }
     out.write_text(json.dumps(doc, indent=2, sort_keys=True) + "\n")
 
+    later = (
+        f"battery_metrics.py extract {out} <log> --arm {arm} --effort {effort} "
+        f"--expect-backend {BACKEND_ID} --out {metrics_path}"
+    )
     if log_path.exists():
-        with log_path.open(encoding="utf-8", errors="replace") as fh:
-            metrics = battery_metrics.extract(doc, fh, label=arm, effort=effort, expect_backend=BACKEND_ID)
-        metrics_path = out.with_name(out.stem + ".metrics.json")
+        try:
+            with log_path.open(encoding="utf-8", errors="replace") as fh:
+                metrics = battery_metrics.extract(doc, fh, label=arm, effort=effort, expect_backend=BACKEND_ID)
+        except ValueError as exc:  # the battery result is already saved; do not lose the run to a log problem
+            print(f"run-battery-inkling: metrics not extracted: {exc}\n  Later: {later}", file=sys.stderr)
+            return rc
         metrics_path.write_text(json.dumps(metrics, indent=2, sort_keys=True) + "\n")
         print(f"run-battery-inkling: metrics for arm {arm} in {metrics_path}", file=sys.stderr)
     else:
         print(
-            f"run-battery-inkling: {log_path} not found; no metrics extracted. Run battery_metrics.py extract against the log later.",
+            f"run-battery-inkling: {log_path} not found; no metrics extracted. Later: {later}",
             file=sys.stderr,
         )
     return rc

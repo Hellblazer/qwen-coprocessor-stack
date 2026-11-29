@@ -14,12 +14,14 @@ import io
 import json
 import os
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
 import threading
 import time
 import unittest
+import datetime as dt
 from contextlib import redirect_stderr, redirect_stdout
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -89,6 +91,11 @@ class Case(unittest.TestCase):
         self.props = FakeProps()
         self.addCleanup(self.props.close)
         self.calls: list[tuple[list[str], dict]] = []
+        # a port nothing listens on, standing in for coder-mac's :8085
+        probe = socket.socket()
+        probe.bind(("127.0.0.1", 0))
+        self.coder_port = probe.getsockname()[1]
+        probe.close()
 
     def argv(self, *extra: str, arm: str = "A") -> list[str]:
         return [
@@ -98,6 +105,7 @@ class Case(unittest.TestCase):
             "--props-url", self.props.url,
             "--dist-server", str(self.dist / "server.js"),
             "--src-dir", str(self.src),
+            "--coder-mac-port", str(self.coder_port),
             "--log", str(self.tmp / "serve.log"),
             "--out", str(self.tmp / "out.json"),
             *extra,
@@ -115,10 +123,11 @@ class Case(unittest.TestCase):
 
         return fn
 
-    def run_main(self, argv: list[str], battery_fn=None, env: dict | None = None) -> tuple[int, str, str]:
+    def run_main(self, argv: list[str], battery_fn=None, env: dict | None = None, now=None) -> tuple[int, str, str]:
         out, err = io.StringIO(), io.StringIO()
+        extra = {"now": now} if now is not None else {}
         with redirect_stdout(out), redirect_stderr(err):
-            rc = rbi.main(argv, battery_fn=battery_fn or self.fake_battery(), environ=env if env is not None else {"PATH": "/usr/bin"})
+            rc = rbi.main(argv, battery_fn=battery_fn or self.fake_battery(), environ=env if env is not None else {"PATH": "/usr/bin"}, **extra)
         return rc, out.getvalue(), err.getvalue()
 
 
@@ -302,50 +311,209 @@ class RunTests(Case):
         self.assertEqual(rc, 1)
         self.assertIn("no battery output", err)
 
-    def test_the_default_output_name_carries_the_arm_and_the_date(self) -> None:
-        argv = [a for a in self.argv("--dry-run")]
+    def _argv_without_out(self, *extra: str, arm: str = "A") -> list[str]:
+        argv = self.argv(*extra, arm=arm)
         i = argv.index("--out")
         del argv[i : i + 2]
-        _, out, _ = self.run_main(argv)
-        outpath = json.loads(out)["out"]
-        self.assertRegex(Path(outpath).name, r"^run-inkling-mac-arm-A-\d{4}-\d{2}-\d{2}\.json$")
+        return argv
+
+    def test_the_default_output_name_carries_the_arm_and_the_time_not_just_the_date(self) -> None:
+        now = lambda: dt.datetime(2026, 11, 29, 9, 5, 7)  # noqa: E731
+        _, out, _ = self.run_main(self._argv_without_out("--dry-run"), now=now)
+        self.assertEqual(Path(json.loads(out)["out"]).name, "run-inkling-mac-arm-A-2026-11-29T090507.json")
+
+    def test_two_runs_a_second_apart_get_different_default_names(self) -> None:
+        names = set()
+        for sec in (7, 8):
+            _, out, _ = self.run_main(self._argv_without_out("--dry-run"), now=lambda sec=sec: dt.datetime(2026, 11, 29, 9, 5, sec))
+            names.add(json.loads(out)["out"])
+        self.assertEqual(len(names), 2)
+
+    def test_the_default_output_name_uses_the_arm(self) -> None:
+        self.props.body["effort"] = "0.1"
+        _, out, _ = self.run_main(self._argv_without_out("--dry-run", arm="B"), now=lambda: dt.datetime(2026, 11, 29, 9, 5, 7))
+        self.assertIn("-arm-B-", json.loads(out)["out"])
+
+
+class FreshnessAndCoderMacTests(Case):
+    """F4: coder-mac must not be answering. F5: a run never overwrites or relabels an earlier result."""
+
+    def refused(self, argv, needle, **kw):
+        rc, out, err = self.run_main(argv, **kw)
+        self.assertEqual(rc, 2, f"{out}\n{err}")
+        self.assertEqual(self.calls, [])
+        self.assertIn(needle, err)
+        return err
+
+    def test_refuses_when_something_answers_on_the_coder_mac_port(self) -> None:
+        listener = socket.socket()
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(1)
+        self.addCleanup(listener.close)
+        port = listener.getsockname()[1]
+        err = self.refused(self.argv("--coder-mac-port", str(port)), "coder-mac")
+        self.assertIn(str(port), err)
+
+    def test_a_closed_coder_mac_port_passes(self) -> None:
+        rc, _, err = self.run_main(self.argv("--dry-run"))
+        self.assertEqual(rc, 0, err)
+
+    def test_the_probe_treats_refused_and_timeout_as_not_serving_and_a_connection_as_serving(self) -> None:
+        def refuse(addr, timeout):
+            raise ConnectionRefusedError()
+
+        def hang(addr, timeout):
+            raise socket.timeout()
+
+        closed = []
+
+        class Conn:
+            def close(self) -> None:
+                closed.append(1)
+
+        seen = {}
+
+        def answer(addr, timeout):
+            seen["timeout"] = timeout
+            return Conn()
+
+        self.assertFalse(rbi.coder_mac_answering(8085, connect=refuse))
+        self.assertFalse(rbi.coder_mac_answering(8085, connect=hang))
+        self.assertTrue(rbi.coder_mac_answering(8085, connect=answer))
+        self.assertEqual(closed, [1], "the probe connection is closed")
+        self.assertEqual(seen["timeout"], 1.0, "a probe must give up within a second")
+
+    def test_the_default_coder_mac_port_is_8085(self) -> None:
+        self.assertEqual(rbi.CODER_MAC_PORT, 8085)
+
+    def test_refuses_an_existing_output_without_force(self) -> None:
+        (self.tmp / "out.json").write_text("EARLIER RESULT")
+        err = self.refused(self.argv(), "--force")
+        self.assertIn("out.json", err)
+        self.assertEqual((self.tmp / "out.json").read_text(), "EARLIER RESULT")
+
+    def test_refuses_a_stale_metrics_file_beside_an_unused_output_name(self) -> None:
+        (self.tmp / "out.metrics.json").write_text("EARLIER METRICS")
+        err = self.refused(self.argv(), "--force")
+        self.assertIn("out.metrics.json", err)
+
+    def test_a_dry_run_also_refuses_an_existing_output(self) -> None:
+        (self.tmp / "out.json").write_text("EARLIER RESULT")
+        self.refused(self.argv("--dry-run"), "--force")
+
+    def test_force_clears_the_earlier_result_and_its_metrics_so_a_dead_battery_cannot_relabel_them(self) -> None:
+        (self.tmp / "out.json").write_text("EARLIER RESULT")
+        (self.tmp / "out.metrics.json").write_text("EARLIER METRICS")
+        (self.tmp / "serve.log").write_text("\n".join(tbm.LOG) + "\n")
+        rc, _, err = self.run_main(self.argv("--force"), battery_fn=lambda cmd, env: 1)
+        self.assertEqual(rc, 1)
+        self.assertIn("no battery output", err)
+        self.assertFalse((self.tmp / "out.json").exists())
+        self.assertFalse((self.tmp / "out.metrics.json").exists())
+
+    def test_force_lets_a_new_run_replace_the_earlier_one(self) -> None:
+        (self.tmp / "out.json").write_text("EARLIER RESULT")
+        (self.tmp / "out.metrics.json").write_text("EARLIER METRICS")
+        (self.tmp / "serve.log").write_text("\n".join(tbm.LOG) + "\n")
+        rc, _, err = self.run_main(self.argv("--force"))
+        self.assertEqual(rc, 0, err)
+        self.assertIn("inkling_run", (self.tmp / "out.json").read_text())
+        self.assertNotIn("EARLIER", (self.tmp / "out.metrics.json").read_text())
+
+    def test_a_stale_metrics_file_is_not_left_behind_when_extraction_is_skipped(self) -> None:
+        (self.tmp / "out.metrics.json").write_text("EARLIER METRICS")
+        self.run_main(self.argv("--force"))  # no serve.log: extraction skipped
+        self.assertFalse((self.tmp / "out.metrics.json").exists())
+
+    def test_a_log_the_extractor_rejects_does_not_lose_the_battery_result(self) -> None:
+        dup = [tbm.req_line(tbm.T0 + 5_000, "1"), tbm.req_line(tbm.T0 + 105_000, "1")]  # no listening line between
+        (self.tmp / "serve.log").write_text("\n".join(dup) + "\n")
+        rc, _, err = self.run_main(self.argv())
+        self.assertEqual(rc, 0)
+        self.assertIn("metrics not extracted", err)
+        self.assertIn("--expect-backend inkling-mac", err)
+        self.assertTrue((self.tmp / "out.json").exists())
+        self.assertFalse((self.tmp / "out.metrics.json").exists())
+
+    def test_refuses_an_empty_expected_build(self) -> None:
+        self.refused(self.argv("--expected-build", ""), "--expected-build")
+
+    def test_the_missing_log_hint_names_the_backend_arm_and_effort(self) -> None:
+        _, _, err = self.run_main(self.argv())
+        self.assertIn("--expect-backend inkling-mac", err)
+        self.assertIn("--arm A", err)
+        self.assertIn("--effort 0.9", err)
+
+
+class RecordingPopen:
+    """Stands in for the driver subprocess: records the stdin envelope, plays a server that logs one
+    request while the dispatch runs, applies the gold solution to the tree, and answers like driver.ts."""
+
+    def __init__(self, log: Path, envelopes: list, tasks: dict) -> None:
+        self.pid, self.returncode = 4242, 0
+        self.log, self.envelopes, self.tasks = log, envelopes, tasks
+
+    def communicate(self, input=None, timeout=None):  # noqa: A002
+        env = json.loads(input)
+        self.envelopes.append(env)
+        time.sleep(0.01)
+        with self.log.open("a") as fh:
+            fh.write(tbm.req_line(int(time.time() * 1000), str(len(self.envelopes))) + "\n")
+        time.sleep(0.01)
+        task = self.tasks[env["name"]]
+        sol = task.task_dir / "solution"
+        for f in sol.rglob("*"):
+            if f.is_file() and f.name != "README.md":
+                dest = Path(env["cwd"]) / f.relative_to(sol)
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(f, dest)
+        return json.dumps({"ok": True, "elapsed_ms": 10, "tool_calls": 2, "error": None, "chosen_backend": "inkling-mac"}), ""
 
 
 class EndToEndCorrelationTests(Case):
-    """The real run_battery with a stub dispatch layer: the rows it writes must tie to the
-    server log through their time windows, and carry the pin and write_authority-bearing
-    envelope the driver receives."""
+    """The real run_battery and the real make_dispatch_fn, with only the driver subprocess faked. The
+    envelope the driver would receive must carry the backend pin on every dispatch, and the rows it
+    writes must tie to the server log through their time windows. (write_authority: true is built
+    inside driver.ts, so it is asserted there: driver-lib.test.ts and driver.dryrun.test.ts.)"""
 
-    def test_real_battery_rows_join_the_log_by_window(self) -> None:
-        tasks = [rb.load_task_spec(p) for p in sorted((REPO / "extensions/qwen-toolkit/battery/tasks").glob("*/task.json"))][:2]
+    def _tasks(self, n: int):
+        paths = sorted((REPO / "extensions/qwen-toolkit/battery/tasks").glob("*/task.json"))[:n]
+        return [rb.load_task_spec(p) for p in paths]
+
+    def test_every_envelope_is_pinned_and_the_rows_join_the_log_by_window(self) -> None:
+        tasks = self._tasks(2)
         log = self.tmp / "serve.log"
         log.write_text("")
-        seen_envelopes: list[dict] = []
-
-        def stub_dispatch(task, tree, arm):
-            # the "server" logs one request while this dispatch is running
-            time.sleep(0.01)
-            with log.open("a") as fh:
-                fh.write(tbm.req_line(int(time.time() * 1000), str(len(seen_envelopes) + 1)) + "\n")
-            time.sleep(0.01)
-            seen_envelopes.append({"task": task.name})
-            # fix the bug so verify passes: copy the gold solution over the tree
-            sol = task.task_dir / "solution"
-            for f in sol.rglob("*"):
-                if f.is_file() and f.name != "README.md":
-                    dest = tree / f.relative_to(sol)
-                    dest.parent.mkdir(parents=True, exist_ok=True)
-                    shutil.copy2(f, dest)
-            return rb.DispatchOutcome(True, 10, 2, None, raw={"chosen_backend": "inkling-mac"})
-
-        doc = rb.run_battery(tasks, ["control"], 2, self.tmp / "work", stub_dispatch)
+        envelopes: list[dict] = []
+        by_name = {t.name: t for t in tasks}
+        dispatch_fn = rb.make_dispatch_fn(
+            max_output_tokens=rb.DEFAULT_MAX_OUTPUT_TOKENS,
+            backend="inkling-mac",
+            popen_factory=lambda *a, **k: RecordingPopen(log, envelopes, by_name),
+        )
+        doc = rb.run_battery(tasks, ["control"], 2, self.tmp / "work", dispatch_fn)
         self.assertEqual(len(doc["rows"]), 4)
+        self.assertEqual(len(envelopes), 4)
+        self.assertEqual({e["backend"] for e in envelopes}, {"inkling-mac"})
+        self.assertEqual({e["max_output_tokens"] for e in envelopes}, {16384})
+        self.assertEqual({r["chosen_backend"] for r in doc["rows"]}, {"inkling-mac"})
         import battery_metrics as bm
 
         arm = bm.extract(doc, log.read_text().splitlines(), label="A", effort=0.9, expect_backend="inkling-mac")
         self.assertEqual([d["n_requests"] for d in arm["dispatches"]], [1, 1, 1, 1])
         self.assertEqual(arm["aggregate"]["backend_violations"], [])
         self.assertEqual(arm["unattributed"]["requests"], 0)
+        self.assertEqual(arm["unattributed"]["straddling"], 0)
+
+    def test_without_a_pin_the_envelope_has_no_backend_key(self) -> None:
+        # the same wiring with no backend, so the assertion above is not vacuous
+        tasks = self._tasks(1)
+        log = self.tmp / "serve.log"
+        log.write_text("")
+        envelopes: list[dict] = []
+        fn = rb.make_dispatch_fn(popen_factory=lambda *a, **k: RecordingPopen(log, envelopes, {t.name: t for t in tasks}))
+        rb.run_battery(tasks, ["control"], 1, self.tmp / "work", fn)
+        self.assertNotIn("backend", envelopes[0])
 
 
 class ShellWrapperTests(Case):

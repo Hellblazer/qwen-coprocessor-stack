@@ -37,9 +37,9 @@ def req_line(
     rollback: str = "none",
     restore: str = "none",
     full: str = "no",
-    prompt_s: str = "1.000",
+    prompt_s: str = "0.100",
     decode_tokens: str = "10",
-    decode_s: str = "1.000",
+    decode_s: str = "0.100",
     tok_s: str = "10.00",
     peak_ctx: str = "1010",
     finish: str = "stop",
@@ -108,7 +108,7 @@ LOG = [
     # --- D2 ---
     "[inkling] park req=4 tokens=4115 bytes=479669276 total_bytes=479669276 entries=1 ms=114",
     req_line(
-        T0 + 120_000, "4", full="yes", committed="2000", lcp="14", prefilled="5000", prompt_s="40.000",
+        T0 + 145_000, "4", full="yes", committed="2000", lcp="14", prefilled="5000", prompt_s="40.000",
         decode_tokens="200", decode_s="4.000", tok_s="50.00", peak_ctx="5000",
     ),
     "[inkling] evict req=5 tokens=102291 bytes=3697093148 total_bytes=480586892 entries=1",
@@ -222,7 +222,7 @@ class WindowAndLogEdgeTests(unittest.TestCase):
         self.assertEqual(d["n_requests"], 1)
 
     def test_a_cancelled_request_counts_as_served_and_keeps_its_tokens(self) -> None:
-        line = req_line(T0 + 5, "1", outcome="cancelled", status="-", decode_tokens="40", decode_s="2.000")
+        line = req_line(T0 + 10_000, "1", outcome="cancelled", status="-", decode_tokens="40", decode_s="2.000")
         d = bm.extract(battery([D1]), [line])["dispatches"][0]
         self.assertEqual(d["n_requests"], 1)
         self.assertAlmostEqual(d["decode_tok_s"], 20.0)
@@ -295,18 +295,19 @@ class AggregateTests(unittest.TestCase):
         self.assertEqual(doc["aggregate"]["backend_violations"], ["t2/control/rep1"])
 
 
-def arm_doc(label, effort, walls, *, passed=None, violations=()):
-    """An arm doc as extract() would produce, built straight from wall times."""
+def arm_doc(label, effort, walls, *, passed=None, backend="inkling-mac", listening_effort="same", requests=True):
+    """An arm doc as extract() produces it: nine-ish dispatches, one request in each, one server run."""
     passed_n = len(walls) if passed is None else passed
-    rows = [
-        row(f"t{i % 3}", i // 3 + 1, T0 + i * 1_000_000, T0 + i * 1_000_000 + 10, round(w * 1000), 5, passed=(i < passed_n))
-        for i, w in enumerate(walls)
-    ]
-    for r in rows:
-        r["chosen_backend"] = "inkling-mac"
-    doc = bm.extract(battery(rows), [], label=label, effort=effort, expect_backend="inkling-mac")
-    doc["aggregate"]["backend_violations"] = list(violations)
-    return doc
+    rows, log = [], []
+    if listening_effort is not None:
+        e = effort if listening_effort == "same" else listening_effort
+        log.append(f"[inkling] serve-openai listening on http://127.0.0.1:8086 (port 8086, model m, effort {e})")
+    for i, w in enumerate(walls):
+        start = T0 + i * 1_000_000
+        rows.append(row(f"t{i % 3}", i // 3 + 1, start, start + 60_000, round(w * 1000), 5, passed=(i < passed_n), backend=backend))
+        if requests:
+            log.append(req_line(start + 5_000, str(i + 1)))
+    return bm.extract(battery(rows), log, label=label, effort=effort, expect_backend="inkling-mac")
 
 
 class SummarizeTests(unittest.TestCase):
@@ -339,17 +340,14 @@ class SummarizeTests(unittest.TestCase):
         self.assertFalse(s["arms"]["B"]["passes_g3a"])
         self.assertEqual(s["arms"]["B"]["passed"], 8)
 
-    def test_no_passing_arm_means_no_counting_arm_and_a_reason(self) -> None:
+    def test_no_passing_arm_after_both_ran_means_no_counting_arm_and_a_reason(self) -> None:
         s = bm.summarize([arm_doc("A", 0.9, [10] * 9, passed=8), arm_doc("B", 0.1, [10] * 9, passed=7)])
         self.assertIsNone(s["counting_arm"])
         self.assertIsNone(s["serve_effort"])
         self.assertIn("G3a", s["reason"])
-        self.assertFalse(s["gates"]["g3b"]["met"])
-
-    def test_a_single_arm_summarizes_and_counts_when_it_passes(self) -> None:
-        s = bm.summarize([arm_doc("A", 0.9, [100] * 9)])
-        self.assertEqual(s["counting_arm"], "A")
-        self.assertIn("B", s["arms_missing"])
+        self.assertEqual(s["gates"]["g3a"]["status"], "not_met")
+        self.assertEqual(s["gates"]["g3b"]["status"], "not_met")
+        self.assertIs(s["gates"]["g3b"]["met"], False)
 
     def test_fewer_than_the_expected_nine_dispatches_is_not_a_pass(self) -> None:
         s = bm.summarize([arm_doc("A", 0.9, [10] * 8)])
@@ -360,15 +358,55 @@ class SummarizeTests(unittest.TestCase):
         s = bm.summarize([arm_doc("A", 0.9, [10] * 3)], expected_dispatches=3)
         self.assertEqual(s["counting_arm"], "A")
 
-    def test_a_tie_goes_to_the_arm_listed_first_and_says_so(self) -> None:
-        s = bm.summarize([arm_doc("A", 0.9, [70] * 9), arm_doc("B", 0.1, [70] * 9)])
-        self.assertEqual(s["counting_arm"], "A")
-        self.assertTrue(s["tie_broken_by_order"])
+    def test_an_arm_with_a_failing_row_is_ineligible_and_the_reason_names_the_arm(self) -> None:
+        s = bm.summarize([arm_doc("A", 0.9, [100] * 9), arm_doc("B", 0.1, [10] * 9, passed=8)])
+        self.assertIn("B", " ".join(s["arms"]["B"]["g3a_failures"]))
 
-    def test_an_arm_with_a_backend_violation_is_not_eligible(self) -> None:
-        s = bm.summarize([arm_doc("A", 0.9, [100] * 9), arm_doc("B", 0.1, [10] * 9, violations=["t0/control/rep1"])])
+    # F3a: the RDR has no tie rule, so a tie is Sam's call
+    def test_equal_medians_are_a_tie_that_names_no_counting_arm(self) -> None:
+        for order in (("A", "B"), ("B", "A")):
+            docs = {"A": arm_doc("A", 0.9, [70] * 9), "B": arm_doc("B", 0.1, [70] * 9)}
+            s = bm.summarize([docs[k] for k in order])
+            self.assertIsNone(s["counting_arm"], order)
+            self.assertIsNone(s["serve_effort"], order)
+            self.assertIs(s["tie"], True)
+            self.assertIn("tie: Sam decides", s["reason"])
+        self.assertNotIn("tie_broken_by_order", s)
+
+    def test_a_decided_comparison_is_not_a_tie(self) -> None:
+        s = bm.summarize([arm_doc("A", 0.9, [70] * 9), arm_doc("B", 0.1, [71] * 9)])
+        self.assertIs(s["tie"], False)
         self.assertEqual(s["counting_arm"], "A")
-        self.assertFalse(s["arms"]["B"]["passes_g3a"])
+
+    def test_a_tie_between_a_passing_and_a_failing_arm_does_not_exist(self) -> None:
+        s = bm.summarize([arm_doc("A", 0.9, [70] * 9), arm_doc("B", 0.1, [70] * 9, passed=8)])
+        self.assertIs(s["tie"], False)
+        self.assertEqual(s["counting_arm"], "A")
+
+    # F3b: one arm run is provisional, and the RDR stops only after both have run
+    def test_while_provisional_every_gate_is_undetermined_not_met_or_not_met(self) -> None:
+        s = bm.summarize([arm_doc("A", 0.9, [140] * 9)])
+        self.assertTrue(s["provisional"])
+        for gate in ("g3a", "g3b", "g3c", "pooling"):
+            self.assertEqual(s["gates"][gate]["status"], "undetermined", gate)
+        self.assertIsNone(s["gates"]["g3b"]["met"])
+        self.assertIsNone(s["gates"]["g3c"]["triggered"])
+        self.assertIsNone(s["gates"]["pooling"]["eligible"])
+
+    def test_arm_a_failing_alone_does_not_say_nothing_is_adopted(self) -> None:
+        s = bm.summarize([arm_doc("A", 0.9, [10] * 9, passed=8)])
+        self.assertIsNone(s["counting_arm"])
+        self.assertIn("undetermined", s["reason"])
+        self.assertNotIn("nothing is adopted", s["reason"])
+        self.assertEqual(s["gates"]["g3b"]["status"], "undetermined")
+
+    def test_with_both_arms_in_the_gates_are_determined(self) -> None:
+        s = bm.summarize([arm_doc("A", 0.9, [60] * 9), arm_doc("B", 0.1, [90] * 9)])
+        self.assertFalse(s["provisional"])
+        self.assertEqual(s["gates"]["g3a"]["status"], "met")
+        self.assertEqual(s["gates"]["g3b"]["status"], "met")
+        self.assertEqual(s["gates"]["g3c"]["status"], "met")
+        self.assertEqual(s["gates"]["pooling"]["status"], "not_met")
 
     def test_gates_read_the_counting_arms_median_only(self) -> None:
         # A is slower and over every line; B is the counting arm and under all of them.
@@ -380,15 +418,220 @@ class SummarizeTests(unittest.TestCase):
         self.assertFalse(g["pooling"]["eligible"])  # above 47.4
 
     def test_g3b_is_strict_below_134_and_g3c_inclusive_at_67(self) -> None:
-        at134 = bm.summarize([arm_doc("A", 0.9, [134] * 9)])
+        at134 = bm.summarize([arm_doc("A", 0.9, [134] * 9), arm_doc("B", 0.1, [200] * 9)])
         self.assertFalse(at134["gates"]["g3b"]["met"])
         self.assertFalse(at134["gates"]["g3c"]["triggered"])
-        at67 = bm.summarize([arm_doc("A", 0.9, [67] * 9)])
+        at67 = bm.summarize([arm_doc("A", 0.9, [67] * 9), arm_doc("B", 0.1, [200] * 9)])
         self.assertTrue(at67["gates"]["g3c"]["triggered"])
-        under = bm.summarize([arm_doc("A", 0.9, [47.4] * 9)])
+        under = bm.summarize([arm_doc("A", 0.9, [47.4] * 9), arm_doc("B", 0.1, [200] * 9)])
         self.assertTrue(under["gates"]["pooling"]["eligible"])
-        over = bm.summarize([arm_doc("A", 0.9, [47.5] * 9)])
+        over = bm.summarize([arm_doc("A", 0.9, [47.5] * 9), arm_doc("B", 0.1, [200] * 9)])
         self.assertFalse(over["gates"]["pooling"]["eligible"])
+
+    # F2: G3a is decided from the rows themselves
+    def test_an_arm_whose_rows_were_served_by_another_backend_never_passes_g3a(self) -> None:
+        s = bm.summarize([arm_doc("A", 0.9, [100] * 9, backend="coder-box"), arm_doc("B", 0.1, [200] * 9)])
+        self.assertFalse(s["arms"]["A"]["passes_g3a"])
+        self.assertEqual(s["counting_arm"], "B")
+        self.assertIn("t0/control/rep1", " ".join(s["arms"]["A"]["g3a_failures"]))
+        self.assertIn("coder-box", " ".join(s["arms"]["A"]["g3a_failures"]))
+
+    def test_rows_that_never_say_which_backend_served_them_do_not_pass_g3a(self) -> None:
+        s = bm.summarize([arm_doc("A", 0.9, [100] * 9, backend=None)])
+        self.assertFalse(s["arms"]["A"]["passes_g3a"])
+        self.assertIsNone(s["counting_arm"])
+        self.assertIn("t0/control/rep1", s["reason"])
+
+    def test_g3a_does_not_trust_the_arm_documents_own_violation_list(self) -> None:
+        doc = arm_doc("A", 0.9, [100] * 9, backend="coder-box")
+        doc["aggregate"]["backend_violations"] = []  # an extract run without --expect-backend says nothing
+        doc["expect_backend"] = None
+        s = bm.summarize([doc])
+        self.assertFalse(s["arms"]["A"]["passes_g3a"])
+
+    # F7
+    def test_a_duplicate_arm_label_is_an_error_not_an_overwrite(self) -> None:
+        with self.assertRaises(ValueError) as cm:
+            bm.summarize([arm_doc("A", 0.9, [10] * 9), arm_doc("A", 0.9, [20] * 9)])
+        self.assertIn("A", str(cm.exception))
+
+    def test_an_arm_label_and_its_effort_must_agree(self) -> None:
+        with self.assertRaises(ValueError) as cm:
+            bm.summarize([arm_doc("A", 0.1, [10] * 9)])
+        self.assertIn("0.9", str(cm.exception))
+        with self.assertRaises(ValueError):
+            bm.summarize([arm_doc("B", 0.9, [10] * 9)])
+        with self.assertRaises(ValueError):
+            bm.summarize([arm_doc("C", 0.9, [10] * 9)])
+
+    def test_the_server_must_have_run_at_the_arms_effort(self) -> None:
+        s = bm.summarize([arm_doc("A", 0.9, [100] * 9, listening_effort="0.1")])
+        self.assertFalse(s["arms"]["A"]["passes_g3a"])
+        self.assertIn("effort", " ".join(s["arms"]["A"]["g3a_failures"]))
+
+    def test_an_unverifiable_effort_is_a_warning_not_a_failure(self) -> None:
+        s = bm.summarize([arm_doc("A", 0.9, [100] * 9, listening_effort=None)])
+        self.assertTrue(s["arms"]["A"]["passes_g3a"])
+        self.assertTrue(any("effort" in w for w in s["warnings"]), s["warnings"])
+
+    def test_more_than_one_server_run_in_an_arm_is_a_warning(self) -> None:
+        doc = arm_doc("A", 0.9, [100] * 9)
+        doc["server_runs"] = [{"run": 1, "effort": 0.9}, {"run": 2, "effort": 0.9}]
+        s = bm.summarize([doc])
+        self.assertEqual(s["arms"]["A"]["server_runs"], 2)
+        self.assertTrue(any("server run" in w for w in s["warnings"]), s["warnings"])
+
+    def test_straddling_and_unattributed_are_reported_per_arm_and_warn(self) -> None:
+        clean = bm.summarize([arm_doc("A", 0.9, [100] * 9)])
+        self.assertEqual(clean["warnings"], [])
+        self.assertEqual((clean["arms"]["A"]["straddling"], clean["arms"]["A"]["unattributed"]), (0, 0))
+        doc = arm_doc("A", 0.9, [100] * 9)
+        doc["unattributed"]["straddling"] = 2
+        s = bm.summarize([doc])
+        self.assertEqual(s["arms"]["A"]["straddling"], 2)
+        self.assertTrue(any("straddling" in w and "A" in w for w in s["warnings"]), s["warnings"])
+        doc = arm_doc("B", 0.1, [100] * 9)
+        doc["unattributed"]["requests"] = 3
+        s = bm.summarize([doc])
+        self.assertEqual(s["arms"]["B"]["unattributed"], 3)
+        self.assertTrue(any("unattributed" in w for w in s["warnings"]), s["warnings"])
+
+    def test_early_cancelled_requests_and_empty_windows_warn(self) -> None:
+        doc = arm_doc("A", 0.9, [100] * 9)
+        doc["aggregate"]["early_cancelled"] = 1
+        self.assertTrue(any("cancelled" in w for w in bm.summarize([doc])["warnings"]))
+        empty = arm_doc("A", 0.9, [100] * 9, requests=False)
+        s = bm.summarize([empty])
+        self.assertEqual(s["arms"]["A"]["dispatches_without_requests"], 9)
+        self.assertTrue(any("no request lines" in w for w in s["warnings"]), s["warnings"])
+
+    def test_a_single_arm_summarizes_and_counts_provisionally_when_it_passes(self) -> None:
+        s = bm.summarize([arm_doc("A", 0.9, [100] * 9)])
+        self.assertEqual(s["counting_arm"], "A")
+        self.assertIn("B", s["arms_missing"])
+        self.assertTrue(s["provisional"])
+
+
+class StraddlingTests(unittest.TestCase):
+    """F1: a request began at ts - (prompt_s + decode_s); one that began before the window it
+    ends in is an earlier dispatch's orphan, and is not credited to the later one."""
+
+    N = row("n", 1, T0, T0 + 100_000, 90_000, 5)
+    N1 = row("n1", 1, T0 + 101_000, T0 + 200_000, 90_000, 5)
+
+    def orphan(self, ts=T0 + 104_000, **kw):
+        kw.setdefault("outcome", "cancelled")
+        kw.setdefault("status", "-")
+        return req_line(ts, "9", decode_tokens="1000", decode_s="30.000", **kw)
+
+    def test_an_orphan_that_began_in_the_earlier_window_is_credited_to_it(self) -> None:
+        doc = bm.extract(battery([self.N, self.N1]), [self.orphan()])
+        n, n1 = doc["dispatches"]
+        self.assertEqual((n["n_requests"], n["decode_tokens"]), (1, 1000))
+        self.assertEqual((n1["n_requests"], n1["decode_tokens"]), (0, 0))
+        self.assertEqual(doc["unattributed"]["reattributed"], 1)
+        self.assertEqual(doc["unattributed"]["straddling"], 0)
+
+    def test_a_line_that_began_before_every_window_is_counted_straddling_and_credited_to_none(self) -> None:
+        doc = bm.extract(battery([self.N1]), [self.orphan()])
+        self.assertEqual(doc["dispatches"][0]["n_requests"], 0)
+        self.assertEqual(doc["dispatches"][0]["decode_tokens"], 0)
+        self.assertEqual(doc["unattributed"]["straddling"], 1)
+
+    def test_the_skew_allowance_is_one_second(self) -> None:
+        w = row("w", 1, T0, T0 + 60_000, 50_000, 1)
+        within = req_line(T0 + 100, "1", prompt_s="0.300", decode_s="0.300")  # began at T0 - 500
+        beyond = req_line(T0 + 100, "2", prompt_s="0.800", decode_s="0.800")  # began at T0 - 1500
+        self.assertEqual(bm.START_SKEW_MS, 1000)
+        d = bm.extract(battery([w]), [within])
+        self.assertEqual(d["dispatches"][0]["n_requests"], 1)
+        d = bm.extract(battery([w]), [beyond])
+        self.assertEqual(d["dispatches"][0]["n_requests"], 0)
+        self.assertEqual(d["unattributed"]["straddling"], 1)
+
+    def test_the_skew_is_a_parameter(self) -> None:
+        w = row("w", 1, T0, T0 + 60_000, 50_000, 1)
+        beyond = req_line(T0 + 100, "2", prompt_s="0.800", decode_s="0.800")
+        d = bm.extract(battery([w]), [beyond], skew_ms=2000)
+        self.assertEqual(d["dispatches"][0]["n_requests"], 1)
+
+    def test_a_cancelled_or_skipped_line_in_the_first_seconds_of_a_window_is_flagged(self) -> None:
+        w = row("w", 1, T0, T0 + 60_000, 50_000, 1)
+        lines = [
+            req_line(T0 + 2_000, "1", outcome="cancelled", status="-"),
+            req_line(T0 + 1_000, "2", outcome="skipped", status="-", prompt_s="-", decode_tokens="-", decode_s="-", peak_ctx="-"),
+            req_line(T0 + 2_000, "3"),  # ok, not flagged
+            req_line(T0 + 10_000, "4", outcome="cancelled", status="-"),  # late enough to be the dispatch's own
+        ]
+        doc = bm.extract(battery([w]), lines)
+        self.assertEqual(doc["dispatches"][0]["early_cancelled"], 2)
+        self.assertEqual(doc["aggregate"]["early_cancelled"], 2)
+
+    def test_an_ok_line_alone_early_in_the_window_is_not_flagged(self) -> None:
+        w = row("w", 1, T0, T0 + 60_000, 50_000, 1)
+        doc = bm.extract(battery([w]), [req_line(T0 + 2_000, "3")])
+        self.assertEqual(doc["aggregate"]["early_cancelled"], 0)
+
+    def test_lines_from_before_the_run_are_outside_the_run_not_unattributed(self) -> None:
+        w = row("w", 1, T0, T0 + 60_000, 50_000, 1)
+        old = req_line(T0 - 5_000_000, "1")
+        later = req_line(T0 + 9_000_000, "2")
+        old_event = "[inkling] park req=1 tokens=4115 bytes=1 total_bytes=1 entries=1 ms=1"
+        doc = bm.extract(battery([w]), [old_event, old, later])
+        self.assertEqual(doc["unattributed"]["outside_run"], 2)
+        self.assertEqual(doc["unattributed"]["requests"], 0)
+        self.assertEqual(doc["unattributed"]["events"], 0, "an old run's park line is not this run's orphan")
+
+    def test_a_line_between_two_windows_is_unattributed(self) -> None:
+        doc = bm.extract(battery([D1, D2]), [req_line(T0 + 80_000, "1")])
+        self.assertEqual(doc["unattributed"]["requests"], 1)
+        self.assertEqual(doc["unattributed"]["outside_run"], 0)
+
+
+class ServerRunTests(unittest.TestCase):
+    LISTEN = "[inkling] serve-openai listening on http://127.0.0.1:8086 (port 8086, model m, effort {e})"
+
+    def test_the_server_runs_that_served_the_arm_are_recorded_with_their_effort(self) -> None:
+        lines = [
+            self.LISTEN.format(e="0.9"),
+            req_line(T0 + 5_000, "1"),
+            self.LISTEN.format(e="0.1"),
+            req_line(T0 + 105_000, "1"),
+            self.LISTEN.format(e="0.5"),  # a run that served nothing in the arm
+        ]
+        doc = bm.extract(battery([D1, D2]), lines)
+        self.assertEqual(doc["server_runs"], [{"run": 1, "effort": 0.9}, {"run": 2, "effort": 0.1}])
+
+    def test_a_listening_line_without_an_effort_records_none(self) -> None:
+        lines = ["[inkling] serve-openai listening on http://127.0.0.1:8086", req_line(T0 + 5_000, "1")]
+        self.assertEqual(bm.extract(battery([D1]), lines)["server_runs"], [{"run": 1, "effort": None}])
+
+    def test_requests_before_any_listening_line_are_run_zero_with_unknown_effort(self) -> None:
+        doc = bm.extract(battery([D1]), [req_line(T0 + 5_000, "1")])
+        self.assertEqual(doc["server_runs"], [{"run": 0, "effort": None}])
+
+    def test_repeated_request_numbers_without_a_listening_line_are_an_error(self) -> None:
+        lines = [req_line(T0 + 5_000, "1"), req_line(T0 + 105_000, "1")]
+        with self.assertRaises(ValueError) as cm:
+            bm.extract(battery([D1, D2]), lines)
+        self.assertIn("request number 1", str(cm.exception))
+        self.assertIn("listening", str(cm.exception))
+
+    def test_the_same_request_number_after_a_listening_line_is_fine(self) -> None:
+        lines = [self.LISTEN.format(e="0.9"), req_line(T0 + 5_000, "1"), self.LISTEN.format(e="0.9"), req_line(T0 + 105_000, "1")]
+        doc = bm.extract(battery([D1, D2]), lines)
+        self.assertEqual([d["n_requests"] for d in doc["dispatches"]], [1, 1])
+
+    def test_unserved_lines_with_a_dash_request_number_may_repeat(self) -> None:
+        lines = [refused_line(T0 + 5_000), refused_line(T0 + 6_000)]
+        self.assertEqual(bm.extract(battery([D1]), lines)["dispatches"][0]["n_unserved"], 2)
+
+    def test_a_window_that_starts_after_it_ends_is_rejected_naming_the_row(self) -> None:
+        bad = row("t7", 1, T0 + 10, T0, 1, 1)
+        with self.assertRaises(ValueError) as cm:
+            bm.extract(battery([bad]), [])
+        self.assertIn("t7", str(cm.exception))
+        self.assertIn("after", str(cm.exception))
 
 
 class CliTests(unittest.TestCase):
@@ -413,6 +656,17 @@ class CliTests(unittest.TestCase):
             rc, text = self.run_cli("summarize", str(out), "--expected-dispatches", "2")
             self.assertEqual(rc, 0)
             self.assertEqual(json.loads(text)["counting_arm"], "A")
+
+    def test_extract_expects_inkling_mac_by_default(self) -> None:
+        other = row("t1", 1, T0, T0 + 60_000, 58_000, 7, backend="coder-box")
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d)
+            (p / "bat.json").write_text(json.dumps(battery([other])))
+            (p / "serve.log").write_text("")
+            _, text = self.run_cli("extract", str(p / "bat.json"), str(p / "serve.log"), "--arm", "A", "--effort", "0.9")
+            doc = json.loads(text)
+            self.assertEqual(doc["expect_backend"], "inkling-mac")
+            self.assertEqual(doc["aggregate"]["backend_violations"], ["t1/control/rep1"])
 
     def test_the_grace_option_reaches_extract(self) -> None:
         late = req_line(T0 + 60_500, "9", outcome="cancelled", status="-")
