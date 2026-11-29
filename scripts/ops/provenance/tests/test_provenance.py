@@ -124,14 +124,20 @@ def register_gh_refs(
     default_branch: str = "main",
     branches: tuple[str, ...] | None = None,
     tags: tuple[str, ...] = (),
+    page_size: int = 100,
 ) -> None:
-    """The ref listings GitHub answers for a repo (the reachability check reads these)."""
+    """The ref listings GitHub answers for a repo (the reachability check reads these).
+
+    A listing longer than `page_size` is served in pages, as GitHub does: page 1 at
+    `?per_page=N`, page k >= 2 at `?per_page=N&page=k`.
+    """
     branch_names = [default_branch] if branches is None else list(branches)
-    docs = {
-        f"/repos/{repo}": {"default_branch": default_branch},
-        f"/repos/{repo}/branches?per_page=100": [{"name": n} for n in branch_names],
-        f"/repos/{repo}/tags?per_page=100": [{"name": n} for n in tags],
-    }
+    docs: dict[str, Any] = {f"/repos/{repo}": {"default_branch": default_branch}}
+    for kind, names in (("branches", branch_names), ("tags", list(tags))):
+        pages = [names[i : i + page_size] for i in range(0, len(names), page_size)] or [[]]
+        for number, page in enumerate(pages, start=1):
+            suffix = f"?per_page={page_size}" + (f"&page={number}" if number > 1 else "")
+            docs[f"/repos/{repo}/{kind}{suffix}"] = [{"name": n} for n in page]
     for path, doc in docs.items():
         server.routes[path] = (lambda b=json.dumps(doc).encode(): (lambda: Response(200, {}, b)))()
 
@@ -2288,6 +2294,92 @@ class AddRuntimeOverlayTests(ProvenanceTestCase):
         self.assertIn("branch or tag", "\n".join(cm.output))
         self.assertEqual(prov.load_manifest(manifest_path)["artifacts"], [])
 
+    # -- bead jdzm item 2: the overlay commit and ref lookups are timed and their failures are refusals --
+
+    def _online_overlay_with_head(self, run_id: int):
+        td = tempfile.TemporaryDirectory()
+        self.addCleanup(td.cleanup)
+        local_zip, overlay_dir, patch_path = self._prep_online(Path(td.name))
+        head_sha = self._register_full_online(run_id=run_id, overlay_dir=overlay_dir)
+        return head_sha, local_zip, overlay_dir, patch_path
+
+    def _run_online(self, run_id: int, local_zip, overlay_dir, patch_path) -> tuple[int, str, str]:
+        manifest_path = self.make_manifest_path()
+        with self.assertLogs("provenance", level="ERROR") as cm:
+            rc = self._run_overlay(manifest_path, local_zip, overlay_dir, patch_path, overlay_run=str(run_id), offline=False)
+        self.assertEqual(prov.load_manifest(manifest_path)["artifacts"], [])
+        return rc, "\n".join(cm.output), manifest_path
+
+    def test_overlay_online_passes_the_commit_timeout_to_both_github_lookups(self) -> None:
+        # Kills: the lookups run untimed (a stalled server hangs add-runtime).
+        head_sha, local_zip, overlay_dir, patch_path = self._online_overlay_with_head(6021)
+        seen: dict[str, object] = {}
+        real_commit, real_refs = prov.fetch_gh_commit, prov.find_gh_ref_containing
+
+        def commit_spy(base, repo, sha, headers, timeout=None):
+            seen["commit"] = timeout
+            return real_commit(base, repo, sha, headers, timeout=timeout)
+
+        def refs_spy(base, repo, sha, headers, timeout=None, **kw):
+            seen["refs"] = timeout
+            return real_refs(base, repo, sha, headers, timeout=timeout, **kw)
+
+        manifest_path = self.make_manifest_path()
+        with mock.patch.object(prov, "fetch_gh_commit", commit_spy), mock.patch.object(prov, "find_gh_ref_containing", refs_spy):
+            rc = self._run_overlay(manifest_path, local_zip, overlay_dir, patch_path, overlay_run="6021", offline=False)
+        self.assertEqual(rc, 0)
+        self.assertEqual(seen, {"commit": prov.GH_COMMIT_TIMEOUT_S, "refs": prov.GH_COMMIT_TIMEOUT_S})
+        # The ref that held the commit is checked, not stored: MODEL_PROVENANCE.md must not say otherwise.
+        self.assertNotIn("on_ref", prov.load_manifest(manifest_path)["artifacts"][0]["overlay"])
+
+    def test_overlay_online_commit_lookup_that_stalls_is_refused_not_a_traceback(self) -> None:
+        # Kills: dropping the timeout (the stall is waited out and the run succeeds) or catching only
+        # ProvenanceError (a TimeoutError traceback).
+        head_sha, local_zip, overlay_dir, patch_path = self._online_overlay_with_head(6022)
+        release = threading.Event()
+        self.addCleanup(release.set)
+
+        def stalled() -> Response:
+            release.wait(5)
+            return Response(200, {}, json.dumps({"sha": head_sha}).encode())
+
+        self.server.routes[f"/repos/Hellblazer/qwen-coprocessor-stack/commits/{head_sha}"] = stalled
+        start = time.monotonic()
+        with mock.patch.object(prov, "GH_COMMIT_TIMEOUT_S", 0.3):
+            rc, text, _ = self._run_online(6022, local_zip, overlay_dir, patch_path)
+        self.assertLess(time.monotonic() - start, 4.0)
+        self.assertEqual(rc, 1)
+        self.assertIn("timed out", text)
+
+    def test_overlay_online_ref_compare_that_stalls_is_refused_not_a_traceback(self) -> None:
+        head_sha, local_zip, overlay_dir, patch_path = self._online_overlay_with_head(6023)
+        release = threading.Event()
+        self.addCleanup(release.set)
+
+        def stalled() -> Response:
+            release.wait(5)
+            return Response(200, {}, b'{"status": "behind"}')
+
+        self.server.routes[f"/repos/Hellblazer/qwen-coprocessor-stack/compare/main...{head_sha}?per_page=1"] = stalled
+        start = time.monotonic()
+        with mock.patch.object(prov, "GH_COMMIT_TIMEOUT_S", 0.3):
+            rc, text, _ = self._run_online(6023, local_zip, overlay_dir, patch_path)
+        self.assertLess(time.monotonic() - start, 4.0)
+        self.assertEqual(rc, 1)
+        self.assertIn("timed out", text)
+
+    def test_overlay_online_forbidden_compare_names_the_api_error_not_an_unreachable_commit(self) -> None:
+        # Kills: a 403 read as "not reachable from a branch or tag", and the "is not a commit on" prefix on an API error.
+        head_sha, local_zip, overlay_dir, patch_path = self._online_overlay_with_head(6024)
+        self.server.routes[f"/repos/Hellblazer/qwen-coprocessor-stack/compare/main...{head_sha}?per_page=1"] = (
+            lambda: Response(403, {}, b'{"message": "API rate limit exceeded"}')
+        )
+        rc, text, _ = self._run_online(6024, local_zip, overlay_dir, patch_path)
+        self.assertEqual(rc, 1)
+        self.assertIn("403", text)
+        self.assertNotIn("branch or tag", text)
+        self.assertNotIn("is not a commit on", text)
+
     def test_overlay_online_refuses_missing_artifact(self) -> None:
         # A real artifact exists on the run, just under a different name --
         # so "no artifact named X" is what refuses, not an empty list.
@@ -3067,6 +3159,34 @@ class CheckPathVerifySha256Tests(unittest.TestCase):
                        "sha256": self.good_sha, "size": len(self.GOOD)}]
         self.write_manifest(e)
         self.assertRefusedWith(self.put("inkling", self.GOOD), "not tier self-built")
+
+    # -- bead jdzm: the serve path's reservation rule is the one validate applies (_under_reserved_dir) --
+
+    def test_forged_entry_in_a_nested_install_namespace_refused(self) -> None:
+        # Kills: the old first-segment rule (`erisinky-*` only as the FIRST path segment). validate refuses
+        # a non-self-built path under `nested/erisinky-<sha12>/`; the serve path must too.
+        e = self.forged()
+        e["files"][0]["path"] = f"nested/Erisinky-{self.good_sha[:12]}/inkling"
+        self.write_manifest(e)
+        path = self.put("inkling", self.GOOD)
+        self.assertEqual(self.run_check(path)[0], 0)  # without the flag nothing changes
+        self.assertRefusedWith(path, "not tier self-built")
+
+    def test_forged_entry_named_like_an_install_dir_refused(self) -> None:
+        # Kills: a rule that only looks at directory segments (`erisinky-<12 hex>` as a bare file name is the namespace).
+        name = f"erisinky-{self.good_sha[:12]}"
+        e = self.forged()
+        e["files"][0]["path"] = name
+        self.write_manifest(e)
+        self.assertRefusedWith(self.put(name, self.GOOD), "not tier self-built")
+
+    def test_other_erisinky_file_names_are_still_served(self) -> None:
+        # Positive control: the word alone, in a file name, is not the namespace (validate allows it too).
+        e = self.forged()
+        e["files"][0]["path"] = "erisinky-notes.gguf"
+        self.write_manifest(e)
+        rc, _out, errors = self.run_check(self.put("erisinky-notes.gguf", self.GOOD), "--verify-sha256")
+        self.assertEqual((rc, errors), (0, []))
 
     def test_self_built_entry_with_a_wrong_rustc_refused(self) -> None:
         # Kills: check_self_built_entry not being run on the serve path. rustc 1.61.0 passed check-path
@@ -4717,6 +4837,47 @@ class SelfBuiltSchemaTests(ProvenanceTestCase):
                 rc = self.run_main(["verify", "--id", entry["id"], "--root", td, "--manifest", manifest_path])
         self.assertEqual(rc, 0)
 
+    def test_verify_on_box_never_appends_box_to_a_self_built_entry(self) -> None:
+        # Kills: appending any host to verified_on (the manifest then fails validate: a self-built runtime
+        # is verified on mac only). The other entry in the run still takes the host, so the refusal is per entry.
+        entry = self.self_built_entry()
+        plain = self.origin_entry(files=[{"path": "f.gguf", "sha256": hashlib.sha256(b"x").hexdigest(), "size": 1}])
+        manifest_path = self.make_manifest_path()
+        Path(manifest_path).write_text(json.dumps({"schema_version": 1, "artifacts": [entry, plain]}))
+        with tempfile.TemporaryDirectory() as td:
+            install = Path(td) / entry["files"][0]["path"]
+            install.parent.mkdir()
+            install.write_bytes(self.BINARY)  # the box "listing" holds the laptop binary: the reviewer's repro
+            (Path(td) / "f.gguf").write_bytes(b"x")
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                rc = self.run_main(["verify", "--all", "--root", td, "--host", "box", "--manifest", manifest_path])
+        saved = prov.load_manifest(manifest_path)["artifacts"]
+        self.assertEqual(saved[0]["verified_on"], ["mac"])
+        self.assertEqual(saved[0].get("verified_at"), entry.get("verified_at"))
+        self.assertIn("REFUSED", out.getvalue())
+        self.assertIn(entry["id"], out.getvalue())
+        self.assertEqual(rc, 2)
+        self.assertIn("box", saved[1]["verified_on"])
+        self.assertEqual(
+            self.run_main(["validate", "--manifest", manifest_path, "--schema", str(prov.DEFAULT_SCHEMA_PATH)]), 0
+        )
+
+    def test_verify_on_mac_still_records_a_self_built_entry(self) -> None:
+        # Positive control: the refusal is for non-mac hosts only.
+        entry = self.self_built_entry(verified_at="2000-01-01T00:00:00Z")
+        manifest_path = self.make_manifest_path()
+        Path(manifest_path).write_text(json.dumps({"schema_version": 1, "artifacts": [entry]}))
+        with tempfile.TemporaryDirectory() as td:
+            install = Path(td) / entry["files"][0]["path"]
+            install.parent.mkdir()
+            install.write_bytes(self.BINARY)
+            with contextlib.redirect_stdout(io.StringIO()):
+                rc = self.run_main(["verify", "--id", entry["id"], "--root", td, "--host", "mac", "--manifest", manifest_path])
+        saved = prov.load_manifest(manifest_path)["artifacts"][0]
+        self.assertEqual((rc, saved["verified_on"]), (0, ["mac"]))
+        self.assertNotEqual(saved["verified_at"], "2000-01-01T00:00:00Z")
+
     def test_non_self_built_path_that_is_the_directory_itself_refused(self) -> None:
         # A trailing slash names the directory; the last segment was dropped as if it were a file name.
         for path in ("erisinky-abc/", "erisinky-abc\\", "x/Erisinky-abc/", "./erisinky-abc/"):
@@ -5135,6 +5296,252 @@ class SourceBuildFixture:
         return base
 
 
+class GhRefCheckTests(ProvenanceTestCase):
+    """`find_gh_ref_containing` (beads ty5r, jdzm): which GitHub answers mean "no", which are errors,
+    how many pages and compares it reads, and the time budget over the whole check."""
+
+    REPO = "Hellblazer/qwen-coprocessor-stack"
+    SHA = "ab" * 20
+
+    def setUp(self) -> None:
+        self.server.routes.clear()
+        self.hits: dict[str, int] = {}
+        self.sleeps: list[float] = []
+        self.addCleanup(setattr, prov, "_sleep", prov._sleep)
+        prov._sleep = self.sleeps.append
+
+    # -- fixtures --------------------------------------------------------------
+
+    def serve(self, path: str, status: int = 200, body=None, headers=None, after=None) -> None:
+        payload = json.dumps(body if body is not None else {}).encode()
+
+        def handler() -> Response:
+            self.hits[path] = self.hits.get(path, 0) + 1
+            if after is not None:
+                after()
+            return Response(status, headers or {}, payload)
+
+        self.server.routes[path] = handler
+
+    def compare_path(self, ref: str) -> str:
+        return f"/repos/{self.REPO}/compare/{ref}...{self.SHA}?per_page=1"
+
+    def compare(self, ref: str, status: str = "diverged", **kw) -> None:
+        self.serve(self.compare_path(ref), body={"status": status}, **kw)
+
+    def compare_hits(self) -> int:
+        return sum(n for p, n in self.hits.items() if "/compare/" in p)
+
+    def find(self, **kw):
+        return prov.find_gh_ref_containing(self.server.base_url, self.REPO, self.SHA, {}, **kw)
+
+    def fake_clock(self) -> list[float]:
+        clock = [0.0]
+        patcher = mock.patch.object(prov, "_monotonic", lambda: clock[0])
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        return clock
+
+    # -- item 1: only a 404 compare is "not contained" ----------------------------
+
+    def test_a_compare_error_that_is_not_404_raises_and_names_the_status(self) -> None:
+        # Kills: `except ProvenanceError: continue` for every status (a 403 rate limit then reads as "not reachable").
+        for status, reason in ((403, "API rate limit exceeded"), (429, "slow down"), (500, "boom"), (503, "unavailable")):
+            with self.subTest(status=status):
+                self.server.routes.clear()
+                self.hits.clear()
+                register_gh_refs(self.server, self.REPO, branches=("main", "feature"))
+                self.serve(self.compare_path("main"), status, {"message": reason})
+                self.compare("feature", "behind")  # a later ref that WOULD contain it: it must not be reached
+                with self.assertRaises(prov.ProvenanceError) as ctx:
+                    self.find()
+                text = str(ctx.exception)
+                self.assertIn(str(status), text)
+                self.assertNotIn("not reachable", text)
+                self.assertNotIn(self.compare_path("feature"), self.hits)
+
+    def test_a_503_compare_is_retried_then_raised(self) -> None:
+        register_gh_refs(self.server, self.REPO)
+        self.serve(self.compare_path("main"), 503, {"message": "unavailable"})
+        with self.assertRaises(prov.ProvenanceError) as ctx:
+            self.find()
+        self.assertIn("503", str(ctx.exception))
+        self.assertEqual(self.hits[self.compare_path("main")], prov._MAX_ATTEMPTS)
+        self.assertEqual(self.sleeps, [1.0, 2.0, 4.0])
+
+    def test_a_404_compare_moves_on_to_the_next_ref(self) -> None:
+        # Kills: raising on 404 as well (a ref whose network lacks the commit answers 404).
+        register_gh_refs(self.server, self.REPO, branches=("main", "feature"), tags=("v1",))
+        self.serve(self.compare_path("main"), 404, {"message": "Not Found"})
+        self.compare("feature", "diverged")
+        self.compare("v1", "behind")
+        self.assertEqual(self.find(), "v1")
+
+    def test_fork_only_commit_is_ahead_on_every_ref_and_returns_none(self) -> None:
+        # GitHub's real answer for a commit that exists only in another fork is 200 `ahead`.
+        register_gh_refs(self.server, self.REPO, branches=("main", "feature"), tags=("v1",))
+        for ref in ("main", "feature", "v1"):
+            self.compare(ref, "ahead")
+        self.assertIsNone(self.find())
+        self.assertEqual(self.compare_hits(), 3)
+
+    # -- item 4: pagination and the stated ceiling -------------------------------------
+
+    def test_a_branch_on_the_second_page_of_the_listing_is_found(self) -> None:
+        # Kills: reading the first page only (101 branches, the commit on the 101st).
+        names = tuple(f"b{i:03d}" for i in range(100))
+        branches = ("main",) + names
+        register_gh_refs(self.server, self.REPO, default_branch="main", branches=branches)
+        for ref in branches[:-1]:
+            self.compare(ref, "diverged")
+        self.compare(branches[-1], "behind")
+        self.assertEqual(self.find(), branches[-1])
+
+    def test_a_tag_on_the_second_page_of_the_tag_listing_is_found(self) -> None:
+        tags = tuple(f"v{i:03d}" for i in range(130))
+        register_gh_refs(self.server, self.REPO, tags=tags)
+        for ref in ("main",) + tags[:-1]:
+            self.compare(ref, "diverged")
+        self.compare(tags[-1], "behind")
+        self.assertEqual(self.find(), tags[-1])
+
+    def test_this_repos_layout_51_branches_and_22_tags_finds_the_last_tag(self) -> None:
+        # Kills: the old 50-compare ceiling (the default branch plus 50 others already used it up).
+        branches = ("main",) + tuple(f"feature/x{i}" for i in range(50))
+        tags = tuple(f"v0.{i}" for i in range(22))
+        register_gh_refs(self.server, self.REPO, branches=branches, tags=tags)
+        for ref in branches + tags[:-1]:
+            self.compare(ref, "diverged")
+        self.compare(tags[-1], "identical")
+        self.assertEqual(self.find(), tags[-1])
+        self.assertEqual(self.compare_hits(), 73)
+
+    def test_the_compare_ceiling_is_stated_and_holds(self) -> None:
+        # Kills: a ceiling that is not applied, or a refusal that does not state it.
+        self.assertEqual(prov.GH_REF_CHECK_LIMIT, 200)
+        register_gh_refs(self.server, self.REPO, branches=("main", "b1", "b2"))
+        for ref in ("main", "b1"):
+            self.compare(ref, "diverged")
+        self.compare("b2", "behind")
+        with mock.patch.object(prov, "GH_REF_CHECK_LIMIT", 2):
+            self.assertIsNone(self.find())
+            self.assertIn("at most 2 refs", prov.not_on_a_ref_message(self.REPO, self.SHA))
+        self.assertEqual(self.compare_hits(), 2)
+
+    def test_the_listing_page_cap_holds_and_a_third_page_is_never_asked_for(self) -> None:
+        # Kills: an unbounded `while` over pages.
+        names = tuple(f"b{i}" for i in range(5))
+        register_gh_refs(self.server, self.REPO, branches=names, page_size=2)
+        for ref in ("main",) + names:
+            self.compare(ref, "diverged")
+        requested = []
+        real = prov.urllib.request.urlopen
+
+        def spy(req, *a, **kw):
+            requested.append(req.full_url)
+            return real(req, *a, **kw)
+
+        with mock.patch.object(prov, "GH_REF_PAGE_SIZE", 2), mock.patch.object(prov, "GH_REF_LIST_MAX_PAGES", 2), \
+                mock.patch.object(prov.urllib.request, "urlopen", spy):
+            self.assertIsNone(self.find())
+        base = f"{self.server.base_url}/repos/{self.REPO}/branches?per_page=2"
+        self.assertIn(base + "&page=2", requested)
+        self.assertNotIn(base + "&page=3", requested)
+        self.assertEqual(self.compare_hits(), 5)  # main plus the four branches of the two pages read
+
+    def test_a_failing_second_listing_page_raises(self) -> None:
+        names = tuple(f"b{i}" for i in range(4))
+        register_gh_refs(self.server, self.REPO, branches=names, page_size=2)
+        del self.server.routes[f"/repos/{self.REPO}/branches?per_page=2&page=2"]
+        with mock.patch.object(prov, "GH_REF_PAGE_SIZE", 2):
+            with self.assertRaises(prov.ProvenanceError):
+                self.find()
+
+    # -- item 2: one time budget over the whole check ---------------------------------
+
+    def test_the_budget_is_120_seconds(self) -> None:
+        self.assertEqual(prov.GH_REF_CHECK_BUDGET_S, 120)
+
+    def test_the_check_stops_when_the_budget_is_spent(self) -> None:
+        # Kills: no deadline (every ref compared, however long GitHub takes).
+        clock = self.fake_clock()
+        names = ("main", "b1", "b2", "b3", "b4")
+        register_gh_refs(self.server, self.REPO, branches=names)
+        for ref in names:
+            self.compare(ref, "diverged", after=lambda: clock.__setitem__(0, clock[0] + 50.0))
+        with self.assertRaises(prov.ProvenanceError) as ctx:
+            self.find()
+        self.assertIn("120 s", str(ctx.exception))
+        self.assertEqual(self.compare_hits(), 3)  # t=50, 100, 150: the fourth is refused before it is sent
+
+    def test_each_request_is_bounded_by_what_is_left_of_the_budget(self) -> None:
+        # Kills: handing every request the full per-request timeout whatever has been spent.
+        clock = self.fake_clock()
+        register_gh_refs(self.server, self.REPO)
+        self.serve(f"/repos/{self.REPO}", body={"default_branch": "main"}, after=lambda: clock.__setitem__(0, 100.0))
+        self.compare("main", "behind")
+        real = prov.urllib.request.urlopen
+        with mock.patch.object(prov.urllib.request, "urlopen", wraps=real) as spy:
+            self.assertEqual(self.find(timeout=30), "main")
+        timeouts = [c.kwargs["timeout"] for c in spy.call_args_list]
+        self.assertEqual(timeouts[0], 30)
+        self.assertAlmostEqual(timeouts[1], 20.0, delta=0.001)
+
+    def test_a_retry_wait_that_would_pass_the_deadline_is_not_slept(self) -> None:
+        # Kills: sleeping the Retry-After and only then noticing the budget is gone.
+        self.fake_clock()
+        self.serve(f"/repos/{self.REPO}", 503, {}, headers={"Retry-After": "30"})
+        with self.assertRaises(prov.ProvenanceError) as ctx:
+            self.find(budget_s=20)
+        self.assertIn("20 s", str(ctx.exception))
+        self.assertEqual(self.sleeps, [])
+        self.assertEqual(self.hits[f"/repos/{self.REPO}"], 1)
+
+    def test_without_a_deadline_the_http_helper_is_unchanged(self) -> None:
+        # Every other caller passes no deadline: urlopen gets no timeout, as before.
+        self.serve("/plain", body={"ok": 1})
+        real = prov.urllib.request.urlopen
+        with mock.patch.object(prov.urllib.request, "urlopen", wraps=real) as spy:
+            self.assertEqual(prov._http_get_json(f"{self.server.base_url}/plain", {}), {"ok": 1})
+        self.assertNotIn("timeout", spy.call_args.kwargs)
+
+    def test_the_docs_state_the_budget_and_the_ceiling_and_do_not_claim_the_ref_is_recorded(self) -> None:
+        # Kills: the doc claiming the ref "is recorded on the entry" (jdzm item 5; nothing stores it), or
+        # leaving the budget and the ceiling unstated.
+        text = " ".join((prov.REPO_ROOT / "docs" / "MODEL_PROVENANCE.md").read_text().split())
+        self.assertNotIn("branch or tag of it (recorded on the entry", text)
+        self.assertIn("checked, not recorded", text)
+        self.assertIn("120 seconds", text)
+        self.assertIn("at most 200 compares", text)
+        self.assertIn("100 refs a page", text)
+
+    # -- item 2: existing overlay entries (add-runtime) are unaffected ------------------
+
+    def test_every_overlay_head_sha_of_a_copy_of_the_real_manifest_resolves_to_main_in_one_compare(self) -> None:
+        # All four recorded head_shas are on main. Behaviour for them must not change: the default branch is
+        # compared first, one compare each, with the timeout add-runtime now passes.
+        with tempfile.TemporaryDirectory() as td:
+            copy_path = Path(td) / "MANIFEST.json"
+            shutil.copyfile(prov.DEFAULT_MANIFEST_PATH, copy_path)
+            overlays = [a["overlay"] for a in prov.load_manifest(str(copy_path))["artifacts"] if a.get("overlay")]
+        self.assertGreaterEqual(len(overlays), 4)
+        for overlay in overlays:
+            with self.subTest(run=overlay["run_id"]):
+                self.server.routes.clear()
+                self.hits.clear()
+                sha = overlay["head_sha"]
+                others = tuple(f"a{i:02d}" for i in range(50))  # listed before `main`: only the default-first rule puts main first
+                register_gh_refs(self.server, self.REPO, branches=others + ("main",), tags=("v1",))
+                for ref in others:
+                    self.serve(f"/repos/{self.REPO}/compare/{ref}...{sha}?per_page=1", body={"status": "diverged"})
+                self.serve(f"/repos/{self.REPO}/compare/main...{sha}?per_page=1", body={"status": "behind"})
+                found = prov.find_gh_ref_containing(
+                    self.server.base_url, self.REPO, sha, {}, timeout=prov.GH_COMMIT_TIMEOUT_S
+                )
+                self.assertEqual(found, "main")
+                self.assertEqual(self.compare_hits(), 1)
+
+
 @unittest.skipIf(
     sys.version_info < (3, 11),
     "add-source-build reads rust-toolchain.toml with tomllib (3.11+); the 3.12 CI leg runs these",
@@ -5385,10 +5792,34 @@ class SourceBuildTests(SourceBuildFixture, ProvenanceTestCase):
     # alone accepts a commit pushed only to another fork.
 
     def test_commit_that_exists_only_in_another_fork_refused(self) -> None:
-        # The commit lookup answers 200 (fork network), every compare against this repo's refs 404s.
-        del self.server.routes[f"/repos/{self.REPO}/compare/main...{self.commit}?per_page=1"]
+        # The commit lookup answers 200 (fork network); GitHub answers every compare against this repo's
+        # refs 200 `ahead` (the fork's commit descends from them), not a 404.
+        register_gh_refs(self.server, self.REPO, default_branch="main", branches=("main", "feature/x"), tags=("v1",))
+        for ref in ("main", "feature/x", "v1"):
+            register_gh_compare(self.server, self.REPO, ref, self.commit, "ahead")
         text = self.assertRefuses("branch or tag")
         self.assertIn(self.commit, text)
+
+    def test_a_compare_that_is_forbidden_is_refused_with_the_api_error_not_as_unreachable(self) -> None:
+        # Kills: any compare error read as "does not contain" (jdzm item 1).
+        self.server.routes[f"/repos/{self.REPO}/compare/main...{self.commit}?per_page=1"] = (
+            lambda: Response(403, {}, b'{"message": "API rate limit exceeded"}')
+        )
+        text = self.assertRefuses("403")
+        self.assertIn("GitHub has no usable answer for the refs", text)
+        self.assertNotIn("not reachable", text)
+
+    def test_the_ref_check_has_a_time_budget_and_the_refusal_states_it(self) -> None:
+        # Kills: no deadline across the check (jdzm item 2). Each compare "takes" 50 s on a fake clock.
+        clock = [0.0]
+        register_gh_refs(self.server, self.REPO, branches=("main", "b1", "b2", "b3"))
+        for ref in ("main", "b1", "b2", "b3"):
+            self.server.routes[f"/repos/{self.REPO}/compare/{ref}...{self.commit}?per_page=1"] = (
+                lambda: (clock.__setitem__(0, clock[0] + 50.0), Response(200, {}, b'{"status": "diverged"}'))[1]
+            )
+        with mock.patch.object(prov, "_monotonic", lambda: clock[0]):
+            text = self.assertRefuses("120 s")
+        self.assertIn("GitHub has no usable answer for the refs", text)
 
     def test_commit_diverged_from_every_ref_refused(self) -> None:
         register_gh_compare(self.server, self.REPO, "main", self.commit, "diverged")
@@ -5422,7 +5853,7 @@ class SourceBuildTests(SourceBuildFixture, ProvenanceTestCase):
         register_gh_compare(self.server, self.REPO, "b2", self.commit, "behind")
         with mock.patch.object(prov, "GH_REF_CHECK_LIMIT", 2):
             text = self.assertRefuses("branch or tag")
-        self.assertIn("first 2", text)
+        self.assertIn("at most 2 refs", text)
 
     def test_ref_listing_failing_refused_not_accepted(self) -> None:
         del self.server.routes[f"/repos/{self.REPO}/branches?per_page=100"]

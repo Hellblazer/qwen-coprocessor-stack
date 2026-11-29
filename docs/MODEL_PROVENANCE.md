@@ -159,9 +159,12 @@ the official zip; `--patch` not found on disk.
 successful run of the right repo/workflow": the run must have `conclusion:
 success` on workflow path `.github/workflows/llama-vulkan-patched.yml`; its
 `head_sha` must resolve as a real commit on `--overlay-repo` and be reachable
-from a branch or tag of it (recorded on the entry; GitHub also answers for a
-commit that exists only in another fork of the network, so the lookup alone is
-not enough); the run's artifact list must contain one named
+from a branch or tag of it (checked, not recorded: the entry stores `head_sha`
+and not the ref that held it; GitHub also answers for a commit that exists only
+in another fork of the network, so the lookup alone is not enough; the check has
+the same bounds as the one in `add-source-build` step 15, and a 403, a 429 or a
+5xx or a timeout there is a refusal that names the API error, never "not
+reachable"); the run's artifact list must contain one named
 `--overlay-artifact` (default `ggml-vulkan-<tag>-patched`) that is not
 expired; and that artifact's zip, downloaded via the GitHub API, must contain
 `ggml-vulkan.dll` and `PATCHED-BUILD.txt` matching the local `--overlay-dir`
@@ -274,7 +277,8 @@ one to 500 characters with something other than whitespace in it and no
 control, bidi, zero-width or line-break character, a newline included), or
 `reproduced_on` is not the records' distinct hosts in the order they first
 appear; `verified_on` holds anything but `mac` (the binary is a laptop one: a
-`box` entry would let `check-path --host box` serve it). Only documented keys are allowed: on the
+`box` entry would let `check-path --host box` serve it; `verify --host box`
+prints `REFUSED` for a self-built entry, appends nothing and exits 2). Only documented keys are allowed: on the
 entry (`id kind status source format trust_tier build files verified_on
 verified_at notes`), on `source` (`host repo revision`) and on `files[0]`
 (`path sha256 size`). So `local_path`, `hf_security`, `source.url`,
@@ -398,12 +402,20 @@ a refusal that needs the network comes last:
     seconds, and the commit is reachable from a branch or tag of `<repo>` itself.
     The lookup alone also resolves a commit that exists only in another fork of
     the repo's network, so the command then compares the commit against the
-    default branch, the other branches and the tags (the first page of each
-    listing, at most 50 compares, `compare/<ref>...<commit>` with status
-    `identical` or `behind`). A timeout, a reset, a 200 whose body is not JSON, a
-    cut-short response, a failed ref listing and a commit on no ref are refusals,
-    not tracebacks. The overlay path makes the same two checks on a run's
-    `head_sha`.
+    default branch, the other branches and the tags (each listing read 100 refs a
+    page, at most 5 pages; at most 200 compares, `compare/<ref>...<commit>` with
+    status `identical` or `behind`). Only a 404 compare counts as "does not
+    contain" (GitHub answers `ahead` or `diverged` for a commit that is not on the
+    ref); any other HTTP error, a 403 rate limit or a 429 or 5xx after the
+    retries included, is a refusal that names the status. The whole ref check has
+    one time budget of 120 seconds (listings, compares and retry waits; each
+    request is also capped at 30 seconds, and a retry wait that would pass the
+    deadline is not slept), so the step takes at most about 150 seconds with the
+    commit lookup before it. A timeout, a reset, a 200 whose body is not JSON, a
+    cut-short response, a failed ref listing, an exhausted budget and a commit on
+    no ref are refusals, not tracebacks. A commit past the 200th ref is refused
+    and the refusal says so. The overlay path makes the same two checks on a
+    run's `head_sha`, with the same timeouts and budget.
 16. The manifest read again just before the write is the one read at the start.
     The lookups in step 15 can take a while; if another writer changed the file
     meanwhile, nothing is written and the other change stays.
