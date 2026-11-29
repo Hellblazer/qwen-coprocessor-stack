@@ -840,6 +840,63 @@ tools directly from your own application.
 
 ---
 
+## Recipe: the inkling-mac slot (off by default)
+
+`scripts/ops/keepalive-mac.sh` can hold a fourth Mac server next to vision-mac,
+reason-mac and coder-mac: `inkling-mac` on `:8086`, Inkling-2-Mini Q4_K_M served
+by the self-built erisinky engine (`inkling serve-openai`, RDR-017). It is **off
+by default**: with `INKLING_ENABLED` unset or `0` the keepalive never probes
+`:8086`, never looks for an inkling process and never reaps one. Nothing about
+it changes the other slots.
+
+Turn it on only when all of these hold:
+
+1. `models/MANIFEST.json` has a verified `erisinky@<commit12>` entry (from
+   `provenance.py add-source-build`), and the binary sits at its install path,
+   `~/.qwen-coprocessor-stack/runtimes/erisinky-<binsha12>/inkling` (the first 12
+   hex of the binary's own sha256, not the commit).
+2. `INKLING_MANIFEST_ID` in the plist's `EnvironmentVariables` names that entry.
+   The default, `erisinky@unset`, matches nothing: an enabled slot with no entry
+   logs `REFUSING to launch inkling-mac` once and spawns nothing.
+3. `INKLING_ENABLED=1` is set in the same dictionary, and the keepalive is
+   reloaded through `launchctl` (never by running the script by hand: it reaps
+   MLX servers at start).
+
+What the slot does:
+
+- **Gate before every spawn.** The binary is hashed against the manifest
+  (`check-path --verify-sha256`, so a same-size changed byte is refused), the GGUF
+  is checked by manifested size only (never hashed at spawn), and both must pass.
+  A missing file, a wrong size, a changed byte or an unknown id logs `REFUSING`
+  and leaves the slot down. `QWEN_PROVENANCE_ENFORCE=0` logs `PROVENANCE BYPASS`
+  and launches anyway, but not when there is no binary or GGUF to run, or the
+  binary is outside an `erisinky-<hex>/` directory (the pattern could not see it).
+- **One engine at a time.** While any other `inkling` engine process runs (a CLI
+  run, a bench out of a build tree) the slot refuses with `REFUSING ... another
+  inkling engine is running (pid N)`.
+- **Reap and adopt by one pattern.** The slot's processes are found by
+  `.*/erisinky-[0-9a-f]+/inkling serve-openai .*--port 8086( |$)`: any install
+  directory, port 8086 only. A server that outlived the previous keepalive is
+  adopted, serving or still loading (`/health` 200 or 503), when the pattern
+  recognises its process; a shutdown reaps it.
+- **Memory floor.** A respawn is deferred, with a log line, while reclaimable
+  RAM is under `INKLING_MIN_FREE_GB` (default 27: 16.3 weights, 4 parked-context
+  cap, 1.6 prefill scratch, 4 KV at 128K, 0.5 checkpoints).
+- **Ready** means `/health` answers, and, until the first success after a spawn,
+  a one-token completion too.
+- **Off switch.** `touch ~/.qwen-coprocessor-stack/inkling-mac.off` stops it
+  within one tick and holds it down; `rm` starts it again.
+
+Settings: `INKLING_ENABLED` (0), `INKLING_MANIFEST_ID`, `INKLING_EFFORT` (0.9),
+`INKLING_MIN_FREE_GB` (27), `INKLING_BIN` (the install path of the manifest
+entry; an override must still sit in an `erisinky-<hex>/` directory). The server
+log is `~/.qwen-coprocessor-stack/logs/inkling-mac.log`. The backend entry for
+`config.json` is a separate change (RDR-017 item 3).
+
+Tests (offline, no server started): `bash scripts/ops/tests/test-keepalive-mac-inkling.sh`.
+
+---
+
 ## Troubleshooting
 
 Start with `/qwen-stack:status` — it shows process state, build freshness,

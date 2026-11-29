@@ -4,6 +4,7 @@
 #   - vision-mac  (:8083, Qwen2.5-VL-7B  via mlx_vlm)  — MLX, mlx-venv
 #   - reason-mac  (:8084, Qwen3.6-35B-A3B via mlx_lm)  — MLX, mlx-venv (off by default)
 #   - coder-mac   (:8085, Qwen3-Coder-Next 4-bit via mlx_lm) — MLX, mlx-venv, ~45 GB resident
+#   - inkling-mac (:8086, Inkling-2-Mini Q4_K_M via erisinky `inkling serve-openai`) — OFF by default (RDR-017)
 #   - embed-local (:8081, bge-m3)                      — llama.cpp, via start-embed-server.sh
 #   - rerank-local(:8082, bge-reranker-v2-m3)          — llama.cpp, via start-rerank-server.sh
 # Local processes (no SSH). Run under launchd (KeepAlive) so it survives logout.
@@ -40,14 +41,35 @@ CODER_MIN_FREE_GB="${CODER_MIN_FREE_GB:-50}"    # MIN_FREE_GB is sized for the 4
 CODER_PAT='mlx_lm\.server.*--port 8085( |$)'
 REASON_PAT='mlx_lm\.server.*--port 8084( |$)'  # port-specific and end-anchored: both are mlx_lm.server, a bare pattern makes each reap the other, and an open-ended one takes a bench on :80850 too
 VISION_PAT='mlx_vlm\.server.*--port 8083( |$)'  # same reason: a bare mlx_vlm.server pattern reaped any second mlx_vlm.server (a bench, a trial model) as a vision-mac duplicate
+# inkling-mac (RDR-017 P2, bead gj36.3.7): Inkling-2-Mini Q4_K_M served by the self-built erisinky
+# engine (`inkling serve-openai`), one engine at a time. OFF by default: INKLING_ENABLED=1 in the plist's
+# environment turns it on, and only after INKLING_MANIFEST_ID names a verified erisinky@<commit12> entry
+# in models/MANIFEST.json (the default id matches none, so an enabled slot refuses and logs REFUSING).
+# The binary is served from its install copy runtimes/erisinky-<binsha12>/inkling (the hash of the binary,
+# not the commit), which INKLING_PAT keys on; an INKLING_BIN override must live in such a directory too.
+INKLING_ENABLED="${INKLING_ENABLED:-0}"
+INKLING_OFF_FILE="$HOME/.qwen-coprocessor-stack/inkling-mac.off"  # touch = stop and hold inkling-mac down within one tick; rm = start it again
+INKLING_EFFORT="${INKLING_EFFORT:-0.9}"
+INKLING_MIN_FREE_GB="${INKLING_MIN_FREE_GB:-27}"  # 16.3 weights + 4 parked-context cap + 1.6 prefill scratch + 4 KV at 128K + 0.49 live checkpoints = 26.4, rounded up (gj36.3.1 reviews)
+INKLING_MANIFEST_ID="${INKLING_MANIFEST_ID:-erisinky@unset}"
+INKLING_BIN="${INKLING_BIN:-}"   # empty = the install path of INKLING_MANIFEST_ID, derived from the manifest at each gate
+INKLING_RUNTIMES_DIR="$HOME/.qwen-coprocessor-stack/runtimes"
+INKLING_GGUF_ID="inkling-2-mini-gguf@23c938b0"
+INKLING_GGUF="$HF_HOME/provenance/lmstudio-community__Inkling-2-Mini-GGUF/23c938b028945d4b0fa9f71fb603b5cd1a683e71/Inkling-2-Mini-Q4_K_M.gguf"
+INKLING_CTX=131072
+INKLING_PAT='.*/erisinky-[0-9a-f]+/inkling serve-openai .*--port 8086( |$)'  # any install dir (hex), port 8086 only, end-anchored: spares :80861, :8085 and a build tree's own binary (dogv S6)
 PROBE_FAILS_MAX="${PROBE_FAILS_MAX:-3}"   # failed probes in a row before a server that still holds its port is reaped
 PROV="$REPO_ROOT/scripts/ops/provenance/provenance.py"
+PROV_MANIFEST="${PROV_MANIFEST:-$REPO_ROOT/models/MANIFEST.json}"   # inkling's gate passes it to provenance.py (a test points it at a temp manifest)
+PROV_PY_TIMEOUT="${QWEN_PROV_PY_TIMEOUT:-20}"   # per-$PYTHON wall-clock bound in the inkling gate (bead b1y)
 PYTHON=$(command -v /opt/homebrew/bin/python3 2>/dev/null || command -v python3 2>/dev/null || echo python3)
 PROVENANCE_ENFORCE=${QWEN_PROVENANCE_ENFORCE:-1}
 VISION_PID=0; REASON_PID=0; CODER_PID=0
 VISION_DEADLINE=0; REASON_DEADLINE=0; CODER_DEADLINE=0  # epoch when each in-flight load's budget expires (0 = not loading)
 CODER_REFUSED=0; PROV_REASON=""
 CODER_READY=0; CODER_STARTS=0; CODER_NEXT_START=0
+INKLING_PID=0; INKLING_DEADLINE=0; INKLING_REFUSED=""; INKLING_EXE=""
+INKLING_READY=0; INKLING_STARTS=0; INKLING_NEXT_START=0
 up()  { curl -s --max-time 5 "http://localhost:$1/v1/models" 2>/dev/null | grep -q '"object"'; }
 uph() { curl -sf --max-time 5 "http://localhost:$1/health" 2>/dev/null | grep -q 'ok'; }  # llama.cpp embed/rerank expose /health, not a model list
 log() { echo "$(date '+%H:%M:%S') $*"; }
@@ -241,6 +263,175 @@ start_coder() {
   CODER_DEADLINE=$(( $(date +%s) + LOAD_BUDGET ))
   log "coder-mac spawned (pid $CODER_PID); load budget ${LOAD_BUDGET}s"
 }
+# inkling-mac. Same shape as coder-mac, plus: a hash check on the binary, one engine at a time, and a
+# wall-clock bound on every interpreter call (bead b1y: a TCC-blocked python otherwise hangs the whole loop).
+# /usr/bin/perl's alarm survives the exec; `timeout` is Homebrew coreutils and is not on launchd's PATH.
+# py_bounded: "$PYTHON" "$@" bounded by PROV_PY_TIMEOUT s; python's own status, or 124.
+py_bounded(){
+  local rc
+  /usr/bin/perl -e 'alarm shift; exec @ARGV; exit 127' "$PROV_PY_TIMEOUT" "$PYTHON" "$@"
+  rc=$?
+  [ "$rc" -eq 142 ] && rc=124
+  return "$rc"
+}
+# inkling_prov_timeout: $1 = step name; sets PROV_REASON.
+inkling_prov_timeout(){
+  PROV_REASON="$1 timed out after ${PROV_PY_TIMEOUT}s — $PYTHON is probably blocked by macOS TCC (grant Full Disk Access to Homebrew's Python.app; see CLAUDE.md Mac/MLX TCC note)"
+}
+# Sets INKLING_EXE: INKLING_BIN, or the install path of INKLING_MANIFEST_ID, which is
+# runtimes/erisinky-<first 12 hex of the binary's sha256>/inkling (self_built_install_dir_name in provenance.py).
+inkling_resolve_bin(){
+  local out rc
+  INKLING_EXE="$INKLING_BIN"
+  [ -n "$INKLING_EXE" ] && return 0
+  out=$(py_bounded -c 'import json, sys
+manifest, wanted, runtimes = sys.argv[1:4]
+entry = next((a for a in json.load(open(manifest))["artifacts"] if a.get("id") == wanted), None)
+if entry is None:
+    sys.exit("no manifest entry with id " + wanted)
+print(runtimes + "/erisinky-" + entry["files"][0]["sha256"][:12].lower() + "/inkling")' \
+    "$PROV_MANIFEST" "$INKLING_MANIFEST_ID" "$INKLING_RUNTIMES_DIR" 2>"$LOGDIR/inkling-mac-prov.err")
+  rc=$?
+  if [ "$rc" -eq 124 ]; then inkling_prov_timeout "install-path lookup"; return 1; fi
+  if [ "$rc" -ne 0 ] || [ -z "$out" ]; then
+    PROV_REASON="no install path for $INKLING_MANIFEST_ID: $(tail -n 1 "$LOGDIR/inkling-mac-prov.err" 2>/dev/null)"
+    return 1
+  fi
+  INKLING_EXE="$out"
+}
+# The install path must be .../erisinky-<hex>/inkling, the shape INKLING_PAT keys on: a server started from
+# anywhere else could be neither seen nor reaped by this script.
+inkling_exe_shape_ok(){
+  printf '%s' "$INKLING_EXE" | grep -Eq '/erisinky-[0-9a-f]+/inkling$'
+}
+# RDR-016 gate for inkling-mac: the binary is a file of INKLING_MANIFEST_ID and hashes to its manifested
+# sha256 (small, so it is hashed at every spawn); the GGUF is a file of INKLING_GGUF_ID at its manifested
+# size (never hashed here: 17 GB). The count of 2 is the non-vacuity assert, as in coder_prov_ok.
+inkling_prov_ok(){
+  local n=0 sz rc
+  PROV_REASON=""
+  inkling_resolve_bin || return 1
+  inkling_exe_shape_ok \
+    || { PROV_REASON="$INKLING_EXE is not under an erisinky-<hex>/ install directory (INKLING_PAT could not see the server)"; return 1; }
+  [ -f "$INKLING_EXE" ] || { PROV_REASON="missing $INKLING_EXE"; return 1; }
+  py_bounded "$PROV" check-path "$INKLING_EXE" --manifest "$PROV_MANIFEST" --host mac --id "$INKLING_MANIFEST_ID" --verify-sha256 \
+    >/dev/null 2>"$LOGDIR/inkling-mac-prov.err"
+  rc=$?
+  [ "$rc" -eq 124 ] && { inkling_prov_timeout "binary check"; return 1; }
+  [ "$rc" -eq 0 ] || { PROV_REASON="$(basename "$INKLING_EXE"): $(tail -n 1 "$LOGDIR/inkling-mac-prov.err" 2>/dev/null)"; return 1; }
+  n=$((n+1))
+  [ -f "$INKLING_GGUF" ] || { PROV_REASON="missing $INKLING_GGUF"; return 1; }
+  sz=$(wc -c < "$INKLING_GGUF" | tr -d ' ')
+  py_bounded "$PROV" check-path "$INKLING_GGUF" --manifest "$PROV_MANIFEST" --host mac --id "$INKLING_GGUF_ID" --size "$sz" \
+    >/dev/null 2>"$LOGDIR/inkling-mac-prov.err"
+  rc=$?
+  [ "$rc" -eq 124 ] && { inkling_prov_timeout "GGUF check"; return 1; }
+  [ "$rc" -eq 0 ] || { PROV_REASON="$(basename "$INKLING_GGUF"): $(tail -n 1 "$LOGDIR/inkling-mac-prov.err" 2>/dev/null)"; return 1; }
+  n=$((n+1))
+  [ "$n" -eq 2 ] || { PROV_REASON="$n of 2 inkling-mac files checked"; return 1; }
+}
+# One engine at a time: the pid of the first `inkling` engine process that is not this slot's server,
+# or nothing. Matches the executable (the first word of the command line ends in /inkling), so it spares
+# this script, an editor with the path open and the erisinky checkout; a CLI run or a bench does match.
+inkling_other_engine(){
+  local all ours p
+  all=$(pgrep -f '^([^ ]*/)?inkling( |$)' 2>/dev/null) || return 0
+  ours=" $(pgrep -f "$INKLING_PAT" 2>/dev/null | tr '\n' ' ') "
+  for p in $all; do
+    case "$ours" in *" $p "*) ;; *) echo "$p"; return 0 ;; esac
+  done
+}
+# inkling_refuse <kind> <reason>: logs a refusal once per streak of the same kind (gate, engine), not per
+# reason: a gate reason carries the provenance tool's timestamp and would never dedupe.
+inkling_refuse(){
+  [ "$INKLING_REFUSED" = "$1" ] || log "REFUSING to launch inkling-mac — $2"
+  INKLING_REFUSED="$1"
+}
+# inkling-mac readiness, the coder_up pattern: /health answers 503 until the model has loaded, and until
+# the first success after a spawn the probe also needs a one-token completion. After that /health alone,
+# since a completion queues behind a long prefill and would read as a dead server.
+inkling_up(){
+  uph 8086 || return 1
+  [ "$INKLING_READY" = 1 ] && return 0
+  curl -sf --max-time 30 http://localhost:8086/v1/chat/completions -H 'Content-Type: application/json' \
+    -d '{"model":"inkling","messages":[{"role":"user","content":"ok"}],"max_tokens":1}' 2>/dev/null \
+    | grep -q '"choices"' || return 1
+  INKLING_READY=1; INKLING_STARTS=0; INKLING_NEXT_START=0
+}
+start_inkling(){
+  local other
+  if ! inkling_prov_ok; then
+    if [ "$PROVENANCE_ENFORCE" = 0 ]; then
+      if [ -x "$INKLING_EXE" ] && [ -f "$INKLING_GGUF" ] && inkling_exe_shape_ok; then
+        log "PROVENANCE BYPASS (QWEN_PROVENANCE_ENFORCE=0): $PROV_REASON — launching inkling-mac anyway"
+      else
+        inkling_refuse gate "$PROV_REASON (QWEN_PROVENANCE_ENFORCE=0 cannot launch what is not there, or a server INKLING_PAT could not see or reap)"; return 0
+      fi
+    else
+      inkling_refuse gate "$PROV_REASON (fix the manifest: /qwen-stack:provenance; or QWEN_PROVENANCE_ENFORCE=0 to bypass, logged)"; return 0
+    fi
+  fi
+  other=$(inkling_other_engine)
+  if [ -n "$other" ]; then
+    inkling_refuse engine "another inkling engine is running (pid $other)"; return 0
+  fi
+  INKLING_REFUSED=""
+  # Spawn backoff, 20 s doubling to 10 min, as for coder-mac: a server that dies at load must not
+  # reread 17 GB every tick. inkling_up clears it on the first good completion.
+  [ "$(date +%s)" -lt "$INKLING_NEXT_START" ] && return 0
+  INKLING_STARTS=$((INKLING_STARTS + 1))
+  INKLING_NEXT_START=$(( $(date +%s) + 20 * (2 ** (INKLING_STARTS > 6 ? 5 : INKLING_STARTS - 1)) ))
+  INKLING_READY=0
+  log "starting inkling-mac (:8086, $INKLING_MANIFEST_ID, effort $INKLING_EFFORT)"
+  reap_pat "$INKLING_PAT" inkling-mac
+  "$INKLING_EXE" serve-openai -m "$INKLING_GGUF" -c "$INKLING_CTX" --effort "$INKLING_EFFORT" --port 8086 --host 127.0.0.1 \
+    >> "$LOGDIR/inkling-mac.log" 2>&1 & INKLING_PID=$!   # append: a load crash's output must survive the respawn
+  INKLING_DEADLINE=$(( $(date +%s) + LOAD_BUDGET ))
+  log "inkling-mac spawned (pid $INKLING_PID); load budget ${LOAD_BUDGET}s"
+}
+# One loop tick for inkling-mac. With INKLING_ENABLED=0 nothing here runs: no probe, no pgrep, no reap.
+inkling_tick(){
+  [ "$INKLING_ENABLED" = 1 ] || return 0
+  if [ -e "$INKLING_OFF_FILE" ]; then
+    if pgrep -f "$INKLING_PAT" >/dev/null 2>&1; then
+      log "inkling-mac switched off ($INKLING_OFF_FILE present) — stopping"
+      reap_pat "$INKLING_PAT" inkling-mac; INKLING_PID=0; INKLING_DEADLINE=0
+    fi
+  else
+    guard_single "$INKLING_PAT" 8086 inkling-mac
+    ensure_mlx 8086 inkling-mac INKLING_PID INKLING_DEADLINE start_inkling "$INKLING_MIN_FREE_GB" inkling_up
+  fi
+}
+# inkling_health_code: the HTTP status of /health (200 serving, 503 loading), 000 when nothing answers.
+inkling_health_code(){
+  curl -s -o /dev/null --max-time 5 -w '%{http_code}' http://localhost:8086/health 2>/dev/null
+}
+# A server that outlived the previous keepalive may be mid-request, where the readiness completion
+# cannot answer, or still loading (/health answers 503 until the model is in): a restart mid-load must
+# not leave it untracked, because the probe-failure streak would then reap it. Adopt it with a fresh load
+# budget, as coder-mac does through /v1/models. Only when the process listening on :8086 is one INKLING_PAT
+# recognises: some other server on that port is not ours to track.
+inkling_adopt(){
+  local listener code
+  [ "$INKLING_ENABLED" = 1 ] || return 0
+  listener=$(lsof -tiTCP:8086 -sTCP:LISTEN 2>/dev/null | head -1)
+  [ -n "$listener" ] || return 0
+  case " $(pgrep -f "$INKLING_PAT" 2>/dev/null | tr '\n' ' ') " in
+    *" $listener "*) ;;
+    *) log "something other than inkling-mac holds :8086 (listener $listener) — not adopting"; return 0 ;;
+  esac
+  code=$(inkling_health_code)
+  case "$code" in
+    200) log "inkling-mac already serving (pid $listener) — adopting; readiness budget ${LOAD_BUDGET}s" ;;
+    503) log "inkling-mac already loading (pid $listener, /health 503) — adopting; load budget ${LOAD_BUDGET}s" ;;
+    *)   log "inkling-mac listener $listener answers /health with ${code:-nothing} — not adopting"; return 0 ;;
+  esac
+  INKLING_PID=$listener
+  INKLING_DEADLINE=$(( $(date +%s) + LOAD_BUDGET ))
+}
+inkling_shutdown(){
+  if [ "$INKLING_ENABLED" = 1 ]; then reap_pat "$INKLING_PAT" inkling-mac; fi
+}
 # embed-local / rerank-local are llama.cpp servers driven by their own start scripts,
 # which self-background, write a pidfile under $REPO_ROOT/logs, wait for /health, and are
 # idempotent (a running instance is detected by probing the port — NOT by the pidfile, whose
@@ -272,8 +463,8 @@ ensure_http() {
     log "$label FAILED to come up on :$port (attempt $fails; retry in ${backoff}s; see $logf)"
   fi
 }
-trap 'log "shutdown; killing servers"; reap_pat "$VISION_PAT" vision-mac; reap_pat "$REASON_PAT" reason-mac; reap_pat "$CODER_PAT" coder-mac; kpidfile "$REPO_ROOT/logs/llama-embed.pid"; kpidfile "$REPO_ROOT/logs/llama-rerank.pid"; exit 0' TERM INT
-log "mac keepalive started (pid $$) — vision-mac + embed-local + rerank-local (reason-mac enabled=$REASON_ENABLED, coder-mac enabled=$CODER_ENABLED)"
+trap 'log "shutdown; killing servers"; reap_pat "$VISION_PAT" vision-mac; reap_pat "$REASON_PAT" reason-mac; reap_pat "$CODER_PAT" coder-mac; inkling_shutdown; kpidfile "$REPO_ROOT/logs/llama-embed.pid"; kpidfile "$REPO_ROOT/logs/llama-rerank.pid"; exit 0' TERM INT
+log "mac keepalive started (pid $$) — vision-mac + embed-local + rerank-local (reason-mac enabled=$REASON_ENABLED, coder-mac enabled=$CODER_ENABLED, inkling-mac enabled=$INKLING_ENABLED)"
 # A coder that outlived the previous keepalive (it was killed, not TERMed) may be mid-request,
 # where the readiness completion cannot answer. Adopt it with a fresh load budget.
 if [ "$CODER_ENABLED" = 1 ] && up 8085; then
@@ -281,6 +472,7 @@ if [ "$CODER_ENABLED" = 1 ] && up 8085; then
   CODER_DEADLINE=$(( $(date +%s) + LOAD_BUDGET ))
   log "coder-mac already serving (pid $CODER_PID) — adopting; readiness budget ${LOAD_BUDGET}s"
 fi
+inkling_adopt
 while true; do
   # Backstop: prune duplicate MLX servers (keep the one serving its port) before the health
   # checks, so a stuck/orphaned instance can't keep failing `up` and stacking respawns.
@@ -302,7 +494,8 @@ while true; do
       ensure_mlx 8085 coder-mac CODER_PID CODER_DEADLINE start_coder "$CODER_MIN_FREE_GB" coder_up
     fi
   fi
-  ensure_http 8081 embed-local  "$REPO_ROOT/scripts/start-embed-server.sh"  embed-mac.log  EMBED_FAILS  EMBED_DUE
+  inkling_tick
+  ensure_http 8081 embed-local "$REPO_ROOT/scripts/start-embed-server.sh"  embed-mac.log  EMBED_FAILS  EMBED_DUE
   ensure_http 8082 rerank-local "$REPO_ROOT/scripts/start-rerank-server.sh" rerank-mac.log RERANK_FAILS RERANK_DUE
   sleep 20
 done
