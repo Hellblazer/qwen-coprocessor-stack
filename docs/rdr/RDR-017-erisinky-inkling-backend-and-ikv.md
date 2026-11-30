@@ -880,8 +880,9 @@ Arm A uses effort 0.9, the template default that
 `gajx` ran under, so the comparison with run-013 isolates the runtime. Arm B,
 at effort 0.1, runs whether or not A passed. Both arms run three repeats
 (Decision 5). Among the arms that pass G3a, the one with the lower median is the
-counting arm: its median is the one G3b, G3c and the pooling rule use, and the
-slot is served at its `--effort` after P3 (Sam, 2026-11-29, bead z33i). For
+counting arm: its median is the one G3b, G3c and the pooling rule use (Sam,
+2026-11-29, bead z33i). After P3 the slot is off, not pooled, and `INKLING_EFFORT` is
+back at 0.9 (Sam, 2026-11-29, "keep it off, close 4.7"). For
 each dispatch, record wall time, tool calls, prompt seconds, decode tok/s, peak
 context and rollbacks. Gates:
 
@@ -919,8 +920,7 @@ Closed on 2026-11-29, bead gj36.4 (children gj36.4.4 to gj36.4.9). Results:
 - Pooling (bead gj36.4.7, Decision 6): the battery met the rule's numbers, and Sam
   decided on 2026-11-29, "keep it off, close 4.7". inkling-mac is not pooled; it
   stays `pin_only`, was turned off after P3 with `inkling-mac.off`, and
-  `INKLING_EFFORT` was reset to 0.9. This replaces "the slot is served at its
-  `--effort` after P3" for the counting arm's effort (Decision 5).
+  `INKLING_EFFORT` was reset to 0.9 (Decision 5 and the P3 paragraph say the same).
 - Documentation (bead gj36.4.9): `docs/USER_GUIDE.md` has the slot, the off-file,
   the plist settings and the Full Disk Access note. The CLAUDE.md runbook
   paragraph is proposed to Sam and not applied.
@@ -1250,9 +1250,11 @@ recommendation the draft carried; his choice is recorded as given (Decisions 11 
 5. **Effort for agentic requests:** P3 arm A at 0.9 and arm B at 0.1, both
    with three repeats, whether or not A passes. Among the arms that pass G3a
    (9/9), the one with the lower median is the counting arm for G3b, G3c and the
-   pooling rule. After P3 the slot is served at that arm's `--effort`. (Sam,
-   2026-11-29, "Faster passing arm", bead z33i, residual FC2; this replaces "arm
-   B at 0.1 only if A passes, or once if A fails".)
+   pooling rule. After P3 the slot is off, not pooled, and `INKLING_EFFORT` is back
+   at 0.9 (Sam, 2026-11-29, "keep it off, close 4.7"); arm B's 0.1 was the
+   counting arm's effort for the gates only. (Sam, 2026-11-29, "Faster passing
+   arm", bead z33i, residual FC2; this replaces "arm B at 0.1 only if A passes,
+   or once if A fails".)
 6. **Pool policy after P3:** stays `pin_only` unless the battery is 9/9 at a
    counting-arm median (Decision 5) within 1.5x of Coder-Next MLX (about 47 s);
    then pooled with `roles: ["code"]`, and coexistence with coder-mac is decided
@@ -1307,4 +1309,4 @@ recommendation the draft carried; his choice is recorded as given (Decisions 11 
 - 2026-11-29: Amended (wording to match the P2 critique and its fixes, PR #180, bead gj36.3.9; Sam's standing grant 3 and his ask inkling-foreign-listener, option a). Sections changed: Status, Context (rust-toolchain), Bright line (scoped to what the keepalive launches and adopts; foreign listener alerted, not gated), item 2 (what `validate` and `check-path --verify-sha256` check, rustc pin, distinct remap targets), item 3 (foreign listener, ctime stale check, backend entry not yet written), Approach G2a (result: passed on `234938483af0`), G2b (one REFUSING line per cause, ctime).
 - 2026-11-29: Amended (P2 closed; Sam's standing grant 3). Sections changed: Status, Approach P2 (heading, results of G2b to G2f), Decision item 3 (`INKLING_ENABLED` default, backend entry written, memory figure), Consequences (G2f swap figure, reload and off-file facts). Bead gj36.3 and its children gj36.3.1 to gj36.3.17.
 - 2026-11-29: Amended (Sam's answers of 2026-11-29; standing grant 3 for the wording). Bead z33i (FC2, "Faster passing arm"): both P3 arms run three repeats, the faster passing arm is the counting arm for G3b, G3c and the pooling rule, and the slot is served at its `--effort`. Sections changed: Approach P3 (paragraph, G3a, G3b, G3c, pooling), Decisions 5, 6, 7. Bead gj36.5: P4 is designed now and built only after G3a and G3b pass (Deferred, Decision 10; gates unchanged). Bead gj36.4: inkling-mac stays serving after P3 (Consequences).
-- 2026-11-29: Amended (P3 closed; Sam's standing grant 3 for the wording, and his decision "keep it off, close 4.7"). Sections changed: Status, Decision item 3 (`INKLING_ENABLED` default wording), Approach P3 (heading, results of the battery, critique, SWE-bench and pooling), Consequences (inkling-mac off after P3, replacing "left serving"). Beads gj36.4 and gj36.4.4 to gj36.4.9.
+- 2026-11-29: Amended (P3 closed; Sam's standing grant 3 for the wording, and his decision "keep it off, close 4.7"). Sections changed: Status, Decision item 3 (`INKLING_ENABLED` default wording), Approach P3 (heading, results of the battery, critique, SWE-bench and pooling), Consequences (inkling-mac off after P3, replacing "left serving"), Approach P3 paragraph and Decision 5 ("served at the counting arm's `--effort` after P3" replaced by off, not pooled, `INKLING_EFFORT` back at 0.9; arm B's 0.1 was the counting arm's effort for the gates only). Beads gj36.4 and gj36.4.4 to gj36.4.9.
