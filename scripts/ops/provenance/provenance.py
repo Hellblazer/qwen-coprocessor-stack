@@ -3270,6 +3270,11 @@ def cmd_verify(args: argparse.Namespace) -> int:
         if entry.get("trust_tier") == "self-built" and host != "mac":
             # A self-built runtime is a laptop binary: validate refuses any verified_on but ["mac"], so
             # appending another host would write a manifest that fails its own validation (bead jdzm).
+            if select_all and not entry_id:
+                # --all on another host: self-built entries are laptop-only (RDR-017), so they are not part of
+                # that host's set. Noted per entry; not counted toward the exit code (bead 3nje).
+                print(f"skipped: self-built, host mac only: {entry['id']}")
+                continue
             print(f"REFUSED {entry['id']}: a self-built runtime is verified on mac only, not on {host!r}")
             overall_bad = True
             continue

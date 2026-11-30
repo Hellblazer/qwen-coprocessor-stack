@@ -5005,13 +5005,57 @@ class SelfBuiltSchemaTests(ProvenanceTestCase):
         saved = prov.load_manifest(manifest_path)["artifacts"]
         self.assertEqual(saved[0]["verified_on"], ["mac"])
         self.assertEqual(saved[0].get("verified_at"), entry.get("verified_at"))
-        self.assertIn("REFUSED", out.getvalue())
-        self.assertIn(entry["id"], out.getvalue())
-        self.assertEqual(rc, 2)
+        self.assertIn(f"skipped: self-built, host mac only: {entry['id']}", out.getvalue())
+        self.assertNotIn("REFUSED", out.getvalue())
+        self.assertNotIn(f"OK {entry['id']}", out.getvalue())
+        self.assertEqual(rc, 0)  # the skipped entry does not count toward the exit code
         self.assertIn("box", saved[1]["verified_on"])
         self.assertEqual(
             self.run_main(["validate", "--manifest", manifest_path, "--schema", str(prov.DEFAULT_SCHEMA_PATH)]), 0
         )
+
+    def test_verify_all_on_box_still_fails_on_a_real_problem_beside_a_skipped_self_built_entry(self) -> None:
+        # Kills: a skip that swallows the exit code of the other entries (a missing file is still exit 2).
+        entry = self.self_built_entry()
+        plain = self.origin_entry(files=[{"path": "f.gguf", "sha256": hashlib.sha256(b"x").hexdigest(), "size": 1}])
+        manifest_path = self.make_manifest_path()
+        Path(manifest_path).write_text(json.dumps({"schema_version": 1, "artifacts": [entry, plain]}))
+        with tempfile.TemporaryDirectory() as td:  # f.gguf absent from the box listing
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                rc = self.run_main(["verify", "--all", "--root", td, "--host", "box", "--manifest", manifest_path])
+        self.assertEqual(rc, 2)
+        self.assertIn("MISSING", out.getvalue())
+        self.assertIn("skipped: self-built, host mac only", out.getvalue())
+
+    def test_verify_all_on_box_with_only_a_self_built_entry_skips_and_exits_0(self) -> None:
+        entry = self.self_built_entry()
+        manifest_path = self.make_manifest_path()
+        Path(manifest_path).write_text(json.dumps({"schema_version": 1, "artifacts": [entry]}))
+        with tempfile.TemporaryDirectory() as td:
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                rc = self.run_main(["verify", "--all", "--root", td, "--host", "box", "--manifest", manifest_path])
+        self.assertEqual(rc, 0)
+        self.assertEqual(out.getvalue().count("skipped: self-built, host mac only"), 1)
+        self.assertEqual(prov.load_manifest(manifest_path)["artifacts"][0]["verified_on"], ["mac"])
+
+    def test_verify_id_on_box_for_a_self_built_entry_still_refuses_with_a_message(self) -> None:
+        # Kills: the --all skip leaking into --id (an explicit ask for a self-built entry on box is an error).
+        entry = self.self_built_entry()
+        manifest_path = self.make_manifest_path()
+        Path(manifest_path).write_text(json.dumps({"schema_version": 1, "artifacts": [entry]}))
+        with tempfile.TemporaryDirectory() as td:
+            install = Path(td) / entry["files"][0]["path"]
+            install.parent.mkdir()
+            install.write_bytes(self.BINARY)
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                rc = self.run_main(["verify", "--id", entry["id"], "--root", td, "--host", "box", "--manifest", manifest_path])
+        self.assertEqual(rc, 2)
+        self.assertIn(f"REFUSED {entry['id']}: a self-built runtime is verified on mac only, not on 'box'", out.getvalue())
+        self.assertNotIn("skipped", out.getvalue())
+        self.assertEqual(prov.load_manifest(manifest_path)["artifacts"][0]["verified_on"], ["mac"])
 
     def test_verify_on_mac_still_records_a_self_built_entry(self) -> None:
         # Positive control: the refusal is for non-mac hosts only.

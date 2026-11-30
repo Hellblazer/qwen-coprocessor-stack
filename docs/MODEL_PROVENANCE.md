@@ -286,8 +286,10 @@ one to 500 characters with something other than whitespace in it and no
 control, bidi, zero-width or line-break character, a newline included), or
 `reproduced_on` is not the records' distinct hosts in the order they first
 appear; `verified_on` holds anything but `mac` (the binary is a laptop one: a
-`box` entry would let `check-path --host box` serve it; `verify --host box`
-prints `REFUSED` for a self-built entry, appends nothing and exits 2). Only documented keys are allowed: on the
+`box` entry would let `check-path --host box` serve it; `verify --id <self-built id>
+--host box` prints `REFUSED`, appends nothing and exits 2; `verify --all --host box` prints
+`skipped: self-built, host mac only: <id>` for each such entry, appends nothing and does not count it toward
+the exit code). Only documented keys are allowed: on the
 entry (`id kind status source format trust_tier build files verified_on
 verified_at notes`), on `source` (`host repo revision`) and on `files[0]`
 (`path sha256 size`). So `local_path`, `hf_security`, `source.url`,
