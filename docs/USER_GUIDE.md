@@ -973,7 +973,10 @@ time, on the laptop only (not hellmini). The P3 build is manifest entry
   launchd spawn, and a missing grant shows no error. On 2026-11-29 the first
   reload hung for 47 minutes: the engine never opened the GGUF on
   `/Volumes/SanHell` and the gate's interpreter lookup timed out, until access
-  was granted. Whether a new install directory strictly needs a new grant was
+  was granted. It recurred on 2026-11-29 for the P3 binary
+  `runtimes/erisinky-aacedf738229/inkling`: the first spawn stalled about 20
+  minutes and vision-mac stalled with it, until a grant cleared it (bead gj36.4
+  note). Whether a new install directory strictly needs a new grant was
   not tested, so grant Full Disk Access to each new
   `runtimes/erisinky-<binsha12>/inkling` path (or confirm the keepalive job
   already covers it) before the first spawn. While the engine is blocked, other
