@@ -12,7 +12,7 @@
       "ctx_size": 131072,
       "modality": "text",
       "pin_only": true,
-      "expected_build": "erisinky-234938483af0",
+      "expected_build": "erisinky-9792189fa312",
       "no_schema": true,
       "no_tokenize": true
     }
