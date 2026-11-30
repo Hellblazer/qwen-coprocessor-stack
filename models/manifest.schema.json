@@ -227,6 +227,7 @@
         "build_command": { "type": "string", "minLength": 1 },
         "build_env": {
           "type": "object",
+          "additionalProperties": false,
           "required": ["PHLEGETHON_COMMIT"],
           "properties": {
             "PHLEGETHON_COMMIT": { "type": "string", "pattern": "^[0-9a-f]{40}$" }
