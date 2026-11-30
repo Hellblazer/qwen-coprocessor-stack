@@ -936,7 +936,83 @@ means 20). When `PROV_MANIFEST`, `INKLING_MANIFEST_ID` or `INKLING_BIN` is set,
 the keepalive logs one `override:` line for each at start, because each replaces
 an input of the gate. The server
 log is `~/.qwen-coprocessor-stack/logs/inkling-mac.log`. The backend entry for
-`config.json` is a separate change (RDR-017 item 3).
+`config.json` is `config/coprocessor-pool-inkling-mac.example.json` (below).
+
+### Backend entry, pinning and pooling
+
+The example entry has `id: inkling-mac`, `url: http://localhost:8086/v1`, tier
+`remote`, capacity `heavy`, `ctx_size: 131072`, modality `text`, `no_schema`,
+`no_tokenize` and **`pin_only: true`**. `pin_only` keeps it out of every
+automatic selection, and it has no `roles`, so a role does not select it
+either. It is reached only by `opts.backend: "inkling-mac"` (or a dispatch
+provider that pins it). `expected_build` must contain the commit12 of the
+manifested build (`erisinky-9792189fa312` for the P3 build); change it in the
+live `~/.qwen-coprocessor-stack/config.json` whenever `INKLING_MANIFEST_ID`
+changes, or the health probe reports the backend unhealthy.
+
+The slot is Inkling 2 Mini on the `Hellblazer/erisinky` fork, one engine at a
+time, on the laptop only (not hellmini). The P3 build is manifest entry
+`erisinky@9792189fa312`; the plist's `INKLING_MANIFEST_ID` names it.
+
+### Turning it on and off
+
+- Off-file: `touch ~/.qwen-coprocessor-stack/inkling-mac.off` stops the slot
+  within one tick and holds it down; `rm` serves it again. This is the normal
+  switch. Keep `coder-mac.off` in place while measuring (the slots share
+  546 GB/s and memory).
+- Plist: `INKLING_ENABLED`, `INKLING_MANIFEST_ID` and `INKLING_EFFORT` live in the
+  keepalive LaunchAgent's `EnvironmentVariables`. `INKLING_EFFORT` becomes
+  the engine's `--effort` at spawn (`0.9` is the script default; `0.1` was P3
+  arm B). Changing any of the three means a reload, which restarts every
+  keepalive child.
+- A reload (`launchctl bootout` then `bootstrap`) restarts vision-mac, embed and
+  rerank as well as inkling-mac (embed and rerank were back in 15 s). A
+  `bootstrap` right after `bootout` can fail with rc 5; retry after a few
+  seconds.
+- Full Disk Access: a new, unsigned binary needs a macOS grant before its first
+  launchd spawn, and a missing grant shows no error. On 2026-11-29 the first
+  reload hung for 47 minutes: the engine never opened the GGUF on
+  `/Volumes/SanHell` and the gate's interpreter lookup timed out, until access
+  was granted. Whether a new install directory strictly needs a new grant was
+  not tested, so grant Full Disk Access to each new
+  `runtimes/erisinky-<binsha12>/inkling` path (or confirm the keepalive job
+  already covers it) before the first spawn. While the engine is blocked, other
+  keepalive children that read the same volume stall too (vision-mac sat
+  at 0% CPU and was respawned every 900 s).
+
+### P3 results and the pooling decision (RDR-017)
+
+Battery (`extensions/qwen-toolkit/battery/run_battery.py`, 3 tasks x 3 repeats,
+serial, coder-mac off, `max_output_tokens` 16,384, the runner pins
+`inkling-mac`), build `erisinky@9792189fa312`, Q4_K_M GGUF, M4 fallback prefill
+path, with the pinned shared head:
+
+| Arm | `--effort` | Pass | Median wall |
+|-----|-----------|------|-------------|
+| A | 0.9 | 9/9 | 53.1 s |
+| B | 0.1 | 9/9 | 31.57 s |
+
+B is the counting arm (the faster passing arm, bead z33i). G3a and G3b are met
+(31.57 s against 134 s) and G3c is triggered (at or under 67 s). The median is
+a cheap-task statistic: the three `001-interval-debug` dispatches are the
+slowest in both arms and never touch it, and the pinned head saves about 10 s
+per dispatch. Results are in
+`extensions/qwen-toolkit/battery/results/run-inkling-mac-arm-{A,B}-2026-11-29*.json`
+(with `.metrics.json`); the critique (T2
+`qwen-coprocessor-stack/critique-41f08ee-qwen-coprocessor-stack-gj36.4.6-2026-11-29`)
+found the gate call stands.
+
+SWE-bench Verified gold-clean 25 (bead gj36.4.8, mini-swe-agent, network off),
+served config Q4_K_M at effort 0.1 on the fallback prefill path: 15/25
+resolved, the same count as `gajx` (15/25), in 3.36 h against 16.2 h, with one
+context overflow (sphinx-9229). One run per arm; runtime, quant, effort and
+prefix cache all differ from `gajx`, so the difference is not attributable.
+
+Pooling (Sam, 2026-11-29, "keep it off, close 4.7"): not pooled. inkling-mac
+stays `pin_only` and was turned off after P3 with `inkling-mac.off`;
+`INKLING_EFFORT` is reset to 0.9 in the plist. To use it, `rm` the off-file and
+pin `opts.backend`; to measure at 0.1 again, set `INKLING_EFFORT=0.1` and
+reload.
 
 Tests (offline, no server started): `bash scripts/ops/tests/test-keepalive-mac-inkling.sh`.
 

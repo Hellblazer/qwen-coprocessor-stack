@@ -18,7 +18,7 @@ related_issues: [qwen-coprocessor-stack-ijzg, qwen-coprocessor-stack-gajx]
 
 ## Status
 
-**Accepted (2026-11-28); P1 and P2 closed (2026-11-29).** Sam asked for a plan before any code, covering the
+**Accepted (2026-11-28); P1, P2 and P3 closed (2026-11-29).** Sam asked for a plan before any code, covering the
 backend and `.ikv` reuse together. Bead `ijzg` recorded the measurement that
 starts this: erisinky `4be5bed` with the LM Studio Q4_K_M
 (`inkling-2-mini-gguf@23c938b0`, verified on mac) decodes at 79-80 tok/s on the
@@ -29,7 +29,7 @@ accelerators, so the engine falls back to its slower prefill path; upstream's
 2,200 tok/s is an M5 Pro figure (`erisinky/README.md:55`, `:148`). When the RDR
 was written nothing was built. Sam's decisions on the open questions are recorded
 under Decisions (2026-11-28); the RDR passed the gate and was accepted that day.
-P1 closed on 2026-11-29 (see Phase 1). P2 closed the same day (see Phase 2): items 2 to 4 are merged, G2a to G2e passed, and G2f is a recorded measurement. P3 has not started. On 2026-11-28, after gate round 1, Sam deferred P4 (`.ikv` reuse) within this RDR; see Decision 10 and the Deferred section.
+P1 closed on 2026-11-29 (see Phase 1). P2 closed the same day (see Phase 2): items 2 to 4 are merged, G2a to G2e passed, and G2f is a recorded measurement. P3 closed the same day (see Phase 3): G3a and G3b met, G3c triggered, the SWE-bench rerun resolved 15/25, and Sam decided not to pool inkling-mac. On 2026-11-28, after gate round 1, Sam deferred P4 (`.ikv` reuse) within this RDR; see Decision 10 and the Deferred section.
 
 ## Problem Statement
 
@@ -431,7 +431,7 @@ reuse (P4).
 
 3. **keepalive-mac slot `inkling-mac` on :8086**, modelled on coder-mac. Merged
    as PRs #177 and #179 (beads gj36.3.7, mfe3):
-   - `INKLING_ENABLED` defaults to 0 in the script and stays 0 there until P3 passes (the live plist sets 1 and the off-file holds the slot down; see Consequences); with 0 the slot
+   - `INKLING_ENABLED` defaults to 0 in the script and stays 0 there (P3 passed and Sam kept the slot off; the live plist sets 1 and the off-file holds the slot down, see Consequences); with 0 the slot
      does not probe :8086, look for a process or reap one. `INKLING_MANIFEST_ID`
      defaults to `erisinky@unset`, which names no entry, so an enabled slot
      refuses, with `REFUSING` in the log, until a real `erisinky@<commit12>`
@@ -874,7 +874,9 @@ Gates:
   the pressure that mapped weights put on swap, so the backstop cannot be
   counted on to defer when coder-mac is loaded.
 
-**P3: Battery (item 5).** Arm A uses effort 0.9, the template default that
+#### Phase 3 (CLOSED, 2026-11-29): Battery (item 5)
+
+Arm A uses effort 0.9, the template default that
 `gajx` ran under, so the comparison with run-013 isolates the runtime. Arm B,
 at effort 0.1, runs whether or not A passed. Both arms run three repeats
 (Decision 5). Among the arms that pass G3a, the one with the lower median is the
@@ -894,6 +896,34 @@ context and rollbacks. Gates:
   no SWE-bench run.
 - Pooling follows Decision 6: `pin_only` stays unless 9/9 at a counting-arm median
   within 1.5x of Coder-Next MLX (about 47 s), then pooled with `roles: ["code"]`.
+
+Closed on 2026-11-29, bead gj36.4 (children gj36.4.4 to gj36.4.9). Results:
+
+- Battery, build `erisinky@9792189fa312`, Q4_K_M, M4 fallback prefill path, with the
+  pinned shared head (beads gj36.4.4 to gj36.4.7; `extensions/qwen-toolkit/battery/results/run-inkling-mac-arm-{A,B}-2026-11-29*.metrics.json`).
+  Arm A, effort 0.9: 9/9, median 53.1 s. Arm B, effort 0.1: 9/9, median 31.57 s.
+  Arm B is the counting arm (Decision 5, bead z33i). G3a met, G3b met (31.57 s
+  against 134 s), G3c triggered (at or under 67 s; arm A at 53.1 s also qualifies,
+  so the trigger does not depend on the counting-arm choice).
+- Critique (T2 `qwen-coprocessor-stack/critique-41f08ee-qwen-coprocessor-stack-gj36.4.6-2026-11-29`):
+  the gate call stands. It records that the median is a cheap-task statistic (the
+  three task-001 dispatches are the slowest in both arms and never touch it), that
+  the comparison with the 134 s and 153 s baselines mixes runtime, prefix cache and
+  effort, and that the battery is serial, single-client and uses an 8.4K-token head.
+- SWE-bench Verified gold-clean 25 (bead gj36.4.8): 15/25 resolved, the same count
+  as `gajx` (15/25), in 3.36 h against 16.2 h, with one context overflow
+  (sphinx-9229). Served configuration: Q4_K_M, effort 0.1, M4 fallback prefill
+  path. One run per arm; runtime, quant, effort and prefix cache all differ from
+  `gajx`, so the differences are not attributable (T2
+  `qwen-coprocessor-stack/inkling-erisinky-swebench-v25-RESULT-2026-11-29`).
+- Pooling (bead gj36.4.7, Decision 6): the battery met the rule's numbers, and Sam
+  decided on 2026-11-29, "keep it off, close 4.7". inkling-mac is not pooled; it
+  stays `pin_only`, was turned off after P3 with `inkling-mac.off`, and
+  `INKLING_EFFORT` was reset to 0.9. This replaces "the slot is served at its
+  `--effort` after P3" for the counting arm's effort (Decision 5).
+- Documentation (bead gj36.4.9): `docs/USER_GUIDE.md` has the slot, the off-file,
+  the plist settings and the Full Disk Access note. The CLAUDE.md runbook
+  paragraph is proposed to Sam and not applied.
 
 **P4 (`.ikv` segment cache): deferred by Sam on 2026-11-28 (gate round 1, finding S7). Entry conditions and gates are in the Deferred section.**
 
@@ -1098,9 +1128,11 @@ whether the model ever emits `<|content_invoke_tool_text|>`.
   08:25, on Sam's go). The live plist keeps `INKLING_ENABLED=1` and
   `INKLING_MANIFEST_ID=erisinky@234938483af0`, and `rm` of the off-file serves
   it. `coder-mac.off` stays in place, as it has been since 2026-10-14.
-- For P3 the off-file is removed, and inkling-mac is left serving after the
-  battery (Sam, bead gj36.4 note, 2026-11-29). It stays `pin_only`, at the
-  counting arm's `--effort` (Decision 5).
+- For P3 the off-file was removed for the battery and SWE-bench runs. After P3
+  inkling-mac is off again (`inkling-mac.off`) and `INKLING_EFFORT` is back at 0.9:
+  Sam decided on 2026-11-29, "keep it off, close 4.7", which replaces the earlier
+  instruction to leave it serving at the counting arm's `--effort` (bead gj36.4
+  note). It stays `pin_only` and is not pooled.
 
 ## Deferred: .ikv segment reuse (P4)
 
@@ -1275,3 +1307,4 @@ recommendation the draft carried; his choice is recorded as given (Decisions 11 
 - 2026-11-29: Amended (wording to match the P2 critique and its fixes, PR #180, bead gj36.3.9; Sam's standing grant 3 and his ask inkling-foreign-listener, option a). Sections changed: Status, Context (rust-toolchain), Bright line (scoped to what the keepalive launches and adopts; foreign listener alerted, not gated), item 2 (what `validate` and `check-path --verify-sha256` check, rustc pin, distinct remap targets), item 3 (foreign listener, ctime stale check, backend entry not yet written), Approach G2a (result: passed on `234938483af0`), G2b (one REFUSING line per cause, ctime).
 - 2026-11-29: Amended (P2 closed; Sam's standing grant 3). Sections changed: Status, Approach P2 (heading, results of G2b to G2f), Decision item 3 (`INKLING_ENABLED` default, backend entry written, memory figure), Consequences (G2f swap figure, reload and off-file facts). Bead gj36.3 and its children gj36.3.1 to gj36.3.17.
 - 2026-11-29: Amended (Sam's answers of 2026-11-29; standing grant 3 for the wording). Bead z33i (FC2, "Faster passing arm"): both P3 arms run three repeats, the faster passing arm is the counting arm for G3b, G3c and the pooling rule, and the slot is served at its `--effort`. Sections changed: Approach P3 (paragraph, G3a, G3b, G3c, pooling), Decisions 5, 6, 7. Bead gj36.5: P4 is designed now and built only after G3a and G3b pass (Deferred, Decision 10; gates unchanged). Bead gj36.4: inkling-mac stays serving after P3 (Consequences).
+- 2026-11-29: Amended (P3 closed; Sam's standing grant 3 for the wording, and his decision "keep it off, close 4.7"). Sections changed: Status, Decision item 3 (`INKLING_ENABLED` default wording), Approach P3 (heading, results of the battery, critique, SWE-bench and pooling), Consequences (inkling-mac off after P3, replacing "left serving"). Beads gj36.4 and gj36.4.4 to gj36.4.9.
