@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import http.server
 import threading
+import time
 from dataclasses import dataclass, field
 from typing import Callable
 
@@ -20,6 +21,9 @@ class Response:
     status: int = 200
     headers: dict[str, str] = field(default_factory=dict)
     body: bytes = b""
+    # >0: write the body one byte at a time with this pause between bytes (a trickling server). The
+    # client's per-socket-operation timeout never fires while bytes keep arriving.
+    byte_delay: float = 0.0
 
 
 RouteHandler = Callable[[], Response]
@@ -57,6 +61,15 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             self.send_header(k, v)
         self.send_header("Content-Length", str(len(resp.body)))
         self.end_headers()
+        if resp.byte_delay > 0:
+            try:
+                for i in range(len(resp.body)):
+                    self.wfile.write(resp.body[i : i + 1])
+                    self.wfile.flush()
+                    time.sleep(resp.byte_delay)
+            except (BrokenPipeError, ConnectionResetError):
+                pass  # the client gave up
+            return
         self.wfile.write(resp.body)
 
 

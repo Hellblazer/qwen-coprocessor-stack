@@ -175,6 +175,15 @@ and why. `overlay.verification` records which mode produced the entry:
 re-verifying an old entry must still work after that), but the entry says so
 plainly rather than looking the same as an online-verified one.
 
+The run-metadata read and the artifact-list read are small JSON documents and
+are timed: each request gives up after 60 seconds, and each read has a wall-clock
+deadline of 120 seconds from its start (retry waits included), which also ends a
+response body that trickles and a name lookup that blocks, neither of which a
+socket read timeout catches. A timeout, a reset, a body that is not JSON, a
+malformed response or an exhausted deadline is a refusal, not a traceback. The
+artifact zip (about 45 MB) has no such deadline; a reset or a bad response there
+is also a refusal.
+
 **Auth**: the GitHub API calls (run metadata, commit lookup, artifact list,
 artifact download) need a token. `GH_TOKEN` / `GITHUB_TOKEN` env win when set;
 otherwise the tool shells out to `gh auth token` (best-effort — `gh` is
@@ -408,9 +417,10 @@ a refusal that needs the network comes last:
     contain" (GitHub answers `ahead` or `diverged` for a commit that is not on the
     ref); any other HTTP error, a 403 rate limit or a 429 or 5xx after the
     retries included, is a refusal that names the status. The whole ref check has
-    one time budget of 120 seconds (listings, compares and retry waits; each
+    one wall-clock budget of 120 seconds (listings, compares and retry waits; each
     request is also capped at 30 seconds, and a retry wait that would pass the
-    deadline is not slept), so the step takes at most about 150 seconds with the
+    deadline is not slept; a response that trickles or a lookup that blocks is cut
+    off at the budget too), so the step takes at most about 150 seconds with the
     commit lookup before it. A timeout, a reset, a 200 whose body is not JSON, a
     cut-short response, a failed ref listing, an exhausted budget and a commit on
     no ref are refusals, not tracebacks. A commit past the 200th ref is refused
