@@ -56,11 +56,13 @@ jobs:
         with:
           persist-credentials: false
 
-      # setup-uv works on the pool's non-admin runner user (nexus's CA-3 job uses it on lab-mac-s); with
-      # python-version it activates a 3.12 venv, so python3 on PATH is 3.12.
+      # setup-uv works on the pool's non-admin runner user (nexus's CA-3 job uses it on lab-mac-s). python-version
+      # alone only sets UV_PYTHON; activate-environment puts a 3.12 venv first on PATH, outside the checkout.
       - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78  # v7
         with:
           python-version: "3.12"
+          activate-environment: true
+          venv-path: ${{ runner.temp }}/py312
 
       # /bin/bash is 3.2, the shell launchd gives the keepalive.
       - name: keepalive-mac inkling slot test (python 3.12)
