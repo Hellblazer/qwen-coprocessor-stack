@@ -81,7 +81,6 @@ expect "INKLING_PAT spares a hex dir in another runtimes dir"            0 "$(m 
 expect "INKLING_PAT spares the runtimes dir as the tail of a longer path" 0 "$(m "$INKLING_PAT" "/mnt$INKLING_RUNTIMES_DIR/phlegethon-0123456789ab/phlegethon serve-openai -m /x.gguf --port 8086")"
 expect "INKLING_PAT spares the runtimes dir with one dot-position changed" 0 "$(m "$INKLING_PAT" "$(printf '%s' "$INKLING_RUNTIMES_DIR" | sed 's/\.qwen/Xqwen/')/phlegethon-0123456789ab/phlegethon serve-openai -m /x.gguf --port 8086")"
 expect "INKLING_PAT spares a nested hex dir below the install dir"        0 "$(m "$INKLING_PAT" "$INKLING_RUNTIMES_DIR/phlegethon-0123456789ab/x/phlegethon serve-openai -m /x.gguf --port 8086")"
-expect "LEGACY-ERISINKY: INKLING_PAT does not match the pre-rename install (erisinky-<hex>/inkling): nothing old is recognised"  0 "$(m "$INKLING_PAT" "$INKLING_RUNTIMES_DIR/erisinky-0123456789ab/inkling serve-openai -m /x.gguf --port 8086")"
 expect "INKLING_PAT spares a non-hex install dir"         0 "$(m "$INKLING_PAT" "/Users/x/runtimes/phlegethon-build/phlegethon serve-openai -m /x.gguf --port 8086")"
 expect "INKLING_PAT spares another subcommand"            0 "$(m "$INKLING_PAT" "$(printf "$inst" 0123456789ab) run -m /x.gguf --port 8086")"
 coder="python /v/bin/mlx_lm.server --model /snap --host 0.0.0.0 --port 8085 --temp 0.7"
@@ -187,15 +186,13 @@ case "$PROV_REASON" in *"no install path for phlegethon@abcdef012345"*"stub inst
 IP_MODE=empty; PROV_REASON=""; INKLING_EXE=""; inkling_resolve_bin; rc=$?
 expect "install-path printing nothing (exit 0): no resolution" "1|" "$rc|$INKLING_EXE"
 PYTHON=$keepPY
-# LEGACY-ERISINKY: the real tool on a copy of the real manifest, for the published erisinky@ self-built entry. The keepalive no
-# longer serves that name, but provenance.py still reads the entry (install-path is its one formula). Delete this block with the entry.
+# the real tool on a copy of the real manifest, for the real self-built entry (the one add-source-build recorded)
 cp "$REPO_ROOT/models/MANIFEST.json" "$tmp/real-manifest.json"
 keepM=$PROV_MANIFEST; keepR=$INKLING_RUNTIMES_DIR
-PROV_MANIFEST="$tmp/real-manifest.json"; INKLING_RUNTIMES_DIR=runtimes; INKLING_MANIFEST_ID="erisinky@234938483af0"
+PROV_MANIFEST="$tmp/real-manifest.json"; INKLING_RUNTIMES_DIR=runtimes; INKLING_MANIFEST_ID="phlegethon@dd2ebf9c3525"
 inkling_resolve_bin; rc=$?
-expect "the real entry erisinky@234938483af0 resolves to runtimes/erisinky-3bb579f77731/inkling" "0|runtimes/erisinky-3bb579f77731/inkling" "$rc|$INKLING_EXE"
+expect "the real entry phlegethon@dd2ebf9c3525 resolves to runtimes/phlegethon-c12a9acaa509/phlegethon" "0|runtimes/phlegethon-c12a9acaa509/phlegethon" "$rc|$INKLING_EXE"
 PROV_MANIFEST=$keepM; INKLING_RUNTIMES_DIR=$keepR; INKLING_MANIFEST_ID="phlegethon@abcdef012345"; INKLING_EXE=""
-# end LEGACY-ERISINKY
 
 # --- inkling_prov_ok -------------------------------------------------------------------------------
 inkling_prov_ok; expect "intact binary and correct-size GGUF pass" 0 $?
@@ -301,7 +298,6 @@ expect "the engine pattern is read from the script (not empty)" 1 "$([ -n "$eng"
 for line in "/x/target/release/phlegethon serve-openai --port 8086" "phlegethon run" "/x/phlegethon"; do
   expect "engine regex matches [$line]" 1 "$(m "$eng" "$line")"
 done
-expect "LEGACY-ERISINKY: engine regex does not match the pre-rename binary [/x/inkling serve-openai]" 0 "$(m "$eng" "/x/inkling serve-openai --port 8086")"
 for line in "bash /Volumes/SanHell/git/qwen-coprocessor-stack/scripts/ops/keepalive-mac.sh" "vim /x/phlegethon" "/Volumes/SanHell/git/phlegethon/target/release/cargo build" "/x/inkling-ikv serve-openai" "tail -f /x/phlegethon-abc/phlegethon.log"; do
   expect "engine regex spares [$line]" 0 "$(m "$eng" "$line")"
 done

@@ -27,7 +27,6 @@
     "Hellblazer/qwen-coprocessor-stack"
   ],
   "source_repos": [
-    "Hellblazer/phlegethon",
-    "Hellblazer/erisinky"
+    "Hellblazer/phlegethon"
   ]
 }

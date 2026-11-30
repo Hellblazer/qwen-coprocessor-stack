@@ -227,14 +227,10 @@
         "build_command": { "type": "string", "minLength": 1 },
         "build_env": {
           "type": "object",
-          "additionalProperties": false,
+          "required": ["PHLEGETHON_COMMIT"],
           "properties": {
-            "ERISINKY_COMMIT": { "type": "string", "pattern": "^[0-9a-f]{40}$" },
             "PHLEGETHON_COMMIT": { "type": "string", "pattern": "^[0-9a-f]{40}$" }
-          },
-          "allOf": [
-            { "if": { "required": ["ERISINKY_COMMIT"] }, "else": { "required": ["PHLEGETHON_COMMIT"] } }
-          ]
+          }
         },
         "macos_sdk": { "type": "string", "minLength": 1 },
         "ld_v": { "type": "string", "minLength": 1 },
