@@ -7446,6 +7446,67 @@
         "mac"
       ],
       "verified_at": "2026-11-29T20:37:44Z"
+    },
+    {
+      "id": "phlegethon@dd2ebf9c3525",
+      "kind": "runtime",
+      "status": "verified",
+      "source": {
+        "host": "local",
+        "repo": "Hellblazer/phlegethon",
+        "revision": "dd2ebf9c3525babc11118d63ca9fd46446f2fe22"
+      },
+      "format": "binary",
+      "trust_tier": "self-built",
+      "build": {
+        "repo": "Hellblazer/phlegethon",
+        "commit": "dd2ebf9c3525babc11118d63ca9fd46446f2fe22",
+        "commit12": "dd2ebf9c3525",
+        "rustc_vV": "rustc 1.95.0 (59807616e 2026-04-14)\nbinary: rustc\ncommit-hash: 59807616e1fa2540724bfbac14d7976d7e4a3860\ncommit-date: 2026-04-14\nhost: aarch64-apple-darwin\nrelease: 1.95.0\nLLVM version: 22.1.2",
+        "cargo_V": "cargo 1.95.0 (f2d3ce0bd 2026-03-21)",
+        "cargo_lock_sha256": "cd746d33090685939d587612186308c6fa554596befd9c0648e2c084f696f4a8",
+        "remap_targets": [
+          "/build/phlegethon",
+          "/cargo"
+        ],
+        "link_args": [
+          "-Wl,-S"
+        ],
+        "target_dir": "/tmp/phlegethon-build/target",
+        "build_command": "PHLEGETHON_COMMIT=dd2ebf9c3525babc11118d63ca9fd46446f2fe22 RUSTFLAGS=\"--remap-path-prefix=/Volumes/SanHell/tmp/phlegethon-m1=/build/phlegethon --remap-path-prefix=/Users/hal.hildebrand/.cargo=/cargo -C link-arg=-Wl,-S\" cargo build --release --locked --offline --target-dir /tmp/phlegethon-build/target",
+        "build_env": {
+          "PHLEGETHON_COMMIT": "dd2ebf9c3525babc11118d63ca9fd46446f2fe22"
+        },
+        "macos_sdk": "27.2",
+        "ld_v": "@(#)PROGRAM:ld PROJECT:ld-27106.1\nBUILD 19:06:34 Oct 19 2026\nconfigured to support archs: armv6 armv7 armv7s arm64 arm64e arm64_32 i386 x86_64 x86_64h armv6m armv7k armv7m armv7em armv8m.main armv8.1m.main\nLTO support using: LLVM version 21.0.0 (static support for 30, runtime is 30)\nTAPI support using: Apple TAPI version 21.0.0 (tapi-2100.3.8.1)",
+        "clt_pkg_version": "27.2.0.0.1792721180",
+        "reproduced_on": [
+          "constantine"
+        ],
+        "builds": [
+          {
+            "host": "constantine",
+            "worktree": "/Volumes/SanHell/tmp/phlegethon-m1",
+            "note": "pinned target dir removed before build"
+          },
+          {
+            "host": "constantine",
+            "worktree": "/Volumes/SanHell/tmp/phlegethon-m2",
+            "note": "pinned target dir removed before build; fresh clone at a second path"
+          }
+        ]
+      },
+      "files": [
+        {
+          "path": "phlegethon-c12a9acaa509/phlegethon",
+          "sha256": "c12a9acaa5098f5c93348bc91a0a44471d253682bfbcde9ac14ea8cbcf016737",
+          "size": 3056616
+        }
+      ],
+      "verified_on": [
+        "mac"
+      ],
+      "verified_at": "2026-11-30T21:22:56Z"
     }
   ]
 }
