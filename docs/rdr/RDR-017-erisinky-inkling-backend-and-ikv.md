@@ -29,7 +29,7 @@ accelerators, so the engine falls back to its slower prefill path; upstream's
 2,200 tok/s is an M5 Pro figure (`erisinky/README.md:55`, `:148`). When the RDR
 was written nothing was built. Sam's decisions on the open questions are recorded
 under Decisions (2026-11-28); the RDR passed the gate and was accepted that day.
-P1 closed on 2026-11-29 (see Phase 1). P2 closed the same day (see Phase 2): items 2 to 4 are merged, G2a to G2e passed, and G2f is a recorded measurement. P3 closed the same day (see Phase 3): G3a and G3b met, G3c triggered, the SWE-bench rerun resolved 15/25, and Sam decided not to pool inkling-mac. On 2026-11-28, after gate round 1, Sam deferred P4 (`.ikv` reuse) within this RDR; see Decision 10 and the Deferred section.
+P1 closed on 2026-11-29 (see Phase 1). P2 closed the same day (see Phase 2): items 2 to 4 are merged, G2a to G2e passed, and G2f is a recorded measurement. P3 closed the same day (see Phase 3): G3a and G3b met, G3c triggered, the SWE-bench rerun resolved 15/25, and Sam decided not to pool inkling-mac. On 2026-11-28, after gate round 1, Sam deferred P4 (`.ikv` reuse) within this RDR; see Decision 10 and the Deferred section. P4's entry conditions were met on 2026-11-30, Exp 0 (offline, bead gj36.5.1) fired the stop rule, and Sam stopped P4 at the design the same day; nothing for P4 was built (see Deferred).
 
 ## Problem Statement
 
@@ -897,6 +897,8 @@ context and rollbacks. Gates:
   no SWE-bench run.
 - Pooling follows Decision 6: `pin_only` stays unless 9/9 at a counting-arm median
   within 1.5x of Coder-Next MLX (about 47 s), then pooled with `roles: ["code"]`.
+  The rule's numbers were met (arm B 9/9 at 31.57 s), and Sam chose not to pool on
+  2026-11-29 ("keep it off, close 4.7"); see Phase 3 results below.
 
 Closed on 2026-11-29, bead gj36.4 (children gj36.4.4 to gj36.4.9). Results:
 
@@ -925,7 +927,7 @@ Closed on 2026-11-29, bead gj36.4 (children gj36.4.4 to gj36.4.9). Results:
   the plist settings and the Full Disk Access note. The CLAUDE.md runbook
   paragraph is proposed to Sam and not applied.
 
-**P4 (`.ikv` segment cache): deferred by Sam on 2026-11-28 (gate round 1, finding S7). Entry conditions and gates are in the Deferred section.**
+**P4 (`.ikv` segment cache): deferred by Sam on 2026-11-28 (gate round 1, finding S7). Entry conditions were met on 2026-11-30; Exp 0 fired its stop rule and P4 stopped at the design (Sam, 2026-11-30). Nothing was built and gates G4a to G4e were not run. Entry conditions, gates and the Exp 0 result are in the Deferred section.**
 
 **Options considered for where the server lives.**
 
@@ -1099,7 +1101,8 @@ whether the model ever emits `<|content_invoke_tool_text|>`.
   re-runs G1a-G1c.
 - A single-stream engine behind a round-robin pool queues concurrent sessions.
   Parked contexts remove the re-prefill cost of switching, not the wait. That is
-  one reason `pin_only` stays until P3.
+  one reason `pin_only` was set; P3 closed with the slot still `pin_only` and not
+  pooled (Sam, 2026-11-29).
 - The renderer is a second implementation of T, and T may change with a new
   GGUF. G1a is the guard and must run on any GGUF change.
 - `.ikv` mounting is an approximation by construction: a segment's KV was
@@ -1125,9 +1128,11 @@ whether the model ever emits `<|content_invoke_tool_text|>`.
   can fail with rc 5; retry after a few seconds.
 - After the P2 gates, inkling-mac is left off by
   `~/.qwen-coprocessor-stack/inkling-mac.off` (bead gj36.3.7 notes, 2026-11-29
-  08:25, on Sam's go). The live plist keeps `INKLING_ENABLED=1` and
-  `INKLING_MANIFEST_ID=erisinky@234938483af0`, and `rm` of the off-file serves
-  it. `coder-mac.off` stays in place, as it has been since 2026-10-14.
+  08:25, on Sam's go). As of the P2 gates (2026-11-29) the live plist kept
+  `INKLING_ENABLED=1` and `INKLING_MANIFEST_ID=erisinky@234938483af0`, and `rm` of
+  the off-file served it. For P3 the plist moved to `erisinky@9792189fa312`, the
+  build the P3 battery and SWE-bench ran on. `coder-mac.off` stays in place, as it
+  has been since 2026-10-14.
 - For P3 the off-file was removed for the battery and SWE-bench runs. After P3
   inkling-mac is off again (`inkling-mac.off`) and `INKLING_EFFORT` is back at 0.9:
   Sam decided on 2026-11-29, "keep it off, close 4.7", which replaces the earlier
@@ -1139,6 +1144,17 @@ whether the model ever emits `<|content_invoke_tool_text|>`.
 Deferred by Sam on 2026-11-28 (gate round 1, finding S7). P4 starts only when both hold: P3 has passed (G3a and G3b), and a design exists for a stitching repair (for example selective recompute of cross-file tokens) that is expected to meet G4e. On 2026-11-28 the unrepaired stitch scored 17/25 (K3V2) and 19/25 (KV4) against 25/25 for full prefill (Key discoveries), so G4e cannot pass without one. The fork `Hellblazer/inkling-ikv` already exists and is kept; nothing else for P4 is built or allowlisted before entry.
 
 Sam decided on 2026-11-29 (bead gj36.5 note): design now, build after P3. The stitching-repair design (selective recompute of cross-file tokens) and the P4 planning start now, in parallel with P3. P4 is built only after G3a and G3b pass, as the entry condition above says; if P3 fails, P4 stops at the design. The entry conditions and the gates G4a to G4e are unchanged.
+
+**P4 stopped at the design (Sam, 2026-11-30; bead gj36.5.1, T2 `qwen-coprocessor-stack/inkling-p4-exp0-RESULT-2026-11-30`).** The entry conditions were met on 2026-11-30: P3 passed G3a and G3b, and the stitching-repair design exists. Exp 0, run offline on the P3 SWE-bench trajectories and the `gajx` trajectories (nothing ran on a GPU or server), applied the design's stop rule, `h*s*(1-0.025) < 0.30`, where h is the fraction of segments a whole-message key could reuse and s is the segments' share of prefill seconds. It fired on both runs:
+
+- erisinky V25 (the P3 served config): h = 0.0070, s = 0.302, so h*s*(1-0.025) = 0.0021. 142 segments of at least 1,024 tokens, 1 hit.
+- `gajx`: h = 0.0111, s = 0.448, so 0.0049. 277 segments, 2 hits.
+- There is no `r_max`: no repair cost r >= 0 projects G4c to 30%, at any per-call overhead (0, 45, 65 or 270 ms). A free repair (r = 0) saves 0.21% of prefill seconds on V25 and 0.49% on `gajx`. No instance of the 25 reaches 30% in either run (best single instance: 2.0% on V25, 6.6% on `gajx`).
+- Cause: mini-swe-agent history is append-only (the common prefix equals the committed prefix on 842 of 847 V25 calls), so every earlier tool result already sits in the live prefix. The only text outside it is the newest observation, which is rarely byte-identical to an earlier one. All three hits (one on V25, two on `gajx`) were a repeated `git diff` result within one instance; none crossed instances.
+- The upper bound that counts any byte-identical run of at least 1,024 tokens (beyond what a whole-message key matches) gives h = 0.178 (V25) and 0.074 (`gajx`), so h*s*0.975 = 0.052 and 0.033, still 6 to 9 times short.
+- Untested: several spawns reading the same tree (parallel coprocessors on the same files). No measured source contains that case, and it is the only route to a high h. It would still need s >= 0.31 and h of about 0.7 to 1.0.
+
+Sam stopped P4 at the design on 2026-11-30. Nothing for P4 was built or allowlisted (`Hellblazer/inkling-ikv` is still not on the allowlist), and gates G4a to G4e were not run. The gate text below is kept as written.
 
 At P4 entry the server gains a `SegmentSource` hook (a trait with a no-op default) so that cached segments can be supplied without forking the server.
 
@@ -1170,7 +1186,7 @@ At P4 entry the server gains a `SegmentSource` hook (a trait with a no-op defaul
      storage), LRU byte cap, `F_NOCACHE` reads as upstream does.
 
 **P4: `.ikv` segment cache (entry: P3 has passed (G3a and G3b) and a stitching repair design exists;
-P4 builds on the existing `Hellblazer/inkling-ikv` fork).** The thresholds below are declared now, before any
+P4 builds on the existing `Hellblazer/inkling-ikv` fork). Entry was met on 2026-11-30, Exp 0 fired the stop rule, and P4 stopped at the design with nothing built (see Deferred); the gates below were not run.** The thresholds below are declared now, before any
 data; changing them needs Sam.
 
 - G4a, logit parity. On 20 request sequences captured during P3, for the first
@@ -1258,7 +1274,8 @@ recommendation the draft carried; his choice is recorded as given (Decisions 11 
 6. **Pool policy after P3:** stays `pin_only` unless the battery is 9/9 at a
    counting-arm median (Decision 5) within 1.5x of Coder-Next MLX (about 47 s);
    then pooled with `roles: ["code"]`, and coexistence with coder-mac is decided
-   at that point.
+   at that point. The rule was met at P3 (arm B 9/9 at 31.57 s) and Sam chose not
+   to pool on 2026-11-29 ("keep it off, close 4.7"); see Phase 3 for the outcome.
 7. **SWE-bench trigger:** a counting-arm median (Decision 5) at or below 67 s at
    9/9.
 8. **Baseline:** 134 s from bead `ssea`; 153 s (`gajx`) kept for reference.
@@ -1268,7 +1285,8 @@ recommendation the draft carried; his choice is recorded as given (Decisions 11 
     finding S7). Entry conditions and the gate text are under Deferred:
     .ikv segment reuse (P4); Decision 9's tightened gates apply there. Sam
     decided on 2026-11-29 (bead gj36.5 note) to design P4 now and build it only
-    after G3a and G3b pass; the entry conditions and gates do not change.
+    after G3a and G3b pass; the entry conditions and gates do not change. P4
+    stopped at the design on 2026-11-30 (Sam; Exp 0, bead gj36.5.1; see Deferred).
 11. **P1 renderer rules (Sam, 2026-11-28, on review A and critique A of the P1
     code; beads gj36.2.7, gj36.2.8):**
     - JSON numbers keep their source text and print as Python does, so no value
@@ -1310,3 +1328,4 @@ recommendation the draft carried; his choice is recorded as given (Decisions 11 
 - 2026-11-29: Amended (P2 closed; Sam's standing grant 3). Sections changed: Status, Approach P2 (heading, results of G2b to G2f), Decision item 3 (`INKLING_ENABLED` default, backend entry written, memory figure), Consequences (G2f swap figure, reload and off-file facts). Bead gj36.3 and its children gj36.3.1 to gj36.3.17.
 - 2026-11-29: Amended (Sam's answers of 2026-11-29; standing grant 3 for the wording). Bead z33i (FC2, "Faster passing arm"): both P3 arms run three repeats, the faster passing arm is the counting arm for G3b, G3c and the pooling rule, and the slot is served at its `--effort`. Sections changed: Approach P3 (paragraph, G3a, G3b, G3c, pooling), Decisions 5, 6, 7. Bead gj36.5: P4 is designed now and built only after G3a and G3b pass (Deferred, Decision 10; gates unchanged). Bead gj36.4: inkling-mac stays serving after P3 (Consequences).
 - 2026-11-29: Amended (P3 closed; Sam's standing grant 3 for the wording, and his decision "keep it off, close 4.7"). Sections changed: Status, Decision item 3 (`INKLING_ENABLED` default wording), Approach P3 (heading, results of the battery, critique, SWE-bench and pooling), Consequences (inkling-mac off after P3, replacing "left serving"), Approach P3 paragraph and Decision 5 ("served at the counting arm's `--effort` after P3" replaced by off, not pooled, `INKLING_EFFORT` back at 0.9; arm B's 0.1 was the counting arm's effort for the gates only). Beads gj36.4 and gj36.4.4 to gj36.4.9.
+- 2026-11-30: Amended (wording to match the P3 close and the P4 stop; Sam's standing grant 3; PR #193 critique, bead nvhg). Consequences: the P2-state plist bullet is dated and records the P3 build `erisinky@9792189fa312`, and "`pin_only` stays until P3" no longer reads as an expiry; the gate text (Approach P3) and Decision 6 record that the pooling rule was met (arm B 9/9 at 31.57 s) and Sam chose not to pool on 2026-11-29. P4: entry conditions met 2026-11-30, Exp 0 stop rule fired (h*s*(1-0.025) = 0.0021 on V25, 0.0049 on `gajx`), P4 stopped at the design by Sam on 2026-11-30, nothing built or allowlisted, G4a to G4e not run. Sections changed: Status, Approach (P3 gate text, P4 line, P4 gates), Consequences, Deferred, Decisions 6 and 10, Revision History. Bead gj36.5.1, nvhg.
