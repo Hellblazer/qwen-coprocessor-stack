@@ -8,7 +8,7 @@ priority: medium
 author: hal
 reviewed-by: self
 created: 2026-11-28
-related_issues: [qwen-coprocessor-stack-ijzg, qwen-coprocessor-stack-gajx]
+related_issues: [qwen-coprocessor-stack-ijzg, qwen-coprocessor-stack-gajx, qwen-coprocessor-stack-gj36]
 ---
 
 # RDR-017: Inkling 2 Mini on erisinky, as a backend and with .ikv reuse
@@ -29,7 +29,7 @@ accelerators, so the engine falls back to its slower prefill path; upstream's
 2,200 tok/s is an M5 Pro figure (`erisinky/README.md:55`, `:148`). When the RDR
 was written nothing was built. Sam's decisions on the open questions are recorded
 under Decisions (2026-11-28); the RDR passed the gate and was accepted that day.
-P1 closed on 2026-11-29 (see Phase 1). P2 closed the same day (see Phase 2): items 2 to 4 are merged, G2a to G2e met (G2c after a manual Full Disk Access grant), and G2f is a recorded measurement. P3 closed the same day (see Phase 3): G3a and G3b met, G3c triggered, the SWE-bench rerun resolved 15/25, and Sam decided not to pool inkling-mac. On 2026-11-28, after gate round 1, Sam deferred P4 (`.ikv` reuse) within this RDR; see Decision 10 and the Deferred section. P4's entry conditions were met on 2026-11-30, Exp 0 (offline, bead gj36.5.1) fired the stop rule, and Sam stopped P4 at the design the same day; nothing for P4 was built (see Deferred).
+P1 closed on 2026-11-29 (see Phase 1). P2 closed the same day (see Phase 2): items 2 to 4 are merged, G2a, G2b, G2d and G2e met, G2c falsified at the first spawn of each new binary path (silent hang until a manual Full Disk Access grant: 47 min on 2026-11-29, about 20 min for the P3 binary; an unattended restart of an already-granted path passes), and G2f is a recorded measurement. A keepalive fail-fast for the hang is PR #199 (open; live after an approved reload). P3 closed the same day (see Phase 3): G3a and G3b met, G3c triggered, the SWE-bench rerun resolved 15/25, and Sam decided not to pool inkling-mac. On 2026-11-28, after gate round 1, Sam deferred P4 (`.ikv` reuse) within this RDR; see Decision 10 and the Deferred section. P4's entry conditions were met on 2026-11-30, Exp 0 (offline, bead gj36.5.1) fired the stop rule, and Sam stopped P4 at the design the same day; nothing for P4 was built (see Deferred).
 
 ## Problem Statement
 
@@ -53,8 +53,9 @@ erisinky is fast on this Mac, and nothing in the stack can use it:
   tool loop. Our agents read files through qwen-code tools and send the text
   back as plain message content, so the harness's interception point does not
   exist on our path. Disposition (2026-11-30): not solved. P4 stopped at the
-  design on Exp 0 evidence, bounded to the mini-swe-agent workload; several
-  spawns reading the same tree were not measured (see Deferred).
+  design on mini-swe-agent evidence; qwen-code-shaped traffic was not measured at
+  content level, and several spawns reading the same tree were not measured at all
+  (see Deferred).
 
 ## Context
 
@@ -452,10 +453,14 @@ reuse (P4).
      entry exists and is named. An off-file
      `~/.qwen-coprocessor-stack/inkling-mac.off` stops the server within one tick
      and holds it down.
-   - `INKLING_PAT='.*/erisinky-[0-9a-f]+/inkling serve-openai .*--port 8086( |$)'`
-     is version-agnostic: any install directory, port 8086 only, end-anchored. It
-     spares `:80861`, `:8085` and a binary in a build tree, and a new binary hash
-     still reaps the old process, unless the adopt gate has refused it (below).
+   - `INKLING_PAT="^${INKLING_RUNTIMES_RE}/erisinky-[0-9a-f]+/inkling serve-openai .*--port 8086( |\$)"`
+     (`scripts/ops/keepalive-mac.sh`, `INKLING_PAT`; `INKLING_RUNTIMES_RE` is the
+     runtimes directory as a literal in an ERE) matches an install directory
+     `erisinky-<hex>` directly under that runtimes directory, with the binary as
+     argv0, port 8086 only, end-anchored. It spares `:80861`, `:8085`, a binary in a
+     build tree or a checkout, and an `erisinky-<hex>` directory elsewhere (bead
+     41t3, dogv S6). A new binary hash under the runtimes directory still matches,
+     so it reaps the old process, unless the adopt gate has refused it (below).
      `reap_pat`, `guard_single`, adoption and the
      shutdown trap all use it. The install path must have that shape, or the
      gate refuses even under `QWEN_PROVENANCE_ENFORCE=0`, since the pattern could
@@ -914,7 +919,7 @@ engine trait, then the real engine. Gates:
 #### Phase 2 (CLOSED, 2026-11-29): Provenance and keepalive (this repo, items 2-4)
 
 Closed on 2026-11-29, bead gj36.3. Code reviewed and merged the same day: items 2 and 3 as PRs #171 to #177 and #179 to #181 in this
-repo (the manifest entry is #181), the example config as #183, item 4 as erisinky PR #7. Results are under each gate. G2a to G2e met (G2c after a manual Full Disk Access grant); G2f is a measurement.
+repo (the manifest entry is #181), the example config as #183, item 4 as erisinky PR #7. Results are under each gate. G2a, G2b, G2d and G2e met; G2c falsified at the first spawn of each new binary path (silent hang until a manual Full Disk Access grant: 47 min on 2026-11-29, about 20 min for the P3 binary; an unattended restart of an already-granted path passes); G2f is a measurement.
 G2a was repeated for the P3 binary (below). G2b to G2e were not re-run on
 `9792189fa312`: they ran on earlier builds, G2d on `234938483af0`, and G2e's swap plan
 changed when the pin arrived (a second session's first request now prefills its suffix
@@ -938,7 +943,8 @@ Gates:
   not a result. Falsified by a different sha256 with equal toolchain and inputs
   (`not reproduced`); then the binary stays a single-build `self-built` entry
   and the route goes back to Sam. The cross-host match on hellmini (sha
-  8a0cdf44) is the one-time evidence that these pins also hold across hosts.
+  8a0cdf44, an earlier build, not the served one) is the one-time evidence that
+  these pins also hold across hosts.
   Result, 2026-11-29 (erisinky `234938483af0`, bead gj36.3.10): PASS. Both
   laptop builds gave sha256 `3bb579f7...076720` and 3,002,776 bytes: the first
   in `/Volumes/SanHell/tmp/erisinky-g2a`, the second in a fresh clone,
@@ -986,10 +992,11 @@ Gates:
   TCC check: Full Disk Access is granted to `/bin/bash`, and it is not yet known
   whether a plain Mach-O exec'd by bash needs a grant of its own, the way
   `Python.app` did. Falsified by `Operation not permitted` or a silent hang.
-  Result, 2026-11-29 (bead gj36.3.14): met after a manual Full Disk Access grant;
-  the gate's falsifier, a silent hang, fired on the first spawn and fired again for
-  the P3 binary (below), so unattended start did not hold for a new binary. The
-  pass is a clean reload after the grant. `launchctl
+  Result, 2026-11-29 (bead gj36.3.14): falsified at the first spawn of each new
+  binary path: the gate's falsifier, a silent hang, fired on the first spawn (47
+  minutes) and again for the P3 binary (about 20 minutes, below), and each ran only
+  after a manual Full Disk Access grant. An unattended restart of an already-granted
+  path passes: a clean reload after the grant served in 35 s. `launchctl
   bootstrap` at 08:21:52, the slot spawned at 08:21:56, and the first one-token
   completion returned 200 at +35 s (`LOAD_BUDGET` is 900 s). There was no
   `Operation not permitted` in `mac-keepalive.log` or `inkling-mac.log`; the
@@ -1009,7 +1016,13 @@ Gates:
   directories stalled at its first launchd spawn until a grant was made, and a
   later spawn from the granted path ran. What the grant attaches to (the path, the
   binary's hash or the keepalive job) was not separated, so plan a grant for every new
-  `runtimes/erisinky-<binsha12>/inkling` before its first spawn. While the engine was blocked, the keepalive's other
+  `runtimes/erisinky-<binsha12>/inkling` before its first spawn. The close critique
+  (S1, S6) found that nothing enforced that grant. Mitigation: PR #199 (this repo,
+  open; live after an approved reload) adds a first-open fail-fast to the keepalive
+  (`INKLING_FIRST_OPEN_S`, default 90 s): an engine that has not opened the GGUF by
+  then is killed, an `ALERT` and a macOS notification name the binary to grant, and
+  the path is refused for an hour. Its checks are offline; a real TCC block was not
+  exercised (PR #199 body). While the engine was blocked, the keepalive's other
   children that read the same volume stalled too: vision-mac sat at 0% CPU in
   `Pre-loading model` and was respawned every 900 s, so production vision was
   down until the engine was stopped, and it recovered 42 s later.
@@ -1184,6 +1197,17 @@ numbers are erisinky's unless marked as this repo's.
 - `ri8y`, #20: prefill cancellable between chunks (item 4).
 - `rdm2`, #22: upstream PR #3, the pair accumulator layout, judged by the multi-prompt
   G1b (Approach P1, G1b).
+- `gj36`, #24 (close-critique S5): the chat-template guard in `serve-openai` (Consequences,
+  Negative). Tested in the default suite (SHA-256 FIPS vectors; accept, mutated, key
+  absent and wrong-type synthetic GGUFs through the real reader; the hash check and its refusal text);
+  the check against the real GGUF (`the_real_gguf_template_is_t`, needs `INKLING_GGUF`)
+  is `#[ignore]`d and passed on `inkling-2-mini-gguf@23c938b0` in the PR.
+- G1c on erisinky main `f3f16fe` (which carries PR #22 and PR #23; bead gj36 note and
+  the PR #24 comment): default arm MET (argmax 64/64, KL 0, forced rollback at request 6,
+  249 tokens, 233.4 s) and `--swap` MET in both arms (append request 10, 48,546 tokens
+  swapped; rollback request 6, 47,230 tokens swapped; 64/64, KL 0; 235.7 s). M4,
+  Q4_K_M `23c938b0`, run-2 capture, run from the PR #24 branch (main plus the template
+  guard, which does not touch the example's path), not from `f3f16fe` itself.
 - In this repo: `3nje`, #195, bounded overlay, commit and zip reads in provenance
   (timeouts and wall-clock deadlines; an unreadable zip and a short read refuse;
   `verify --all` skips self-built entries on the box with a summary); `mnz4`, #196,
@@ -1195,10 +1219,15 @@ numbers are erisinky's unless marked as this repo's.
   bug and the PR as written would cost the M4 the fused path (T2
   `erisinky-upstream-pr4-m4-probe-2026-11-30`).
 
-Served build. erisinky main is at `f3f16fe` (the merge of PR #23), past the served
+Served build. erisinky main is at `270ac8b` (the merge of PR #24, on top of `f3f16fe`, the
+merge of PR #23), past the served
 `erisinky@9792189fa312`. None of the follow-ups above is in a manifested binary: the
 served build predates all of them. inkling-mac is off (`inkling-mac.off`). Building
-and manifesting a new build is a future decision and is not done here. The manifest
+and manifesting a new build is a future decision and is not done here. A build of
+erisinky main as it stands would ship the PR #3 pair path (PR #22), which misses the
+single-prompt G1b bound (25/25 argmax but worst KL 0.011567 against 0.0069 on `g1b-long`)
+and passes only the multi-prompt rule it was judged by (Approach P1, G1b); any future
+manifesting must say so. The manifest
 entry the slot would still serve (`models/MANIFEST.json`): `id` `erisinky@9792189fa312`,
 `kind` `runtime`, `status` `verified`, `trust_tier` `self-built`, `source`
 `Hellblazer/erisinky` at revision `9792189fa312c8e6bf0acea2bbdb367c6fce1275`, `build`
@@ -1380,12 +1409,15 @@ whether the model ever emits `<|content_invoke_tool_text|>`.
   answers the routes the health probe already uses.
 - The runtime gets the same accounting as every other served artifact: a commit,
   a toolchain, a lockfile hash, a binary hash reproduced by a second clean build on the laptop (Decision 3)
-  with the pinned build flags, and shown once to match across hosts.
+  with the pinned build flags. The cross-host match (sha 8a0cdf44, laptop and hellmini)
+  was shown once, on an earlier build that is not the served one; the served
+  `aacedf738229` is reproduced on one host and one toolchain (two laptop builds).
 - The source-build path is generic. Any later source-built runtime goes through
   `add-source-build` and `source_repos` instead of a one-off exception.
-- The `.ikv` question was settled offline before anything was built: Exp 0 stopped
-  P4 at the design on 2026-11-30 (see the Deferred section), so no cache
-  complexity was added for a gain the measured trajectories do not show.
+- No `.ikv` cache complexity was built on an unmeasured gain: Exp 0 stopped P4 at
+  the design on 2026-11-30 on mini-swe-agent evidence (see the Deferred section).
+  The question is not settled for qwen-code-shaped traffic, which was not measured
+  at content level.
 
 ### Negative
 
@@ -1396,14 +1428,22 @@ whether the model ever emits `<|content_invoke_tool_text|>`.
   one reason `pin_only` was set; P3 closed with the slot still `pin_only` and not
   pooled (Sam, 2026-11-29).
 - The renderer is a second implementation of T, and T may change with a new
-  GGUF. G1a is the guard and must run on any GGUF change.
+  GGUF. `serve-openai` now refuses a GGUF whose `tokenizer.chat_template` sha256 is
+  not T's pinned `53a9035f3255945704b5857657cfb00c1165090c0641c4f782a0cbf268cc16dc`
+  (erisinky PR #24, merged as `270ac8b`, bead gj36, close-critique S5; the check
+  runs before the port is bound, has no override flag, and a GGUF with no string
+  template key is refused too). G1a is still required to validate a new template
+  before `render.rs` is updated and the pin changed. `run` and `chat` are not
+  guarded; they build their prompts from fixed special tokens and never read the
+  template.
 - `.ikv` mounting is an approximation by construction: a segment's KV was
   computed without the prefix it is mounted after. The logit-parity gate in the
   Deferred section bounds the error and cannot remove it. (Moot while P4 is stopped.)
 - Problem bullet 4, `.ikv` reuse on our path, is not delivered. The stop rests on
-  mini-swe-agent trajectories, whose history is append-only; several spawns
-  reading the same tree are unmeasured, and that is the only route to a high hit
-  rate. The RDR closes partial on that item.
+  mini-swe-agent trajectories, whose history is append-only; qwen-code-shaped
+  traffic was not measured at content level (the battery logs no content), and
+  several spawns reading the same tree are unmeasured, which is the only route to
+  a high hit rate. The RDR closes partial on that item.
 - Effort 0.9 thinking counts against `max_tokens`; a low cap would truncate tool
   calls mid-write (eval rule 4). The battery's 16,384 covers it; ad hoc callers
   may not.
@@ -1443,18 +1483,19 @@ Deferred by Sam on 2026-11-28 (gate round 1, finding S7). P4 starts only when bo
 
 Sam decided on 2026-11-29 (bead gj36.5 note): design now, build after P3. The stitching-repair design (selective recompute of cross-file tokens) and the P4 planning start now, in parallel with P3. P4 is built only after G3a and G3b pass, as the entry condition above says; if P3 fails, P4 stops at the design. The entry conditions and the gates G4a to G4e are unchanged.
 
-**P4 stopped at the design (Sam, 2026-11-30; bead gj36.5.1, T2 `qwen-coprocessor-stack/inkling-p4-exp0-RESULT-2026-11-30`).** The entry conditions were met on 2026-11-30: P3 passed G3a and G3b, and the stitching-repair design exists. Exp 0, run offline on the P3 SWE-bench trajectories and the `gajx` trajectories (nothing ran on a GPU or server), applied the design's stop rule, `h*s*(1-0.025) < 0.30`, where h is the fraction of segments a whole-message key could reuse and s is the segments' share of prefill seconds. It fired on both runs:
+**P4 stopped at the design (Sam, 2026-11-30; bead gj36.5.1, T2 `qwen-coprocessor-stack/inkling-p4-exp0-RESULT-2026-11-30`).** The entry conditions were met on 2026-11-30: P3 passed G3a and G3b, and the stitching-repair design exists. Exp 0, run offline on the P3 SWE-bench trajectories and the `gajx` trajectories (nothing ran on a GPU or server), applied the design's stop rule, `h*s*(1-0.025) < 0.30`, where h is the share of the segments' prefill seconds that a whole-message key could reuse (seconds-weighted: the hit segments' prefill seconds over the segments' prefill seconds, not a count of segments) and s is the segments' share of all prefill seconds. It fired on both runs:
 
-- erisinky V25 (the P3 served config): h = 0.0070, s = 0.302, so h*s*(1-0.025) = 0.0021. 142 segments of at least 1,024 tokens, 1 hit.
-- `gajx`: h = 0.0111, s = 0.448, so 0.0049. 277 segments, 2 hits.
+- erisinky V25 (the P3 served config): h = 0.0070 (2.7 s of 381.0 s of segment prefill; 2.7/381.0 with the rounded seconds shown is 0.0071), s = 0.302, so h*s*(1-0.025) = 0.0021. 142 segments of at least 1,024 tokens, 1 hit (2.7 s).
+- `gajx`: h = 0.0111 ((27.0 + 11.1) s of 3,425.8 s), s = 0.448, so 0.0049. 277 segments, 2 hits. By count the hit rates are 1/142 and 2/277, which is not h.
 - There is no `r_max`: no repair cost r >= 0 projects G4c to 30%, at any per-call overhead (0, 45, 65 or 270 ms). A free repair (r = 0) saves 0.21% of prefill seconds on V25 and 0.49% on `gajx`. No instance of the 25 reaches 30% in either run (best single instance: 2.0% on V25, 6.6% on `gajx`).
 - Cause: mini-swe-agent history is append-only (the common prefix equals the committed prefix on 842 of 847 V25 calls), so every earlier tool result already sits in the live prefix. The only text outside it is the newest observation, which is rarely byte-identical to an earlier one. All three hits (one on V25, two on `gajx`) were a repeated `git diff` result within one instance; none crossed instances.
-- The upper bound that counts any byte-identical run of at least 1,024 tokens (beyond what a whole-message key matches) gives h = 0.178 (V25) and 0.074 (`gajx`), so h*s*0.975 = 0.052 and 0.033, still 6 to 9 times short.
+- The upper bound that counts any byte-identical run of at least 1,024 tokens (beyond what a whole-message key matches) gives h = 0.178 (V25) and 0.074 (`gajx`; the same seconds-weighted measure, inferred, not read), so h*s*0.975 = 0.052 and 0.033, still 6 to 9 times short.
+- The stop is on mini-swe-agent evidence; qwen-code-shaped traffic was not measured at content level. A token-count heuristic on the battery's qwen-code-shaped dispatches (arms A and B, 18 dispatches, log only, no message content) gave h about 0.66 and s about 0.58, which projects 0.39 and 0.36 literally and 0.25 after the raw tail. It is judged not K1-valid, with medium confidence, because the battery logs no content and its fixtures are under 1,024 tokens (every file at most 2,451 bytes, so each continuation region holds at least two tool messages under 1,024 tokens, and the first-request region carries a per-repeat working directory). Its hits exist only because the battery repeats each task three times; K1 h on the battery is about 0 (T2 `inkling-p4-exp0-RESULT-2026-11-30`).
 - Untested: several spawns reading the same tree (parallel coprocessors on the same files). No measured source contains that case, and it is the only route to a high h. It would still need s >= 0.31 and h of about 0.7 to 1.0.
 
 Sam stopped P4 at the design on 2026-11-30. Nothing for P4 was built or allowlisted (`Hellblazer/inkling-ikv` is still not on the allowlist), and gates G4a to G4e were not run. The gate text below is kept as written.
 
-At P4 entry the server gains a `SegmentSource` hook (a trait with a no-op default) so that cached segments can be supplied without forking the server.
+At P4 entry the server gains a `SegmentSource` hook (a trait with a no-op default) so that cached segments can be supplied without forking the server. (Gate text, kept as written. P4 stopped at the design, so the hook was not added.)
 
 6. **`.ikv` segment cache (P4, only if P3 passes).** A `SegmentSource`
    implementation in the existing Hellblazer fork `Hellblazer/inkling-ikv` (Decision 2), which already holds the
@@ -1520,7 +1561,10 @@ data; changing them needs Sam.
   outside the live prefix. Within one session the prefix cache already holds
   every earlier tool result, so the gain shows on re-reads, on evicted
   contexts, and across spawns over the same tree, not on a short battery task.
-  G4c measures whether that is enough.
+  G4c measures whether that is enough. Exp 0 (2026-11-30) measured re-reads only:
+  all three hits were a repeated `git diff` result within one instance; no
+  measured source contained the other-spawns case, and the evicted-context case
+  showed no hit (V25 rollbacks and `gajx` re-prefills, none covering a segment).
 - K2, `inkling-ikv` as a dispatch agentKind. It is measured upstream (M9: 6/6
   rubric, `E README.md:159`) and needs no server. But it is a TUI with its own
   seven tools (`I src/harness/tools.rs:560-573`) and its own sandbox, so its
@@ -1631,3 +1675,4 @@ recommendation the draft carried; his choice is recorded as given (Decisions 11 
 - 2026-11-30: Amended (wording to match the P3 close and the P4 stop; Sam's standing grant 3; PR #193 critique, bead nvhg). Consequences: the P2-state plist bullet is dated and records the P3 build `erisinky@9792189fa312`, and "`pin_only` stays until P3" no longer reads as an expiry; the gate text (Approach P3) and Decision 6 record that the pooling rule was met (arm B 9/9 at 31.57 s) and Sam chose not to pool on 2026-11-29. P4: entry conditions met 2026-11-30, Exp 0 stop rule fired (h*s*(1-0.025) = 0.0021 on V25, 0.0049 on `gajx`), P4 stopped at the design by Sam on 2026-11-30, nothing built or allowlisted, G4a to G4e not run. Sections changed: Status, Approach (P3 gate text, P4 line, P4 gates), Consequences, Deferred, Decisions 6 and 10, Revision History. Bead gj36.5.1, nvhg.
 - 2026-11-30: Amended (close critique 1dc1cdc, findings S1 to S5 and observations; wording to match reviewed code and recorded results, Sam's standing grant 3; the CLAUDE.md paragraph approved by Sam). Sections changed: title, Problem Statement (bullet 4), Decision, items 1, 3, 4 and 6, Bright line, Approach P0 (result, bead z7dk), P1 (G1b bound, after-P1 note), P2 (G2a for the served build, G2b to G2e not re-run, G2c, G2f), P3 (pooling reason), Research Findings (F3), Consequences, Decision 6.
 - 2026-11-30: Amended (final follow-up amendments; wording to match merged, reviewed erisinky PRs and recorded results, Sam's standing grant 3). Decision item 1 and item 4: weak and strong parked contexts (erisinky PR #17, bead 2k83) with limits (a) to (f) and the `would_evict` reason, cancelled prefill (PR #20, bead ri8y); Approach P1 G1b: the multi-prompt G1b for the PR #3 port (PR #22, bead rdm2, Sam's decision of 2026-11-30; the single-prompt 0.0069 bound is still missed on g1b-long); new Follow-ups after P3 (closed beads with PRs, upstream PR #4 not ported, the served build note with its manifest entry, the gate-record rollup); mnz4 stated as live since Sam's reload (Approach P1 after-P1 note, P2 G2f finding, Consequences, Decision item 3); Follow-ups intro reworded (not every bead carries the `rdr-017` label); 51cj M5 load, weak and strong rule history and the same-directory emulation, and present-tense wording in item 4 and item 3 corrected after the fix check. CLAUDE.md: one line, mnz4 live (Sam, 2026-11-30). docs/MODEL_PROVENANCE.md: `keepalive-mac.sh` already calls `install-path` (bead zteb, `cdcb3d3`). Then: 4mrc item 5 merged as erisinky #23 (persona refused off the M5 quad fp16 prefill), served-build note at main f3f16fe, and the item 4 eviction line qualified to erisinky main.
+- 2026-11-30: Amended (close critique 1ab6c1b, findings S1 to S5 and observations; wording to match recorded results, merged erisinky PR #24 and this repo's open PR #199, Sam's standing grant 3). Sections changed: frontmatter (`related_issues`), Status, Problem Statement (bullet 4), Decision item 3 (`INKLING_PAT` quoted from `keepalive-mac.sh`), Approach P2 (G2c relabelled falsified at the first spawn of each new binary path, with the PR #199 mitigation; Phase 2 heading line), Follow-ups after P3 (PR #24, G1c on `f3f16fe`, served-build note), Deferred (h defined as seconds-weighted, battery heuristic, K1 option, gate-text note on `SegmentSource`), Consequences (template guard, cross-host binary, P4 not settled). Bead gj36.
