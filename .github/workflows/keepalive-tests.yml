@@ -1,47 +1,83 @@
-# Offline tests for the macOS keepalive and the phlegethon build-facts script (RDR-017; beads zteb, 41t3, qz54).
-#
-# MANUAL DISPATCH ONLY. ~/.claude/rules/ci-cost-discipline.md: "macOS/premium runners only where the artifact
-# requires the platform: release/tag artifact builds. Never in routine push/PR CI." These tests are not a release
-# artifact build, so they have no push, pull_request or schedule trigger. They are run locally, under /bin/bash
-# (3.2, the shell launchd gives the keepalive), with both the Homebrew and the system python, as part of every
-# keepalive review. This workflow exists to run them on a clean macOS runner on demand (Actions tab, Run workflow).
+# Offline tests for the macOS keepalive and the phlegethon build-facts script (RDR-017; beads zteb, 41t3, qz54, hjru.1).
 #
 # Both scripts drive stock macOS tools (BSD date/stat, /usr/bin/perl, xcrun, ld, pkgutil, scutil), so the job needs
-# a macOS runner and cannot move to ubuntu without a port.
+# macOS. It runs on hellmini's lab pool, class lab-mac-s (2 cores / 4 GB, single-use runner), on every same-repo PR
+# that touches what the tests read. ~/.claude/rules/ci-cost-discipline.md keeps hosted macOS out of routine PR CI,
+# so a PR never falls back to hosted: with the pool off (repo variable QWEN_COPROCESSOR_STACK_CI_POOL=off) or on a
+# fork PR the job is skipped. A manual run goes to the pool, or to hosted macos-15 when the pool is off.
 #
-# Cost discipline: concurrency-grouped with cancel-in-progress, one job, a timeout.
+# Runs on the PR, not on the merge push: PRs are squash-merged after passing, so main is never re-tested.
 
 name: keepalive-tests
 
 on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'scripts/ops/keepalive-mac.sh'
+      - 'scripts/ops/*.plist.example'
+      - 'scripts/ops/tests/**'
+      - 'scripts/ops/provenance/**'
+      - 'scripts/phlegethon/**'
+      - 'models/MANIFEST.json'
+      - 'models/manifest.schema.json'
+      - '.github/workflows/keepalive-tests.yml'
   workflow_dispatch:
 
 concurrency:
   group: keepalive-tests-${{ github.ref }}
   cancel-in-progress: true
 
+permissions:
+  contents: read
+
 jobs:
   offline:
     name: keepalive-mac inkling slot + build-facts (offline, macOS)
-    runs-on: macos-15
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (vars.QWEN_COPROCESSOR_STACK_CI_POOL != 'off' && github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: ${{ vars.QWEN_COPROCESSOR_STACK_CI_POOL != 'off' && 'lab-mac-s' || 'macos-15' }}
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v5
+      # Fail at once, naming the binary, when the pool host lacks one the tests need. Checked on hellmini 2026-11-30.
+      - name: Host binaries present
+        if: runner.environment == 'self-hosted'
+        shell: bash
+        run: |
+          set -u
+          missing=0
+          for b in /bin/bash /usr/bin/python3 /usr/bin/perl /usr/bin/xcrun /usr/bin/ld /usr/sbin/pkgutil /usr/sbin/scutil git; do
+            command -v "$b" >/dev/null 2>&1 || { echo "host missing: $b"; missing=1; }
+          done
+          exit "$missing"
 
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      # setup-uv works on the pool's non-admin runner user (nexus's CA-3 job uses it on lab-mac-s). python-version
+      # alone only sets UV_PYTHON; activate-environment puts a 3.12 venv first on PATH, outside the checkout.
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78  # v7
         with:
           python-version: "3.12"
+          activate-environment: true
+          venv-path: ${{ runner.temp }}/py312
 
-      # /bin/bash is 3.2, the shell launchd gives the keepalive. python3 on PATH is 3.12 here.
+      # /bin/bash is 3.2, the shell launchd gives the keepalive.
       - name: keepalive-mac inkling slot test (python 3.12)
-        run: /bin/bash scripts/ops/tests/test-keepalive-mac-inkling.sh
+        run: |
+          python3 -c 'import sys; assert sys.version_info[:2] == (3, 12), sys.version'
+          /bin/bash scripts/ops/tests/test-keepalive-mac-inkling.sh
 
       - name: build-facts test (python 3.12)
         run: /bin/bash scripts/phlegethon/test-build-facts.sh
 
       # The system python is 3.9, what the keepalive can fall back to; /usr/bin first on PATH selects it.
       - name: keepalive-mac inkling slot test (system python)
-        run: PATH="/usr/bin:/bin:$PATH" /bin/bash scripts/ops/tests/test-keepalive-mac-inkling.sh
+        run: |
+          PATH="/usr/bin:/bin:$PATH" python3 -c 'import sys; assert sys.version_info[:2] == (3, 9), sys.version'
+          PATH="/usr/bin:/bin:$PATH" /bin/bash scripts/ops/tests/test-keepalive-mac-inkling.sh
 
       - name: build-facts test (system python)
         run: PATH="/usr/bin:/bin:$PATH" /bin/bash scripts/phlegethon/test-build-facts.sh
