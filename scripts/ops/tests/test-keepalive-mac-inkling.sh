@@ -844,6 +844,49 @@ has "the deferral is logged" "inkling-mac down; reclaimable RAM < 27G — deferr
 MEM=0; ensure_mlx 8086 inkling-mac INKLING_PID INKLING_DEADLINE start_inkling "$INKLING_MIN_FREE_GB" inkling_up
 expect "memory ok: start_inkling is called" 1 "$STARTED"
 has "the main loop passes INKLING_MIN_FREE_GB and inkling_up to ensure_mlx" 'ensure_mlx 8086 inkling-mac INKLING_PID INKLING_DEADLINE start_inkling "$INKLING_MIN_FREE_GB" inkling_up' "$ka"
+# the deferral line is logged once per streak, not every tick (bead mnz4 item 3)
+STARTED=0; MEM=1; rlog; INKLING_PID=0; INKLING_DEADLINE=0
+ensure_mlx 8086 inkling-mac INKLING_PID INKLING_DEADLINE start_inkling "$INKLING_MIN_FREE_GB" inkling_up
+ensure_mlx 8086 inkling-mac INKLING_PID INKLING_DEADLINE start_inkling "$INKLING_MIN_FREE_GB" inkling_up
+ensure_mlx 8086 inkling-mac INKLING_PID INKLING_DEADLINE start_inkling "$INKLING_MIN_FREE_GB" inkling_up
+expect "memory short for three ticks: one deferral line" 1 "$(grep -c 'deferring respawn' "$LOGF")"
+MEM=0; ensure_mlx 8086 inkling-mac INKLING_PID INKLING_DEADLINE start_inkling "$INKLING_MIN_FREE_GB" inkling_up
+MEM=1; ensure_mlx 8086 inkling-mac INKLING_PID INKLING_DEADLINE start_inkling "$INKLING_MIN_FREE_GB" inkling_up
+expect "a respawn re-arms the deferral line" 2 "$(grep -c 'deferring respawn' "$LOGF")"
+expect "the deferral dedupe is per label" 1 "$(rlog; ensure_mlx 8085 coder-mac CODER_PID CODER_DEADLINE start_inkling 50 inkling_up; ensure_mlx 8085 coder-mac CODER_PID CODER_DEADLINE start_inkling 50 inkling_up; grep -c 'coder-mac down' "$LOGF")"
+
+# --- a running inkling is restarted in place; a crashed one hands the memory to coder-mac (bead mnz4, review) --------------------
+# Real start_inkling and start_coder again (the memory section replaced start_inkling with a stub): the sequence is inkling
+# adopted while coder-mac.off was present, the coder slot re-enabled with no coder server, then inkling wedges.
+. "$tmp/fns.sh"
+coder_server_up()  { [ "$CODER_UP" = 1 ]; }
+inkling_server_up() { [ "$INK_UP" = 1 ]; }
+reap_pat() { REAPS="$REAPS|$1:$2"; }
+pgrep() { return 1; }
+MEM=0; PROBE_FAILS_MAX=3
+reset; INKLING_ENABLED=1; CODER_ENABLED=1; CODER_UP=0; INK_UP=1; rm -f "$CODER_OFF_FILE"
+INKLING_PROBE_FAILS=0; DEFER_LOGGED_inkling_mac=0
+lsof() { echo 4711; }
+wedged() { return 1; }
+for i in 1 2; do ensure_mlx 8086 inkling-mac INKLING_PID INKLING_DEADLINE start_inkling "$INKLING_MIN_FREE_GB" wedged; done
+expect "wedged inkling, coder slot enabled but its server down: no restart before the third failed probe" "" "$REAPS"
+ensure_mlx 8086 inkling-mac INKLING_PID INKLING_DEADLINE start_inkling "$INKLING_MIN_FREE_GB" wedged; wait "$INKLING_PID" 2>/dev/null
+expect "the third failed probe reaps the wedged server by INKLING_PAT" "|$INKLING_PAT:inkling-mac" "$REAPS"
+expect "and restarts it in place (the stub binary ran)" 1 "$([ -f "$STUB_OUT" ] && echo 1 || echo 0)"
+hasnt "and logs no exclusion refusal" "REFUSING" "$LOGF"
+# the same slot state with a coder server up still refuses, wedged or not
+reset; CODER_UP=1; INK_UP=1; start_inkling
+expect "coder server up: a running inkling is not restarted (the server clause is unconditional)" "0|" "$([ -f "$STUB_OUT" ] && echo 1 || echo 0)|$REAPS"
+CODER_UP=0
+# inkling crashed (no server): the slot clause refuses a fresh one, and coder-mac's start goes past the exclusion
+reset; INK_UP=0; CODER_ENABLED=1; rm -f "$CODER_OFF_FILE"; start_inkling
+expect "inkling crashed, coder slot enabled: a new inkling is refused" 0 "$([ -f "$STUB_OUT" ] && echo 1 || echo 0)"
+has "and the refusal names the coder slot" "its slot is enabled and $CODER_OFF_FILE is absent" "$LOGF"
+coder_prov_ok() { PROV_REASON="stub: not manifested"; return 1; }
+CODER_EXCL_REFUSED=0; CODER_REFUSED=0; PROVENANCE_ENFORCE=1; start_coder
+has "and coder-mac's start is not refused by the exclusion (it reaches its own gate)" "REFUSING to launch coder-mac — stub: not manifested" "$LOGF"
+unset -f coder_prov_ok wedged lsof pgrep
+CODER_ENABLED=0; INKLING_ENABLED=0
 
 # --- logs stay on internal storage (launchd opens them before exec; TCC blocks external volumes) -----------------------
 has "the server log goes under \$LOGDIR" '>> "$LOGDIR/inkling-mac.log" 2>&1' "$ka"

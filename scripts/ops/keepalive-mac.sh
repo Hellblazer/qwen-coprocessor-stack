@@ -201,10 +201,11 @@ coder_up(){
 # globals for the next tick.
 ensure_mlx() {
   local port="$1" label="$2" pidvar="$3" dlvar="$4" startfn="$5" minfree="${6:-$MIN_FREE_GB}" probe="${7:-up}" pid dl now
-  local failvar="${pidvar%_PID}_PROBE_FAILS" fails
+  local failvar="${pidvar%_PID}_PROBE_FAILS" fails deferflag
   if "$probe" "$port"; then
     if [ "${!dlvar:-0}" -ne 0 ]; then log "$label UP (:$port)"; printf -v "$dlvar" '%s' 0; fi
     printf -v "$failvar" '%s' 0
+    printf -v "DEFER_LOGGED_${label//[^A-Za-z0-9]/_}" '%s' 0
     return 0
   fi
   pid="${!pidvar:-0}"; dl="${!dlvar:-0}"; now=$(date +%s)
@@ -222,8 +223,12 @@ ensure_mlx() {
     fi
   fi
   printf -v "$failvar" '%s' 0
-  if mem_ok "$minfree"; then "$startfn"; else
-    log "$label down; reclaimable RAM < ${minfree}G — deferring respawn (memory backstop)"
+  # The deferral line is logged once per streak of deferrals (it used to repeat every tick for as long as memory
+  # stayed short, which buried the exclusion refusals of bead mnz4); a respawn or the server coming up re-arms it.
+  deferflag="DEFER_LOGGED_${label//[^A-Za-z0-9]/_}"
+  if mem_ok "$minfree"; then printf -v "$deferflag" '%s' 0; "$startfn"; else
+    [ "${!deferflag:-0}" = 1 ] || log "$label down; reclaimable RAM < ${minfree}G — deferring respawn (memory backstop)"
+    printf -v "$deferflag" '%s' 1
   fi
 }
 start_vision() {
@@ -250,10 +255,17 @@ start_reason() {
 }
 # Mutual exclusion of coder-mac and inkling-mac (bead mnz4, RDR-017 G2f). With coder-mac loaded beside inkling
 # the machine read free_gb 49 while swap was 24.3 of 25.6 GB, so the free-memory backstop (mem_ok) cannot be what
-# defers the second model. A hard rule instead: whichever is up first keeps the memory and the other is refused,
-# with one REFUSING line per state change. Neither slot ever stops the other's server. "Up" is a process matching
-# the slot's own pattern (loading counts) or a listener on its port; a remembered pid is not used, since a dead
-# server's pid can be reused. With inkling-mac disabled (the default) none of this runs.
+# defers the second model. Hard rules instead, with one REFUSING line per state change; neither slot ever stops the
+# other's server:
+#   - coder-mac's server is up: inkling-mac is refused (spawn, adopt; the tick leaves both alone), always.
+#   - inkling-mac's server is up: coder-mac is refused (start_coder), always.
+#   - neither is up: inkling-mac is refused while coder-mac's slot is enabled and coder-mac.off is absent (the coder
+#     starts on its tick and takes the memory); it may start when the slot is disabled or held off.
+#   - an inkling server that is already running stays managed even when the coder slot is enabled and its server is
+#     down: if it wedges it is restarted in place. If it crashes instead, nothing of it is left to protect, the slot
+#     clause refuses a new one, and coder-mac starts on the next tick.
+# "Up" is a process matching the slot's own pattern (loading counts) or a listener on its port; a remembered pid is
+# not used, since a dead server's pid can be reused. With inkling-mac disabled (the default) none of this runs.
 coder_server_up(){
   pgrep -f "$CODER_PAT" >/dev/null 2>&1 && return 0
   lsof -tiTCP:8085 -sTCP:LISTEN >/dev/null 2>&1
@@ -387,12 +399,14 @@ inkling_refuse(){
   [ "$INKLING_REFUSED" = "$key" ] || log "REFUSING to launch inkling-mac — $2"
   INKLING_REFUSED="$key"
 }
-# coder_blocks_inkling: is coder-mac up, or would the next tick start it? Yes when its server is running, or its
-# slot is enabled and its off file is absent. Sets CODER_BLOCK_WHY. inkling-mac can run only while coder-mac is
-# held down (touch the off file, or CODER_MAC_ENABLED=0 in the plist's environment).
+# coder_blocks_inkling: is coder-mac up, or would the next tick start it? Yes when its server is running, or when its
+# slot is enabled, its off file is absent and no inkling server is running (a running inkling is restarted in place,
+# not refused: refusing it would leave a wedged server unreaped, and coder-mac blocked by it). Sets CODER_BLOCK_WHY.
+# inkling-mac can start fresh only while coder-mac is held down (touch the off file, or CODER_MAC_ENABLED=0 in the
+# plist's environment).
 coder_blocks_inkling(){
   if coder_server_up; then CODER_BLOCK_WHY="its server is running on :8085"; return 0; fi
-  if [ "$CODER_ENABLED" = 1 ] && [ ! -e "$CODER_OFF_FILE" ]; then
+  if [ "$CODER_ENABLED" = 1 ] && [ ! -e "$CODER_OFF_FILE" ] && ! inkling_server_up; then
     CODER_BLOCK_WHY="its slot is enabled and $CODER_OFF_FILE is absent: touch it to give the memory to inkling-mac"; return 0
   fi
   return 1

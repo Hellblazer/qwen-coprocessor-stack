@@ -924,20 +924,29 @@ What the slot does:
 - **Not beside coder-mac.** The two are mutually exclusive (bead mnz4). With
   coder-mac loaded next to inkling the Mac read 49 GB reclaimable while swap was
   24.3 of 25.6 GB (RDR-017 G2f), so the memory floor above cannot be what keeps
-  them apart. The rule: the keepalive does not spawn inkling-mac while coder-mac's
-  server is running (or loading, or something listens on `:8085`) **or** while
-  coder-mac's slot is enabled and `~/.qwen-coprocessor-stack/coder-mac.off` is
-  absent, and it does not start coder-mac while an inkling-mac server is running.
-  So to run inkling-mac: `touch ~/.qwen-coprocessor-stack/coder-mac.off`, wait one
-  tick for coder-mac to stop, then take inkling-mac's off file away. To go back:
-  `touch inkling-mac.off`, wait a tick, then `rm coder-mac.off`. A refusal logs one
-  line per state change (`REFUSING to launch inkling-mac — coder-mac is up (...)`,
-  `REFUSING to launch coder-mac — inkling-mac is serving ...`) and neither server
-  is ever stopped by the other's rule. Adopting a running inkling-mac server at
-  keepalive start is refused only when coder-mac's server is running too; with both
-  up the tick leaves both alone (`REFUSING to run inkling-mac`) and you stop one by
-  hand with its off file. `QWEN_PROVENANCE_ENFORCE=0` does not lift it. With the
-  inkling slot disabled none of this runs and coder-mac is unaffected.
+  them apart. The rules, each logging one `REFUSING` line per state change, and
+  neither server is ever stopped by the other's rule:
+  1. coder-mac's server is running (or loading, or something listens on `:8085`):
+     inkling-mac is never spawned or adopted, and a tick that finds both servers up
+     leaves both alone (`REFUSING to run inkling-mac`; stop one with its off file).
+  2. an inkling-mac server is running: coder-mac is never started
+     (`REFUSING to launch coder-mac — inkling-mac is serving`).
+  3. neither is running: a new inkling-mac is refused while coder-mac's slot is
+     enabled and `~/.qwen-coprocessor-stack/coder-mac.off` is absent, because coder-mac
+     starts on its own tick and takes the memory. It may start when the slot is
+     disabled or `coder-mac.off` exists.
+  4. an inkling-mac server that is already running stays managed when coder-mac's
+     slot is enabled but its server is down (for example the off file was removed
+     while inkling served): a wedged one is restarted in place. If it crashes
+     instead, rule 3 refuses a new one and **coder-mac starts on the next tick**,
+     taking the memory.
+  So to run inkling-mac: `touch coder-mac.off`, wait one tick for coder-mac to stop,
+  then take `inkling-mac.off` away. To go back: `touch inkling-mac.off`, wait a tick,
+  then `rm coder-mac.off`. Adopting a running inkling-mac server at keepalive start
+  is refused only under rule 1. `QWEN_PROVENANCE_ENFORCE=0` does not lift any of it.
+  With the inkling slot disabled none of this runs and coder-mac is unaffected.
+  The repeated "deferring respawn (memory backstop)" line is now logged once per
+  streak of deferrals, so a slot held down by this rule no longer fills the log.
 - **Ready** means `/health` answers, and, until the first success after a spawn,
   a one-token completion too.
 - **Off switch.** `touch ~/.qwen-coprocessor-stack/inkling-mac.off` stops it
