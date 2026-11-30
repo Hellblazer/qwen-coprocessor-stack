@@ -1,5 +1,5 @@
 ---
-title: "Inkling 2 Mini on erisinky — an OpenAI-compatible endpoint in the Hellblazer fork, a source-built runtime under RDR-016, a keepalive-mac slot, and content-addressed .ikv segment reuse behind the supervisor (deferred, P4)"
+title: "Inkling 2 Mini on erisinky — an OpenAI-compatible endpoint in the Hellblazer fork, a source-built runtime under RDR-016, a keepalive-mac slot, and content-addressed .ikv segment reuse behind the supervisor (P4 stopped at the design by Exp 0, 2026-11-30; not built)"
 id: RDR-017
 type: Design
 status: accepted
@@ -52,7 +52,9 @@ erisinky is fast on this Mac, and nothing in the stack can use it:
   is implemented only inside `inkling-ikv`'s own TUI harness, which runs its own
   tool loop. Our agents read files through qwen-code tools and send the text
   back as plain message content, so the harness's interception point does not
-  exist on our path.
+  exist on our path. Disposition (2026-11-30): not solved. P4 stopped at the
+  design on Exp 0 evidence, bounded to the mini-swe-agent workload; several
+  spawns reading the same tree were not measured (see Deferred).
 
 ## Context
 
@@ -208,15 +210,19 @@ Mac: battery median 31.6 s (run-010).
 Serve Inkling 2 Mini from an OpenAI-compatible server written into the
 Hellblazer fork of erisinky, admit the binary under RDR-016 as a reproducible
 source build, hold it in a new keepalive-mac slot as a `pin_only` backend, and
-measure it on the battery before any `.ikv` work. The `.ikv` segment cache is deferred within this RDR
-(Decision 10); its entry conditions and gates are under Deferred: .ikv segment
+measure it on the battery before any `.ikv` work. The `.ikv` segment cache was deferred within this RDR
+(Decision 10) and then stopped at the design by Exp 0 on 2026-11-30; nothing for it was built. Its entry
+conditions, the Exp 0 result and the unrun gates are under Deferred: .ikv segment
 reuse (P4).
 
 ### In scope
 
 1. **`inkling serve-openai`** in `Hellblazer/erisinky` (the module `src/openai/`,
    exported from `lib.rs`; a new subcommand so the existing `serve` is untouched).
-   Reviewed P1 code: erisinky `132edf5` (beads gj36.2.12 to gj36.2.16).
+   Reviewed P1 code: erisinky `132edf5` (beads gj36.2.12 to gj36.2.16). The
+   build the slot serves since P3 is `9792189fa312` (manifest `erisinky@9792189fa312`),
+   which adds erisinky PR #8 (the pinned head, item 4) and PR #9 (a one-token
+   prefill fix, Phase 1 below) to the reviewed code.
    - Routes: `POST /v1/chat/completions` (streaming and not), `GET /v1/models`,
      `GET /health`, `GET /props` with `build_info` = `erisinky-<12-hex commit>`.
      Binds `127.0.0.1` by default; the supervisor is on the same Mac. `--host`
@@ -228,7 +234,8 @@ reuse (P4).
      answers. `/health` also reports the queue depth, whether the engine is
      busy, its heartbeat age, the committed length, the prefix counters and the
      parked-context counters (`parks`, `swaps`, `evictions`, `park_skips`,
-     `parked_bytes`, `parked_entries`; item 4).
+     `parked_bytes`, `parked_entries`; item 4), and from `9792189fa312` the pinned-head
+     counters `pin_restores` and `pin_bytes` (item 4).
    - Threading as in `webui.rs`: accept thread, a thread per connection for
      HTTP parsing, one engine thread that owns `Engine` and the session, a FIFO
      job queue. The `Tokenizer` is not on the engine thread: it is one
@@ -291,13 +298,16 @@ reuse (P4).
      logits, an exact retry of the last prompt is a restore alone and prefills
      nothing. A request that diverges before both checkpoints is a full
      re-prefill, counted apart from rollbacks. Each request writes one log line
-     of 18 `key=value` fields in fixed order (`src/openai/reqlog.rs`): `ts`
+     of 19 `key=value` fields in fixed order on the served build `9792189fa312`
+     (18 at `132edf5`; `src/openai/reqlog.rs`): `ts`
      (epoch ms), `req`, `outcome`, `status`, `prompt_tokens`,
      `prefilled_tokens`, `committed`, `lcp`, `rollback` (the depth, or `none`),
      `restore` (`exact` or `none`), `full_reprefill`, `prompt_s`,
      `decode_tokens`, `decode_s`, `decode_tok_s`, `peak_ctx`, `finish_reason`,
      `swapped` (`yes` when a parked context was swapped in for the request, so
-     `committed` and `lcp` are that context's; item 4).
+     `committed` and `lcp` are that context's; item 4) and `pinned` (last; added
+     by erisinky PR #8, bead eza3, item 4). Readers parse the line by key name, so
+     a build that appends keys still parses (the metrics extractor does).
      `restore=exact` is not a rollback and does not count in the G1d rate. So a
      template mismatch shows up as a rate, not a silent slowdown. Refused and
      skipped requests are logged too, with `-` for what they cannot know.
@@ -506,8 +516,22 @@ reuse (P4).
      128K, up to about 1.6 GiB prefill scratch (0.4 MiB/token at a 4,096-token
      chunk, `I DESIGN.md:16`), the 4 GiB parked-context cap from item 4, and
      about 0.49 GiB outside that cap (the live context's two checkpoints, 0.33
-     GiB, and the live context's `tip` snapshot during a swap, 0.16 GiB). The sum
-     is 26.4, rounded up. G2f records the memory actually used (Phase 2, G2f).
+     GiB, and the live context's `tip` snapshot during a swap, 0.16 GiB), and from
+     `9792189fa312` the pinned-head snapshot, 0.16 GiB (item 4), also outside the cap. The
+     sum is 26.4 without the pin and 26.55 with it, against the 27 floor (bead eza3
+     records the 0.45 GiB of headroom); both round up to 27. G2f records the memory
+     actually used (Phase 2, G2f). The backstop reads `free_gb`, which counts mapped
+     weights as reclaimable and so cannot see the swap pressure that loading
+     coder-mac beside inkling puts on the Mac (G2f: `free_gb` 49 while swap stood at
+     24.3 of 25.6 GB). It is a floor for inkling's own footprint and not the control
+     for that case; the next bullet is.
+   - Mutual exclusion with coder-mac (bead mnz4, PR #196, merged 2026-11-30; live only
+     after a keepalive reload Sam approves). The keepalive does not spawn or adopt the
+     inkling slot while coder-mac is up (its :8085 server, or its slot enabled and not
+     off-filed), and does not start coder-mac while inkling serves. A running
+     inkling may restart itself. It never kills the other server, and logs a
+     `REFUSING`-style line once per state change. Until that reload, nothing enforces
+     the exclusion; the off-files are the only switch.
    - Backend entry: `id inkling-mac`, `url http://localhost:8086/v1`,
      `tier remote`, `capacity heavy`, `weight 1`, `ctx_size 131072`,
      `modality text`, `pin_only true`, `expected_build erisinky-<commit12>`,
@@ -575,8 +599,18 @@ reuse (P4).
      one. Neither is handled yet (bead 2k83).
    - A context is parked whole, so a new conversation that shares only the
      system prompt and the tools with a parked one still pays a full prefill (the
-     90 to 98 s of G1d). Bead eza3 is the open answer, now scoped to one pinned
-     snapshot at the end of that head.
+     90 to 98 s of G1d). Bead eza3 answered it (closed; merged as erisinky PR #8,
+     205014b with fix 5b3e062): see Pinned head below.
+   - Pinned head (PR #8, bead eza3, merged 2026-11-29). One pinned snapshot of the
+     engine state at the end of the tool declaration, 41,476 tokens in the captures
+     (the head shared by all 22 captured requests; sessions diverge inside
+     qwen-code's system message, so the head is the tool declaration and not
+     system plus tools). It costs about 164 MiB, sits outside `--park-bytes`, and
+     serves every session that shares the head. A second session's first request
+     prefilled 3,795 of 45,271 tokens in 10.5 s, against 106.5 s for the full
+     re-prefill in the same run (`--no-pin-head`), with identical replies. One pin
+     slot; alternating tool lists were not measured. A pin restore is counted in
+     `pin_restores` and marked `pinned` on the request line.
    - Evidence recorded on bead gj36.3.1 (the author's laptop runs): switching
      between two interleaved 8K conversations fell from 10.1-10.6 s to
      0.24-0.31 s; after a swap-in, an append (48,546 tokens) and a rollback
@@ -588,7 +622,8 @@ reuse (P4).
    whose only eligible text backend is `inkling-mac` (the battery has no backend
    pin: `driver.ts` and `run_battery.py` pass none).
 
-6. `.ikv` segment reuse: deferred; see Deferred: .ikv segment reuse (P4).
+6. `.ikv` segment reuse: stopped at the design (Exp 0, Sam, 2026-11-30); nothing
+   built; see Deferred: .ikv segment reuse (P4).
 
 ### Out of scope
 
@@ -621,8 +656,9 @@ not match, such as a hand-run engine, is not gated: it is never treated as up,
 never killed, and nothing is started beside it, and the keepalive alerts about it
 at start, for each new pid and hourly. A server the adopt gate refuses is left
 running and alerted about, not stopped. The supervisor's `expected_build` probe
-checks the commit, not the binary hash. A cached KV segment is mounted only under a key computed
-from the exact bytes in the current request and the served GGUF's sha256.
+checks the commit, not the binary hash. A cached KV segment would be mounted only under a key computed
+from the exact bytes in the current request and the served GGUF's sha256; this
+last rule is moot while P4 is stopped, since no segment is cached or mounted.
 
 ### Approach
 
@@ -665,7 +701,9 @@ engine trait, then the real engine. Gates:
   `inkling check --ref` (`E src/main.rs:245-309`) against a llama.cpp reference
   dump, applies, since `llama.cpp@b12649-macos-arm64` loads the Q4_K_M (Key
   discovery, 017-research-7); its
-  bound is upstream's published parity (61/61 argmax, worst KL 0.0026 on decode;
+  bound is upstream's published parity (61/61 argmax, worst KL 0.0026 on decode,
+  read as below 0.00265 under Sam's ruling of 2026-11-29, Decision 12, made after
+  the M4 Max measured 0.002639 and applied to this gate text afterwards;
   25/25, worst 0.0069 after a 2,379-token prefill; `E README.md:150`). The
   dumper `tools/ref_logits.cpp` is built against the llama.cpp b12649 headers
   from the manifested `llama.cpp@b12649-xcframework` (bead z5od, PR #167), and
@@ -717,11 +755,34 @@ engine trait, then the real engine. Gates:
   it. None was a side request. This is the case the entry condition of bead eza3
   (periodic prefill-chunk checkpoints) asked for. It is input for P2 or P3 and
   changes nothing in P1.
+- After P1: the served build. The build the slot has served since P3 is erisinky
+  `9792189fa312`, not the `132edf5` that P1 closed on. It carries two later merges.
+  PR #8 (bead eza3) added the pinned head: the request line has 19 keys with
+  `pinned` last, and `/health` reports `pin_restores` and `pin_bytes` (item 4). PR #9
+  (bead und7, the port of upstream Eriskii/erisinky PR #2; 82bd5c1, tests ae0f032,
+  c563ff7) made `mix_t` always use the batch kernel: a one-token prefill batch went
+  to the single-token kernel, which does not read the batch layout, and gave
+  wrong logits that varied run to run (KL 0.06 to 16 upstream). Prefix reuse can
+  send a one-token suffix after a restore, so the fork was exposed. G1a to G1c were
+  re-run on c563ff7, the tree after PR #9, and are recorded on beads eza3 and und7:
+  `inkling binv` identical at every split including the 41,476-token head; G1a
+  126/126 and 24/24; G1c every arm including the pin (live and swapped, 64/64 at
+  KL 0, with failing controls); G1b decode 61/61 at worst KL 0.002639 and 25/25
+  after prefill at worst KL 0.005547, equal to the baseline above. G1d was not
+  re-run, and its rollback rate is not comparable to the build under it: a same-conversation
+  early edit now counts as a pin restore, where it was a rollback. The one-token
+  fix and the pin are on the laptop only (the fp16 prefill kernels of upstream PR #3
+  are not merged, bead rdm2).
 
 #### Phase 2 (CLOSED, 2026-11-29): Provenance and keepalive (this repo, items 2-4)
 
 Closed on 2026-11-29, bead gj36.3. Code reviewed and merged the same day: items 2 and 3 as PRs #171 to #177 and #179 to #181 in this
 repo (the manifest entry is #181), the example config as #183, item 4 as erisinky PR #7. Results are under each gate. G2a to G2e passed; G2f is a measurement.
+G2a was repeated for the P3 binary (below). G2b to G2e were not re-run on
+`9792189fa312`: they ran on earlier builds, G2d on `234938483af0`, and G2e's swap plan
+changed when the pin arrived (a second session's first request now prefills its suffix
+from the pinned head instead of in full, so its "first request" is no longer
+the case G2e measured). They stand as results of the builds they ran on.
 
 Entry condition: none beyond P1. The earlier condition, hellmini installs approved to labrun before G2a, no longer applies: on 2026-11-28 Sam decided that G2a runs on the laptop only and hellmini returns to CI use (017-research-16).
 
@@ -750,6 +811,13 @@ Gates:
   SDK, `ld -v`, CLT version, remap targets and link arg were equal in both facts
   files; only the worktree and the remap source prefix differed. Nothing was
   written to the manifest.
+  Result for the served build, 2026-11-29 (manifest `erisinky@9792189fa312`,
+  recorded by `add-source-build` and `record-reproduction`): two laptop builds, the
+  first in `/Volumes/SanHell/tmp/erisinky-r2a` and the second in a fresh clone at
+  `erisinky-r2b`, each with the pinned target-dir removed first, gave the same
+  sha256 `aacedf738229...` and 3,003,752 bytes, on the same toolchain (Command Line
+  Tools 27.2.0.0.1792721180, SDK 27.2). The entry has two `builds` records and one
+  `reproduced_on` host, as item 2 says it must.
 - G2b, refusal. At each spawn the keepalive refuses a binary with one byte
   changed (the binary is hashed with `check-path --verify-sha256`, so a change
   that keeps the size is caught), a GGUF of the wrong size (size only), and a
@@ -781,7 +849,10 @@ Gates:
   TCC check: Full Disk Access is granted to `/bin/bash`, and it is not yet known
   whether a plain Mach-O exec'd by bash needs a grant of its own, the way
   `Python.app` did. Falsified by `Operation not permitted` or a silent hang.
-  Result, 2026-11-29 (bead gj36.3.14): PASS on a clean reload. `launchctl
+  Result, 2026-11-29 (bead gj36.3.14): met after a manual Full Disk Access grant;
+  the gate's falsifier, a silent hang, fired on the first spawn and fired again for
+  the P3 binary (below), so unattended start did not hold for a new binary. The
+  pass is a clean reload after the grant. `launchctl
   bootstrap` at 08:21:52, the slot spawned at 08:21:56, and the first one-token
   completion returned 200 at +35 s (`LOAD_BUDGET` is 900 s). There was no
   `Operation not permitted` in `mac-keepalive.log` or `inkling-mac.log`; the
@@ -794,8 +865,14 @@ Gates:
   granted access (the bead records it as Full Disk Access). For a fresh install
   that means the binary, or the keepalive job that starts it, needs Full Disk
   Access or a TCC consent before it can read the GGUF on `/Volumes/SanHell`, and
-  a missing grant shows no error. Whether a new install directory needs a new
-  grant was not tested. While the engine was blocked, the keepalive's other
+  a missing grant shows no error. It recurred for the P3 binary,
+  `runtimes/erisinky-aacedf738229/inkling` (bead gj36.4 note, recorded in
+  `docs/USER_GUIDE.md`): its first spawn stalled about 20 minutes, vision-mac stalled
+  with it, and a grant cleared it. Observed, then: each of the two new install
+  directories stalled at its first launchd spawn until a grant was made, and a
+  later spawn from the granted path ran. What the grant attaches to (the path, the
+  binary's hash or the keepalive job) was not separated, so plan a grant for every new
+  `runtimes/erisinky-<binsha12>/inkling` before its first spawn. While the engine was blocked, the keepalive's other
   children that read the same volume stalled too: vision-mac sat at 0% CPU in
   `Pre-loading model` and was respawned every 900 s, so production vision was
   down until the engine was stopped, and it recovered 42 s later.
@@ -872,7 +949,8 @@ Gates:
   backstop)` at 08:18:48 and on each tick, with :8086 closed. `coder-mac.off`
   and the floor override were restored. For Decision 6: `free_gb` does not see
   the pressure that mapped weights put on swap, so the backstop cannot be
-  counted on to defer when coder-mac is loaded.
+  counted on to defer when coder-mac is loaded. The keepalive's mutual exclusion
+  (item 3, bead mnz4) is the answer to this finding; it is live after an approved reload.
 
 #### Phase 3 (CLOSED, 2026-11-29): Battery (item 5)
 
@@ -898,7 +976,9 @@ context and rollbacks. Gates:
 - Pooling follows Decision 6: `pin_only` stays unless 9/9 at a counting-arm median
   within 1.5x of Coder-Next MLX (about 47 s), then pooled with `roles: ["code"]`.
   The rule's numbers were met (arm B 9/9 at 31.57 s), and Sam chose not to pool on
-  2026-11-29 ("keep it off, close 4.7"); see Phase 3 results below.
+  2026-11-29 ("keep it off, close 4.7"). His reason, stated on 2026-11-30:
+  coexistence with coder-mac (G2f: with coder-mac loaded beside inkling, `free_gb`
+  read 49 while swap stood at 24.3 of 25.6 GB). See Phase 3 results below.
 
 Closed on 2026-11-29, bead gj36.4 (children gj36.4.4 to gj36.4.9). Results:
 
@@ -920,7 +1000,9 @@ Closed on 2026-11-29, bead gj36.4 (children gj36.4.4 to gj36.4.9). Results:
   `gajx`, so the differences are not attributable (T2
   `qwen-coprocessor-stack/inkling-erisinky-swebench-v25-RESULT-2026-11-29`).
 - Pooling (bead gj36.4.7, Decision 6): the battery met the rule's numbers, and Sam
-  decided on 2026-11-29, "keep it off, close 4.7". inkling-mac is not pooled; it
+  decided on 2026-11-29, "keep it off, close 4.7", and gave the reason on 2026-11-30:
+  coexistence with coder-mac (G2f: `free_gb` 49 with swap at 24.3 of 25.6 GB while both
+  were loaded). inkling-mac is not pooled; it
   stays `pin_only`, was turned off after P3 with `inkling-mac.off`, and
   `INKLING_EFFORT` was reset to 0.9 (Decision 5 and the P3 paragraph say the same).
 - Documentation (bead gj36.4.9): `docs/USER_GUIDE.md` has the slot, the off-file,
@@ -954,8 +1036,8 @@ Closed on 2026-11-29, bead gj36.4 (children gj36.4.4 to gj36.4.9). Results:
   `<|content_model_end_sampling|>`, 15 non-unused special tokens, template as
   summarized above.
 - **F3 (2026-11-28).** qwen-code 0.15.6 request shape and `read_file` transform
-  as cited in Context. Not yet checked against the CLI binary that the SDK
-  spawns through the RDR-002 wrapper; P0 does that.
+  as cited in Context. The CLI binary that runs is the global one through the
+  RDR-002 wrapper, and F3 holds for it (Key discoveries, first item); P0 done.
 - **F4 (2026-11-28).** `inkling-ikv` keys cartridges by FNV-1a 64 of its own
   document framing and records no model identity; its OpenAI proxy exists only
   in `DESIGN.md`.
@@ -1091,9 +1173,9 @@ whether the model ever emits `<|content_invoke_tool_text|>`.
   with the pinned build flags, and shown once to match across hosts.
 - The source-build path is generic. Any later source-built runtime goes through
   `add-source-build` and `source_repos` instead of a one-off exception.
-- The `.ikv` work is deferred (see the Deferred section) until P3 passes and a
-  repair design exists, and the cache design cannot serve stale content by
-  construction.
+- The `.ikv` question was settled offline before anything was built: Exp 0 stopped
+  P4 at the design on 2026-11-30 (see the Deferred section), so no cache
+  complexity was added for a gain the measured trajectories do not show.
 
 ### Negative
 
@@ -1107,7 +1189,11 @@ whether the model ever emits `<|content_invoke_tool_text|>`.
   GGUF. G1a is the guard and must run on any GGUF change.
 - `.ikv` mounting is an approximation by construction: a segment's KV was
   computed without the prefix it is mounted after. The logit-parity gate in the
-  Deferred section bounds the error and cannot remove it.
+  Deferred section bounds the error and cannot remove it. (Moot while P4 is stopped.)
+- Problem bullet 4, `.ikv` reuse on our path, is not delivered. The stop rests on
+  mini-swe-agent trajectories, whose history is append-only; several spawns
+  reading the same tree are unmeasured, and that is the only route to a high hit
+  rate. The RDR closes partial on that item.
 - Effort 0.9 thinking counts against `max_tokens`; a low cap would truncate tool
   calls mid-write (eval rule 4). The battery's 16,384 covers it; ad hoc callers
   may not.
@@ -1118,10 +1204,12 @@ whether the model ever emits `<|content_invoke_tool_text|>`.
   locally. The MIT repo holds only config, keepalive and provenance changes.
 - The M4 Max runs prefill on the fallback path, so prefill-heavy numbers here
   will trail upstream's M5 figures. Decode is the measured win.
-- erisinky and coder-mac fit in memory together (about 27 GiB plus about 45 GB)
-  but share 546 GB/s of bandwidth, so both slow down under concurrent load.
-  Measurements in this RDR run with coder-mac off, except G2f, where both were
-  loaded and swap stood at 24.3 of 25.6 GB (bead gj36.3.17).
+- erisinky and coder-mac do not run together: with both loaded (G2f) swap stood at
+  24.3 of 25.6 GB while `free_gb` read 49, so the free-memory backstop cannot see
+  the pressure. The keepalive refuses to run them together (item 3, bead mnz4,
+  PR #196; live after an approved reload). They would also share 546 GB/s of
+  bandwidth. Measurements in this RDR run with coder-mac off, except G2f
+  (bead gj36.3.17).
 - A `launchctl` reload of keepalive-mac restarts every child, not only
   inkling-mac: vision, embed and rerank too (bead gj36.3.7 notes, 2026-11-29;
   embed and rerank were back in 15 s). A first `bootstrap` right after `bootout`
@@ -1275,7 +1363,9 @@ recommendation the draft carried; his choice is recorded as given (Decisions 11 
    counting-arm median (Decision 5) within 1.5x of Coder-Next MLX (about 47 s);
    then pooled with `roles: ["code"]`, and coexistence with coder-mac is decided
    at that point. The rule was met at P3 (arm B 9/9 at 31.57 s) and Sam chose not
-   to pool on 2026-11-29 ("keep it off, close 4.7"); see Phase 3 for the outcome.
+   to pool on 2026-11-29 ("keep it off, close 4.7"). Reason (Sam, 2026-11-30):
+   coexistence with coder-mac; G2f showed `free_gb` reading 49 while swap stood at
+   24.3 of 25.6 GB with both loaded. See Phase 3 for the outcome.
 7. **SWE-bench trigger:** a counting-arm median (Decision 5) at or below 67 s at
    9/9.
 8. **Baseline:** 134 s from bead `ssea`; 153 s (`gajx`) kept for reference.
@@ -1329,3 +1419,4 @@ recommendation the draft carried; his choice is recorded as given (Decisions 11 
 - 2026-11-29: Amended (Sam's answers of 2026-11-29; standing grant 3 for the wording). Bead z33i (FC2, "Faster passing arm"): both P3 arms run three repeats, the faster passing arm is the counting arm for G3b, G3c and the pooling rule, and the slot is served at its `--effort`. Sections changed: Approach P3 (paragraph, G3a, G3b, G3c, pooling), Decisions 5, 6, 7. Bead gj36.5: P4 is designed now and built only after G3a and G3b pass (Deferred, Decision 10; gates unchanged). Bead gj36.4: inkling-mac stays serving after P3 (Consequences).
 - 2026-11-29: Amended (P3 closed; Sam's standing grant 3 for the wording, and his decision "keep it off, close 4.7"). Sections changed: Status, Decision item 3 (`INKLING_ENABLED` default wording), Approach P3 (heading, results of the battery, critique, SWE-bench and pooling), Consequences (inkling-mac off after P3, replacing "left serving"), Approach P3 paragraph and Decision 5 ("served at the counting arm's `--effort` after P3" replaced by off, not pooled, `INKLING_EFFORT` back at 0.9; arm B's 0.1 was the counting arm's effort for the gates only). Beads gj36.4 and gj36.4.4 to gj36.4.9.
 - 2026-11-30: Amended (wording to match the P3 close and the P4 stop; Sam's standing grant 3; PR #193 critique, bead nvhg). Consequences: the P2-state plist bullet is dated and records the P3 build `erisinky@9792189fa312`, and "`pin_only` stays until P3" no longer reads as an expiry; the gate text (Approach P3) and Decision 6 record that the pooling rule was met (arm B 9/9 at 31.57 s) and Sam chose not to pool on 2026-11-29. P4: entry conditions met 2026-11-30, Exp 0 stop rule fired (h*s*(1-0.025) = 0.0021 on V25, 0.0049 on `gajx`), P4 stopped at the design by Sam on 2026-11-30, nothing built or allowlisted, G4a to G4e not run. Sections changed: Status, Approach (P3 gate text, P4 line, P4 gates), Consequences, Deferred, Decisions 6 and 10, Revision History. Bead gj36.5.1, nvhg.
+- 2026-11-30: Amended (close critique 1dc1cdc, findings S1 to S5 and observations; wording to match reviewed code and recorded results, Sam's standing grant 3; the CLAUDE.md paragraph approved by Sam). Sections changed: title, Problem Statement (bullet 4), Decision, items 1, 3, 4 and 6, Bright line, Approach P1 (G1b bound, after-P1 note), P2 (G2a for the served build, G2b to G2e not re-run, G2c, G2f), P3 (pooling reason), Research Findings (F3), Consequences, Decision 6.

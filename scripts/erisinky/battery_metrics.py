@@ -71,18 +71,23 @@ excerpt) is an error; a late request must never join the wrong dispatch.
 
 ## Log format (erisinky ``src/openai/reqlog.rs``, Hellblazer/erisinky 2349384)
 
-One line per request on stderr, ``[inkling] <line>``, 18 ``key=value`` fields in
-this order::
+One line per request on stderr, ``[inkling] <line>``, 19 or more ``key=value``
+fields; the build served since P3 (erisinky 9792189fa312) writes 19, in this
+order::
 
     ts req outcome status prompt_tokens prefilled_tokens committed lcp rollback
     restore full_reprefill prompt_s decode_tokens decode_s decode_tok_s peak_ctx
-    finish_reason swapped
+    finish_reason swapped pinned
+
+``pinned`` was added by erisinky PR #8; erisinky PR #14 adds ``malformed_calls`` as
+a 20th key when it is merged. Keys are parsed by name, so a key this module does not
+read is ignored and a line with more keys still parses.
 
 A field a line cannot know is ``-``. ``outcome`` is ok, cancelled, error, refused
 or skipped; only the first three count as served requests. ``rollback=<depth>``
 counts for the G1d rate; ``rollback=none`` does not. ``restore=exact`` is a retry
 of the same prompt, not a rollback. ``full_reprefill=yes`` is counted apart (G2e).
-Lines without ``swapped`` (the first 17 keys) still parse.
+Lines without ``swapped`` or ``pinned`` (the first 17 keys are the ones required) still parse.
 
 Other stderr lines are ignored. A line that starts with ``ts=`` but lacks a key
 is an error naming its line number: a half-read line must not turn into a metric.
