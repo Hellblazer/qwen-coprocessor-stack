@@ -445,10 +445,9 @@ def check_allowlist(owner: str, allowlist: dict[str, Any], allow_packager: bool)
 class SelfBuiltProfile(NamedTuple):
     """What differs between the source repos a self-built runtime may be built from.
 
-    The engine repo was renamed erisinky -> phlegethon (binary `inkling` -> `phlegethon`) in 2026-11. New
-    builds use the phlegethon profile; the published `erisinky@` entries keep verifying under a legacy
-    profile (the LEGACY-ERISINKY block below). The profile is chosen by the entry's `build.repo`, never by
-    its id, so an id cannot select a looser recipe.
+    Today there is one: the engine repo, renamed erisinky -> phlegethon (binary `inkling` -> `phlegethon`)
+    in 2026-11. The profile is chosen by the entry's `build.repo`, never by its id, so an id cannot select
+    a looser recipe.
     """
 
     name: str  # manifest id prefix (`<name>@<commit12>`), build_info prefix and install-dir prefix
@@ -465,13 +464,6 @@ SELF_BUILT_PROFILES: dict[str, SelfBuiltProfile] = {
         "phlegethon", "phlegethon", "PHLEGETHON_COMMIT", "phlegethon_commit", "/tmp/phlegethon-build/target", "/build/phlegethon"
     ),
 }
-# LEGACY-ERISINKY: the profile the published erisinky@ entries are checked against. Deleting this statement
-# removes the erisinky namespace, recipe and binary name from every check below at once. Every other
-# erisinky site in this file carries the same tag; `grep -n LEGACY-ERISINKY` lists them. The full
-# retirement checklist is "Retiring the erisinky profile" in docs/MODEL_PROVENANCE.md.
-SELF_BUILT_PROFILES["Hellblazer/erisinky"] = SelfBuiltProfile(
-    "erisinky", "inkling", "ERISINKY_COMMIT", "erisinky_commit", "/tmp/erisinky-build/target", "/build/erisinky"
-)
 # Install dirs, and the path namespaces only self-built entries may use (every profile's name is reserved).
 SELF_BUILT_DIR_PREFIXES = tuple(f"{p.name}-" for p in SELF_BUILT_PROFILES.values())
 _CARGO_REMAP_TARGET = "/cargo"
@@ -520,7 +512,7 @@ def rustc_vV_versions(text: Any) -> tuple[Any, Any]:
 
 
 def self_built_build_info(entry: dict[str, Any]) -> str:
-    """`/props` build_info and the backend's expected_build: `<name>-<commit12>` (phlegethon-; erisinky- is the LEGACY-ERISINKY form)."""
+    """`/props` build_info and the backend's expected_build: `<name>-<commit12>` (phlegethon-)."""
     return f"{_entry_profile(entry).name}-{entry['build']['commit12']}"
 
 
@@ -723,7 +715,7 @@ _INSTALL_DIR_NAME_RE = re.compile(rf"^(?:{'|'.join(re.escape(p) for p in SELF_BU
 
 
 def _under_reserved_dir(p: Any) -> bool:
-    """Is `p` inside the self-built install namespace (`phlegethon-*/`, and LEGACY-ERISINKY `erisinky-*/`)?
+    """Is `p` inside the self-built install namespace (`phlegethon-*/`)?
 
     Every directory segment counts. The last segment counts too when it is a directory (the path
     ends in a separator) or is spelled exactly like an install dir, `<name>-<12 hex>`: a bare
@@ -746,7 +738,7 @@ def check_self_built_manifest(artifacts: list[dict[str, Any]]) -> list[str]:
     - an id shared with a self-built entry is refused (ids shared by entries with no self-built
       entry among them are left alone: that is existing RDR-016 behaviour);
     - two self-built entries may not share commit12, `files[0].path` or the install dir;
-    - no other entry may put a file (or local_path) under a `phlegethon-*/` (LEGACY-ERISINKY: or `erisinky-*/`) directory: that
+    - no other entry may put a file (or local_path) under a `phlegethon-*/` directory: that
       namespace is the self-built install dirs, and `check-path` matches by path and basename.
     Entries are compared lowercased. Malformed self-built entries are skipped here; the per-entry
     check reports them.
@@ -2275,7 +2267,7 @@ GH_META_BUDGET_S = 120
 SOURCE_BUILD_TOOLCHAIN_FILE = "rust-toolchain.toml"
 
 # What build-facts.sh emits (scripts/phlegethon/build-facts.sh); `rustflags`, `target_dir`,
-# `phlegethon_commit` (and LEGACY-ERISINKY `erisinky_commit`) may be null or, in older facts files, absent; checked on their own.
+# `phlegethon_commit` may be null or, in older facts files, absent; checked on their own.
 _FACTS_STR_KEYS = ("host", "commit", "rustc_vV", "cargo_V", "cargo_lock_sha256", "macos_sdk", "ld_v", "clt_pkg_version")
 # `worktree` (the realpath build-facts.sh ran in) is checked on its own; facts without it are refused.
 
@@ -2436,7 +2428,7 @@ def _load_build_facts(path: str | Path) -> dict[str, Any]:
         raise bad("field 'worktree' contains a NUL character")
     if facts.get("clean") is not True:
         raise bad("`clean` is not true: the build was made from a tree with uncommitted changes")
-    for key in ("rustflags", "target_dir", "erisinky_commit", "phlegethon_commit"):  # LEGACY-ERISINKY: drop "erisinky_commit"
+    for key in ("rustflags", "target_dir", "phlegethon_commit"):
         if facts.get(key) is not None and not isinstance(facts[key], str):
             raise bad(f"field {key!r} is neither a string nor null")
     binary = facts.get("binary")
@@ -2793,7 +2785,7 @@ def _repro_input_differences(entry_build: dict[str, Any], facts: dict[str, Any])
 
     cmp("commit", entry_build["commit"], facts["commit"])
     commit_env = next(iter(entry_build["build_env"]))
-    facts_key = commit_env.lower()  # PHLEGETHON_COMMIT -> phlegethon_commit (LEGACY-ERISINKY: ERISINKY_COMMIT -> erisinky_commit)
+    facts_key = commit_env.lower()  # PHLEGETHON_COMMIT -> phlegethon_commit
     cmp(facts_key, entry_build["build_env"][commit_env], facts.get(facts_key))
     cmp("rustc_vV", entry_build["rustc_vV"], facts["rustc_vV"])
     cmp("cargo_V", entry_build["cargo_V"], facts["cargo_V"])
@@ -2828,7 +2820,7 @@ def cmd_record_reproduction(args: argparse.Namespace) -> int:
     if not matches:
         raise refuse(
             f"no manifest entry with id {args.id!r}",
-            "pass the id add-source-build printed (phlegethon@<commit12>; LEGACY-ERISINKY: erisinky@<commit12>)",
+            "pass the id add-source-build printed (phlegethon@<commit12>)",
         )
     if len(matches) > 1:
         raise refuse(f"{len(matches)} manifest entries have id {args.id!r}", "remove the stale one, then re-run")
@@ -3233,7 +3225,7 @@ def _check_served_entry(entry: dict[str, Any], matched_file: dict[str, Any]) -> 
 
     The keepalive runs check-path and nothing else, so an entry nobody validated must not be able to put a
     binary into service. A self-built entry gets the schema and `check_self_built_entry`, exactly what
-    `validate` applies. An entry that is not self-built but puts a file under the `phlegethon-*/` (LEGACY-ERISINKY: or `erisinky-*/`) install
+    `validate` applies. An entry that is not self-built but puts a file under the `phlegethon-*/` install
     namespace (its path, or the local_path check-path also matches) is refused: that namespace is the
     self-built install dirs. Any other entry is served as before. Fails closed on an unreadable schema or
     allowlist.
@@ -3265,7 +3257,7 @@ def _check_served_entry(entry: dict[str, Any], matched_file: dict[str, Any]) -> 
 
 
 def cmd_install_path(args: argparse.Namespace) -> int:
-    """Print where a self-built entry's binary is installed: `phlegethon-<binsha12>/phlegethon` (LEGACY-ERISINKY: or `erisinky-<binsha12>/inkling`).
+    """Print where a self-built entry's binary is installed: `phlegethon-<binsha12>/phlegethon`.
 
     The one implementation of the install-dir formula (`self_built_install_dir_name`), for callers
     that must not repeat it (bead zteb). `--runtimes-dir DIR` prefixes the directory the runtimes
@@ -3841,7 +3833,7 @@ def build_parser() -> argparse.ArgumentParser:
         parents=[common, allow],
         help="record a second clean build of a source-built entry's commit when it rebuilt the same binary (RDR-017 G2a)",
     )
-    sp.add_argument("--id", required=True, help="the entry id, phlegethon@<commit12> (or erisinky@<commit12>)")  # LEGACY-ERISINKY: the parenthesis
+    sp.add_argument("--id", required=True, help="the entry id, phlegethon@<commit12>")
     sp.add_argument(
         "--worktree", required=True, help="this build's checkout: HEAD is the entry's commit, tree clean, a path not yet recorded"
     )
@@ -3931,9 +3923,9 @@ def build_parser() -> argparse.ArgumentParser:
     sp = sub.add_parser(
         "install-path",
         parents=[common],
-        help="print a self-built entry's install path, phlegethon-<binsha12>/phlegethon (or erisinky-<binsha12>/inkling) (optionally under --runtimes-dir)",  # LEGACY-ERISINKY: the parenthesis
+        help="print a self-built entry's install path, phlegethon-<binsha12>/phlegethon (optionally under --runtimes-dir)",
     )
-    sp.add_argument("--id", required=True, help="the self-built entry, phlegethon@<commit12> (or erisinky@<commit12>)")  # LEGACY-ERISINKY: the parenthesis
+    sp.add_argument("--id", required=True, help="the self-built entry, phlegethon@<commit12>")
     sp.add_argument("--runtimes-dir", help="the directory the runtimes live in; prefixed to the path")
     sp.set_defaults(func=cmd_install_path)
 

@@ -4864,10 +4864,10 @@ class SelfBuiltSchemaTests(ProvenanceTestCase):
     # -- allowlist: source_repos -------------------------------------------
 
     def test_real_allowlist_source_repos(self) -> None:
-        # phlegethon is the engine repo. LEGACY-ERISINKY: erisinky stays until the erisinky@ entries are retired.
-        # The cartridge tool (inkling-ikv, now lethe) enters at P4 entry (RDR-017 Deferred), not before.
+        # phlegethon is the engine repo. The cartridge tool (inkling-ikv, now lethe) enters at P4 entry
+        # (RDR-017 Deferred), not before.
         data = json.loads(Path(REAL_ALLOWLIST).read_text())
-        self.assertEqual(data["source_repos"], ["Hellblazer/phlegethon", "Hellblazer/erisinky"])
+        self.assertEqual(data["source_repos"], ["Hellblazer/phlegethon"])
 
     def test_every_allowlisted_source_repo_has_a_build_profile(self) -> None:
         # Kills: allowlisting a repo whose entries would be checked against another repo's recipe.

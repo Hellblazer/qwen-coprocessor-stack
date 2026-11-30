@@ -869,7 +869,7 @@ launchd cannot start it against `/Volumes/SanHell` until it has Full Disk Access
 this before the keepalive's first spawn of the new path, that is before the
 reload that points `INKLING_MANIFEST_ID` at it. Without it the engine hangs
 silently before it opens the GGUF (47 min on 2026-11-29; about 20 min on
-`erisinky-aacedf738229`, before the rename), and vision-mac, which reads the same volume, stalls
+a second new binary the same day), and vision-mac, which reads the same volume, stalls
 behind it. The keepalive now catches this: if the engine has not opened the
 GGUF, and is not listening, `INKLING_FIRST_OPEN_S` seconds (default 90; 0
 disables the check) after a spawn, it kills that one pid, logs
@@ -993,15 +993,14 @@ The example entry has `id: inkling-mac`, `url: http://localhost:8086/v1`, tier
 automatic selection, and it has no `roles`, so a role does not select it
 either. It is reached only by `opts.backend: "inkling-mac"` (or a dispatch
 provider that pins it). `expected_build` must contain the commit12 of the
-manifested build (`phlegethon-<commit12>`; the example holds a placeholder, and the P3 build was `erisinky-9792189fa312`, from before the repo was renamed); change it in the
+manifested build (`phlegethon-<commit12>`, so `phlegethon-dd2ebf9c3525` for the current entry; the example
+holds a placeholder); change it in the
 live `~/.qwen-coprocessor-stack/config.json` whenever `INKLING_MANIFEST_ID`
 changes, or the health probe reports the backend unhealthy.
 
-The slot is Inkling 2 Mini on the `Hellblazer/phlegethon` fork (renamed from
-`Hellblazer/erisinky`), one engine at a time, on the laptop only (not hellmini).
-The P3 build is the published manifest entry `erisinky@9792189fa312` (built before the
-rename); new builds are `phlegethon@<commit12>` entries, and the plist's
-`INKLING_MANIFEST_ID` names the one to serve. The keepalive serves only the
+The slot is Inkling 2 Mini on the `Hellblazer/phlegethon` fork, one engine at a
+time, on the laptop only (not hellmini). The current build is the manifest entry
+`phlegethon@dd2ebf9c3525`, and the plist's `INKLING_MANIFEST_ID` names the entry to serve. The keepalive serves only the
 `phlegethon-<binsha12>/phlegethon` install form.
 
 ### Turning it on and off
@@ -1024,7 +1023,7 @@ rename); new builds are `phlegethon@<commit12>` entries, and the plist's
   reload hung for 47 minutes: the engine never opened the GGUF on
   `/Volumes/SanHell` and the gate's interpreter lookup timed out, until access
   was granted. It recurred on 2026-11-29 for the P3 binary
-  `runtimes/erisinky-aacedf738229/inkling` (the pre-rename path): the first spawn stalled about 20
+  `runtimes/<install dir>/<binary>` (a pre-rename build): the first spawn stalled about 20
   minutes and vision-mac stalled with it, until a grant cleared it (bead gj36.4.4
   note). Observed: both new install directories stalled at their first spawn
   until a grant was made. Whether the grant attaches to the path, the hash or
@@ -1037,7 +1036,7 @@ rename); new builds are `phlegethon@<commit12>` entries, and the plist's
 
 Battery (`extensions/qwen-toolkit/battery/run_battery.py`, 3 tasks x 3 repeats,
 serial, coder-mac off, `max_output_tokens` 16,384, the runner pins
-`inkling-mac`), build `erisinky@9792189fa312`, Q4_K_M GGUF, M4 fallback prefill
+`inkling-mac`), build 9792189fa312 (pre-rename), Q4_K_M GGUF, M4 fallback prefill
 path, with the pinned shared head:
 
 | Arm | `--effort` | Pass | Median wall |
