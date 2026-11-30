@@ -3,7 +3,7 @@
 """Per-dispatch metrics for the RDR-017 P3 battery (bead gj36.4.1).
 
 Joins a battery result JSON (``extensions/qwen-toolkit/battery/run_battery.py``)
-with the ``inkling serve-openai`` stderr log, and summarizes the two effort arms
+with the ``phlegethon serve-openai`` stderr log, and summarizes the two effort arms
 for the gates G3a, G3b, G3c and the pooling rule. Stdlib only.
 
     battery_metrics.py extract BATTERY.json SERVE.log --arm A --effort 0.9 [--out A.metrics.json]
@@ -69,18 +69,20 @@ excerpt) is an error; a late request must never join the wrong dispatch.
 ``server_runs`` lists the runs that served the arm and the ``effort`` each
 ``listening`` line states.
 
-## Log format (erisinky ``src/openai/reqlog.rs``, Hellblazer/erisinky 2349384)
+## Log format (phlegethon ``src/openai/reqlog.rs``)
 
-One line per request on stderr, ``[inkling] <line>``, 19 or more ``key=value``
-fields; the build served since P3 (erisinky 9792189fa312) writes 19, in this
-order::
+One line per request on stderr, ``[phlegethon] <line>``, 19 or more ``key=value``
+fields; the P3 build (Hellblazer/erisinky 9792189fa312, since renamed phlegethon)
+wrote 19, in this order::
 
     ts req outcome status prompt_tokens prefilled_tokens committed lcp rollback
     restore full_reprefill prompt_s decode_tokens decode_s decode_tok_s peak_ctx
     finish_reason swapped pinned
 
 ``pinned`` was added by erisinky PR #8; erisinky PR #14 adds ``malformed_calls`` as
-a 20th key when it is merged. Keys are parsed by name, so a key this module does not
+a 20th key when it is merged. Logs written before the rename tag their lines
+``[inkling] `` and are refused by name, not read: they need the pre-rename scripts
+(qwen-coprocessor-stack 6b9d4ba, ``scripts/erisinky``). Keys are parsed by name, so a key this module does not
 read is ignored and a line with more keys still parses.
 
 A field a line cannot know is ``-``. ``outcome`` is ok, cancelled, error, refused
@@ -130,7 +132,8 @@ REQUEST_KEYS = (
 SERVED_OUTCOMES = frozenset({"ok", "cancelled", "error"})
 EARLY_OUTCOMES = frozenset({"cancelled", "skipped"})
 EVENT_KINDS = frozenset({"park", "swap", "evict", "park_skip"})
-LINE_PREFIX = "[inkling] "
+LINE_PREFIX = "[phlegethon] "  # the engine's stderr tag since the 2026-11 rename (it was `[inkling] `)
+OLD_LINE_PREFIX = "[inkling] "  # never read: a request line under it is refused by name (parse_log), not skipped
 LISTENING_MARK = "serve-openai listening"
 _EFFORT_RE = re.compile(r"\beffort\s+([0-9]*\.?[0-9]+)")
 
@@ -173,6 +176,14 @@ def parse_log(lines: Iterable[str]) -> Log:
     first_line: dict[tuple[int, str], int] = {}
     for number, raw in enumerate(lines, start=1):
         line = raw.rstrip("\r\n")
+        if line.startswith(OLD_LINE_PREFIX) and line[len(OLD_LINE_PREFIX) :].startswith("ts="):
+            raise ValueError(
+                f"log line {number}: request line under the pre-rename tag {OLD_LINE_PREFIX.strip()!r}; this script reads "
+                f"{LINE_PREFIX.strip()!r} only. A log written before the engine was renamed phlegethon needs the "
+                "pre-rename scripts (qwen-coprocessor-stack 6b9d4ba, scripts/erisinky). The keepalive appends to "
+                "inkling-mac.log, so before the first phlegethon run move the old log aside "
+                "(mv ~/.qwen-coprocessor-stack/logs/inkling-mac.log ~/.qwen-coprocessor-stack/logs/inkling-mac.pre-rename.log)"
+            )
         if line.startswith(LINE_PREFIX):
             line = line[len(LINE_PREFIX) :]
         if LISTENING_MARK in line:

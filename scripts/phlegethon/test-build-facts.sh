@@ -3,7 +3,7 @@
 # with a fake Cargo.lock and a fake binary, stub rustc/cargo (no cargo build, no
 # engine run), real git/shasum/xcrun/ld/pkgutil. The script runs under /bin/bash
 # (3.2 on macOS), which is what its shebang gets.
-# Usage: bash scripts/erisinky/test-build-facts.sh   (~10 s). BUILD_FACTS=<path>
+# Usage: bash scripts/phlegethon/test-build-facts.sh   (~10 s). BUILD_FACTS=<path>
 # points it at another copy of the script (used to run mutations). Exits non-zero
 # if any case is wrong.
 set -u
@@ -58,12 +58,12 @@ printf '# fake lock\nversion = 3\n' > "$repo/Cargo.lock"
 printf 'fn main() {}\n' > "$repo/main.rs"
 $git add Cargo.lock main.rs && $git commit -q -m init || { echo "FAIL git commit"; exit 1; }
 tgt="$tmp/tgt"; mkdir -p "$tgt/release"
-bin="$tgt/release/inkling"
+bin="$tgt/release/phlegethon"
 printf 'not a real mach-o\0\1\2 padding padding\n' > "$bin"
 repo_phys=$(cd "$repo" && pwd -P)
 
 export RUSTFLAGS='-C link-arg=-Wl,-S --remap-path-prefix=/x=/y'
-export ERISINKY_COMMIT=0123456789abcdef0123456789abcdef01234567
+export PHLEGETHON_COMMIT=0123456789abcdef0123456789abcdef01234567
 export CARGO_TARGET_DIR="$tgt"
 unset CARGO_ENCODED_RUSTFLAGS CARGO_BUILD_RUSTFLAGS
 # the script reads ${CARGO_HOME:-$HOME/.cargo}/config{,.toml}: point it at an empty dir, never the machine's own
@@ -79,7 +79,7 @@ if python3 -I -c 'import json,sys; assert isinstance(json.load(open(sys.argv[1])
   ok "stdout is one valid JSON object"
 else fail "stdout is not a JSON object: $(head -c 300 "$j")"; fi
 expect "exact key set" \
-  "binary,cargo_V,cargo_lock_sha256,clean,clt_pkg_version,commit,erisinky_commit,host,ld_v,macos_sdk,rustc_vV,rustflags,target_dir,worktree" \
+  "binary,cargo_V,cargo_lock_sha256,clean,clt_pkg_version,commit,host,ld_v,macos_sdk,phlegethon_commit,rustc_vV,rustflags,target_dir,worktree" \
   "$(jget "$j" "','.join(sorted(j))")"
 expect "binary.sha256 matches shasum" "$(shasum -a 256 "$bin" | cut -d' ' -f1)" "$(jget "$j" "j['binary']['sha256']")"
 expect "binary.size matches byte count (integer), with a GNU-style stat first on PATH" "$(wc -c < "$bin" | tr -d ' ')|int" "$(jget "$j" "str(j['binary']['size'])+'|'+type(j['binary']['size']).__name__")"
@@ -95,7 +95,7 @@ expect "rustc runs inside the worktree" "pwd: $repo_phys" "$(jget "$j" "j['rustc
 expect "cargo runs inside the worktree" "cargo 1.95.0 (stub 2026-01-01) pwd: $repo_phys" "$(jget "$j" "j['cargo_V']")"
 expect "rustflags recorded as given" "$RUSTFLAGS" "$(jget "$j" "j['rustflags']")"
 expect "target_dir from CARGO_TARGET_DIR" "$CARGO_TARGET_DIR" "$(jget "$j" "j['target_dir']")"
-expect "erisinky_commit from env" "$ERISINKY_COMMIT" "$(jget "$j" "j['erisinky_commit']")"
+expect "phlegethon_commit from PHLEGETHON_COMMIT" "$PHLEGETHON_COMMIT" "$(jget "$j" "j['phlegethon_commit']")"
 expect "host is the LocalHostName" "$(scutil --get LocalHostName 2>/dev/null || hostname -s)" "$(jget "$j" "j['host']")"
 expect "macos_sdk is xcrun --show-sdk-version" "$(xcrun --show-sdk-version)" "$(jget "$j" "j['macos_sdk']")"
 expect "ld_v is the full ld -v output" "$(ld -v 2>&1)" "$(jget "$j" "j['ld_v']")"
@@ -107,7 +107,7 @@ python3 -I - "$schema" "$j" > "$tmp/schemacheck" 2>&1 <<'PY'
 import json, re, sys
 schema = json.load(open(sys.argv[1]))["definitions"]["build"]["properties"]
 j = json.load(open(sys.argv[2]))
-not_in_build = {"host", "clean", "rustflags", "erisinky_commit", "binary", "worktree"}  # inputs add-source-build maps
+not_in_build = {"host", "clean", "rustflags", "phlegethon_commit", "binary", "worktree"}  # inputs add-source-build maps
 bad = []
 for k, v in j.items():
     if k in not_in_build:
@@ -268,8 +268,8 @@ refused "relative CARGO_TARGET_DIR: non-zero, no stdout, says relative" "$rc" "$
 mkdir "$tmp/other"
 run --worktree "$repo" --binary "$bin" --target-dir "$tmp/other" > "$tmp/o24" 2>"$tmp/e24"; rc=$?
 refused "binary outside target_dir: non-zero, no stdout, 'not under'" "$rc" "$tmp/o24" "$tmp/e24" 'not under'
-mkdir -p "$tmp/tgt-evil/release"; cp "$bin" "$tmp/tgt-evil/release/inkling"
-run --worktree "$repo" --binary "$tmp/tgt-evil/release/inkling" > "$tmp/o25" 2>"$tmp/e25"; rc=$?
+mkdir -p "$tmp/tgt-evil/release"; cp "$bin" "$tmp/tgt-evil/release/phlegethon"
+run --worktree "$repo" --binary "$tmp/tgt-evil/release/phlegethon" > "$tmp/o25" 2>"$tmp/e25"; rc=$?
 refused "binary in a sibling dir sharing the target_dir prefix: refused" "$rc" "$tmp/o25" "$tmp/e25" 'not under'
 run --worktree "$repo" --binary "$bin" --target-dir "$tgt/release/.." > "$tmp/o26" 2>"$tmp/e26"; rc=$?
 expect "target_dir spelled with .. still contains the binary (physical compare)" 0 "$rc"
@@ -292,11 +292,11 @@ expect "leading-dash binary: sha256 and absolute path" "$(shasum -a 256 "$bin" |
 
 # 11. defaults and overrides
 run --worktree "$repo" > "$tmp/o8" 2>/dev/null; rc=$?
-expect "default binary is target_dir/release/inkling" "0|$bin" "$rc|$(jget "$tmp/o8" "j['binary']['path']")"
+expect "default binary is target_dir/release/phlegethon" "0|$bin" "$rc|$(jget "$tmp/o8" "j['binary']['path']")"
 run --worktree "$repo" --target-dir "$tmp/tgt-evil" > "$tmp/o9" 2>/dev/null
 expect "--target-dir overrides CARGO_TARGET_DIR" "$tmp/tgt-evil" "$(jget "$tmp/o9" "j['target_dir']")"
-( unset RUSTFLAGS ERISINKY_COMMIT CARGO_TARGET_DIR; run --worktree "$repo" --binary "$bin" > "$tmp/o10" 2>/dev/null )
-expect "unset RUSTFLAGS, ERISINKY_COMMIT and target dir are null" "None|None|None" "$(jget "$tmp/o10" "str(j['rustflags'])+'|'+str(j['erisinky_commit'])+'|'+str(j['target_dir'])")"
+( unset RUSTFLAGS PHLEGETHON_COMMIT CARGO_TARGET_DIR; run --worktree "$repo" --binary "$bin" > "$tmp/o10" 2>/dev/null )
+expect "unset RUSTFLAGS, PHLEGETHON_COMMIT and target dir are null" "None|None|None" "$(jget "$tmp/o10" "str(j['rustflags'])+'|'+str(j['phlegethon_commit'])+'|'+str(j['target_dir'])")"
 
 finished=1
 [ "$fails" -eq 0 ] && echo "all passed" || { echo "$fails failed"; exit 1; }

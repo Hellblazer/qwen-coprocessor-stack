@@ -1,21 +1,21 @@
 #!/bin/bash
-# build-facts.sh: print one JSON object with the facts of an erisinky build
+# build-facts.sh: print one JSON object with the facts of a phlegethon build
 # (RDR-017 Item 2, bead gj36.3.3). Run it in the build worktree after the pinned
 # build; `provenance.py add-source-build` reads the object. Facts only: it makes no
 # pass/fail call on the RUSTFLAGS value or on which target_dir was pinned.
 #
 # Usage: build-facts.sh [--worktree DIR] [--binary PATH] [--target-dir DIR]
 #   --worktree    the build worktree, which must be the top level of its repo (default: .)
-#   --binary      the built binary: a regular file, not a symlink (default: <target-dir>/release/inkling)
+#   --binary      the built binary: a regular file, not a symlink (default: <target-dir>/release/phlegethon)
 #   --target-dir  cargo target dir, absolute (default: $CARGO_TARGET_DIR); when known,
 #                 the binary must lie under it (compared with pwd -P)
-# Reads RUSTFLAGS and ERISINKY_COMMIT from the environment; each is null when unset.
+# Reads RUSTFLAGS and PHLEGETHON_COMMIT from the environment; each is null when unset.
 #
 # Field names follow the `build` object of models/manifest.schema.json where one
 # exists: macos_sdk (xcrun --show-sdk-version), clt_pkg_version (the `version:` line
 # of pkgutil --pkg-info=com.apple.pkg.CLTools_Executables), rustc_vV, cargo_V,
 # cargo_lock_sha256, ld_v, commit, target_dir. host, clean, rustflags,
-# erisinky_commit, worktree and binary{path,sha256,size} are inputs add-source-build maps to
+# phlegethon_commit, worktree and binary{path,sha256,size} are inputs add-source-build maps to
 # reproduced_on, link_args/remap_targets, build_env, builds[].worktree and files[0].
 # worktree is the physical path (pwd -P) of --worktree: add-source-build and
 # record-reproduction refuse facts whose worktree is not the --worktree they are given.
@@ -84,7 +84,7 @@ case "$target_dir" in
 esac
 if [ -z "$binary" ]; then
   [ -n "$target_dir" ] || die "no --binary given and no --target-dir or CARGO_TARGET_DIR to derive it from"
-  binary="$target_dir/release/inkling"
+  binary="$target_dir/release/phlegethon"
 fi
 case "$binary" in
   /*) ;;
@@ -137,7 +137,7 @@ BF_WORKTREE=$worktree BF_HOST=$host BF_COMMIT=$commit BF_CLEAN=$clean BF_RUSTC=$
 BF_LOCK=$cargo_lock_sha256 BF_TARGET=$target_dir BF_SDK=$macos_sdk BF_LD=$ld_v \
 BF_CLT=$clt_pkg_version BF_BIN=$binary BF_BINSHA=$bin_sha256 BF_BINSIZE=$bin_size \
 BF_HAS_RUSTFLAGS=${RUSTFLAGS+set} BF_RUSTFLAGS=${RUSTFLAGS-} \
-BF_HAS_EC=${ERISINKY_COMMIT+set} BF_EC=${ERISINKY_COMMIT-} \
+BF_HAS_PC=${PHLEGETHON_COMMIT+set} BF_PC=${PHLEGETHON_COMMIT-} \
 python3 -I -c '
 import json, os
 e = os.environ
@@ -151,7 +151,7 @@ print(json.dumps({
     "cargo_lock_sha256": e["BF_LOCK"],
     "rustflags": e["BF_RUSTFLAGS"] if e["BF_HAS_RUSTFLAGS"] else None,
     "target_dir": e["BF_TARGET"] or None,
-    "erisinky_commit": e["BF_EC"] if e["BF_HAS_EC"] else None,
+    "phlegethon_commit": e["BF_PC"] if e["BF_HAS_PC"] else None,
     "macos_sdk": e["BF_SDK"],
     "ld_v": e["BF_LD"],
     "clt_pkg_version": e["BF_CLT"],

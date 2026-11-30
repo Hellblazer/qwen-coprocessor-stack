@@ -1,8 +1,8 @@
 {
-  "_comment": "Inkling 2 Mini on the Mac (RDR-017): erisinky `inkling serve-openai` on :8086, run as one slot of scripts/ops/keepalive-mac.sh. The slot is off by default; set INKLING_ENABLED=1 in the keepalive's plist to run it. Until it runs, this backend reports unhealthy, which is expected.",
+  "_comment": "Inkling 2 Mini on the Mac (RDR-017): `phlegethon serve-openai` on :8086, run as one slot of scripts/ops/keepalive-mac.sh. The slot is off by default; set INKLING_ENABLED=1 in the keepalive's plist to run it. Until it runs, this backend reports unhealthy, which is expected.",
   "backends": [
     {
-      "_comment": "pin_only keeps the backend out of every automatic selection (weight 0 would be clamped to 1, so it cannot do this): it is reached only by an explicit backend pin. It has no roles, so no role selects it either. expected_build pins the health probe to the manifested erisinky commit: /props build_info is erisinky-<commit12>, and the probe requires it to contain this string, so a different build answering on :8086 reports unhealthy. Change expected_build whenever the manifested commit changes. no_schema: the server has no json_schema support. no_tokenize: the server has no /tokenize.",
+      "_comment": "pin_only keeps the backend out of every automatic selection (weight 0 would be clamped to 1, so it cannot do this): it is reached only by an explicit backend pin. It has no roles, so no role selects it either. expected_build pins the health probe to the manifested phlegethon commit: /props build_info is phlegethon-<commit12>, and the probe requires it to contain this string, so a different build answering on :8086 reports unhealthy. The value below is a placeholder that matches no build, so the backend reports unhealthy until it is set to the manifested commit. Change expected_build whenever the manifested commit changes. no_schema: the server has no json_schema support. no_tokenize: the server has no /tokenize.",
       "id": "inkling-mac",
       "url": "http://localhost:8086/v1",
       "model": "inkling-2-mini",
@@ -12,7 +12,7 @@
       "ctx_size": 131072,
       "modality": "text",
       "pin_only": true,
-      "expected_build": "erisinky-9792189fa312",
+      "expected_build": "phlegethon-unset",
       "no_schema": true,
       "no_tokenize": true
     }

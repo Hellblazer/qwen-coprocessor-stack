@@ -3142,33 +3142,33 @@ class VerifyTests(ProvenanceTestCase):
 
 def full_self_built_entry(binary: bytes, **overrides) -> dict:
     """A complete self-built entry that passes the schema and check_self_built_entry (real recipe values)."""
-    commit = sha1_commit("erisinky-fixture-commit")
+    commit = sha1_commit("phlegethon-fixture-commit")
     sha = hashlib.sha256(binary).hexdigest()
     base = {
-        "id": f"erisinky@{commit[:12]}",
+        "id": f"phlegethon@{commit[:12]}",
         "kind": "runtime",
         "status": "verified",
-        "source": {"host": "local", "repo": "Hellblazer/erisinky", "revision": commit},
+        "source": {"host": "local", "repo": "Hellblazer/phlegethon", "revision": commit},
         "format": "binary",
         "trust_tier": "self-built",
         "build": {
-            "repo": "Hellblazer/erisinky",
+            "repo": "Hellblazer/phlegethon",
             "commit": commit,
             "commit12": commit[:12],
             "rustc_vV": "rustc 1.95.0 (59807616e 2026-04-14)\nbinary: rustc\nhost: aarch64-apple-darwin\nrelease: 1.95.0",
             "cargo_V": "cargo 1.95.0 (f2d3ce0bd 2026-03-21)",
             "cargo_lock_sha256": "c" * 64,
-            "remap_targets": ["/build/erisinky", "/cargo"],
+            "remap_targets": ["/build/phlegethon", "/cargo"],
             "link_args": ["-Wl,-S"],
-            "target_dir": "/tmp/erisinky-build/target",
-            "build_command": "cargo build --release --locked --offline --target-dir /tmp/erisinky-build/target",
-            "build_env": {"ERISINKY_COMMIT": commit},
+            "target_dir": "/tmp/phlegethon-build/target",
+            "build_command": "cargo build --release --locked --offline --target-dir /tmp/phlegethon-build/target",
+            "build_env": {"PHLEGETHON_COMMIT": commit},
             "macos_sdk": "26.2",
             "ld_v": "@(#)PROGRAM:ld PROJECT:ld-1230.1",
             "clt_pkg_version": "26.2.0.0.1.1764812424",
             "reproduced_on": ["laptop"],
         },
-        "files": [{"path": f"erisinky-{sha[:12]}/inkling", "sha256": sha, "size": len(binary)}],
+        "files": [{"path": f"phlegethon-{sha[:12]}/phlegethon", "sha256": sha, "size": len(binary)}],
         "verified_on": ["mac"],
         "verified_at": "2026-11-29T00:00:00Z",
     }
@@ -3226,16 +3226,16 @@ class CheckPathVerifySha256Tests(unittest.TestCase):
 
     def test_correct_file_passes(self) -> None:
         # Kills: a gate that refuses every file, or compares against the wrong digest.
-        path = self.put("inkling", self.GOOD)
+        path = self.put("phlegethon", self.GOOD)
         rc, out, errors = self.run_check(path, "--verify-sha256", "--size", str(len(self.GOOD)))
         self.assertEqual((rc, out, errors), (0, "", []))
 
     def test_print_id_prints_only_after_the_hash_passes(self) -> None:
         # Kills: --print-id emitted before the hash check (a caller reading stdout would see an id for a refused file).
-        good = self.put("a/inkling", self.GOOD)
+        good = self.put("a/phlegethon", self.GOOD)
         rc, out, _ = self.run_check(good, "--verify-sha256", "--print-id")
         self.assertEqual((rc, out.strip()), (0, self.entry()["id"]))
-        bad = self.put("b/inkling", self.GOOD[:-1] + b"X")
+        bad = self.put("b/phlegethon", self.GOOD[:-1] + b"X")
         rc, out, _ = self.run_check(bad, "--verify-sha256", "--print-id")
         self.assertEqual((rc, out), (1, ""))
 
@@ -3243,7 +3243,7 @@ class CheckPathVerifySha256Tests(unittest.TestCase):
         # Kills: dropping the digest compare (size and basename alone would pass this file).
         flipped = bytearray(self.GOOD)
         flipped[len(flipped) // 2] ^= 0x01
-        path = self.put("inkling", bytes(flipped))
+        path = self.put("phlegethon", bytes(flipped))
         self.assertEqual(len(flipped), len(self.GOOD))
         # Positive control: without the flag the cheap gate cannot see the change, even with --size.
         rc, _out, errors = self.run_check(path, "--size", str(len(self.GOOD)))
@@ -3253,9 +3253,9 @@ class CheckPathVerifySha256Tests(unittest.TestCase):
         self.assertIn(hashlib.sha256(bytes(flipped)).hexdigest(), errors[0])
 
     def test_basename_match_at_the_wrong_path_with_other_content_refused(self) -> None:
-        # Kills: trusting the basename/path match. A self-built entry matched by basename "inkling" at an
+        # Kills: trusting the basename/path match. A self-built entry matched by basename "phlegethon" at an
         # unrelated directory is exactly what the cheap gate vouches for today.
-        path = self.put("elsewhere/not/the/install/inkling", b"some other binary entirely")
+        path = self.put("elsewhere/not/the/install/phlegethon", b"some other binary entirely")
         rc, _out, errors = self.run_check(path)
         self.assertEqual((rc, errors), (0, []))
         self.assertRefusedWith(path, "sha256 mismatch")
@@ -3263,7 +3263,7 @@ class CheckPathVerifySha256Tests(unittest.TestCase):
     def test_correct_content_passes_whatever_the_directory(self) -> None:
         # Pins the identity: content, not location, is what the flag vouches for (the manifested dir
         # name is an install-dir convention, matched by the existing basename rule).
-        path = self.put("anywhere/inkling", self.GOOD)
+        path = self.put("anywhere/phlegethon", self.GOOD)
         self.assertEqual(self.run_check(path, "--verify-sha256")[0], 0)
 
     def test_manifest_digest_compared_case_insensitively(self) -> None:
@@ -3271,22 +3271,22 @@ class CheckPathVerifySha256Tests(unittest.TestCase):
         e = self.entry()
         e["files"][0]["sha256"] = self.good_sha.upper()
         self.write_manifest(e)
-        self.assertEqual(self.run_check(self.put("inkling", self.GOOD), "--verify-sha256")[0], 0)
+        self.assertEqual(self.run_check(self.put("phlegethon", self.GOOD), "--verify-sha256")[0], 0)
 
     def test_hashes_the_matched_file_not_files_zero(self) -> None:
         # Kills: hard-coding files[0]. The entry lists a decoy first; PATH matches the second file. A
         # self-built entry holds exactly one file, so this is a packager runtime entry outside the
-        # erisinky-*/ namespace (--verify-sha256 still serves those).
+        # phlegethon-*/ namespace (--verify-sha256 still serves those).
         e = {
             "id": "runtime@decoy", "kind": "runtime", "status": "verified", "format": "binary",
             "trust_tier": "packager", "verified_on": ["mac"],
             "files": [
                 {"path": "decoy.bin", "sha256": "0" * 64, "size": 3},
-                {"path": "bin/inkling", "sha256": self.good_sha, "size": len(self.GOOD)},
+                {"path": "bin/phlegethon", "sha256": self.good_sha, "size": len(self.GOOD)},
             ],
         }
         self.write_manifest(e)
-        self.assertEqual(self.run_check(self.put("inkling", self.GOOD), "--verify-sha256")[0], 0)
+        self.assertEqual(self.run_check(self.put("phlegethon", self.GOOD), "--verify-sha256")[0], 0)
 
     def test_malformed_manifest_digest_refused(self) -> None:
         # Kills: an unguarded .lower() on a missing digest (a traceback, not a refusal), and a pass on
@@ -3299,14 +3299,14 @@ class CheckPathVerifySha256Tests(unittest.TestCase):
                 else:
                     e["files"][0]["sha256"] = bad
                 self.write_manifest(e)
-                self.assertRefusedWith(self.put("inkling", self.GOOD), "no valid sha256")
+                self.assertRefusedWith(self.put("phlegethon", self.GOOD), "no valid sha256")
 
     # -- what is never hashed ----------------------------------------------
 
     def test_600_mib_sparse_file_refused_with_size_reason_and_never_read(self) -> None:
         # Kills: a missing size cap, or a cap applied after the read. The manifest digest is a dummy, so
         # a hashed file would fail with "mismatch", not the size reason; the stream patch proves no read.
-        big = self.tmp / "inkling"
+        big = self.tmp / "phlegethon"
         with open(big, "wb") as f:
             f.truncate(600 << 20)
         e = self.entry()
@@ -3319,9 +3319,9 @@ class CheckPathVerifySha256Tests(unittest.TestCase):
     def test_size_cap_boundary_is_inclusive(self) -> None:
         # Kills: > turned into >= (a file exactly at the cap would be refused).
         with mock.patch.object(prov, "VERIFY_SHA256_MAX_BYTES", len(self.GOOD)):
-            self.assertEqual(self.run_check(self.put("inkling", self.GOOD), "--verify-sha256")[0], 0)
+            self.assertEqual(self.run_check(self.put("phlegethon", self.GOOD), "--verify-sha256")[0], 0)
         with mock.patch.object(prov, "VERIFY_SHA256_MAX_BYTES", len(self.GOOD) - 1):
-            self.assertRefusedWith(self.put("inkling", self.GOOD), "exceeds")
+            self.assertRefusedWith(self.put("phlegethon", self.GOOD), "exceeds")
 
     def test_stream_stops_when_a_file_grows_past_the_cap_while_read(self) -> None:
         # Kills: trusting the earlier stat size. A file that grows between stat and read must not be
@@ -3351,8 +3351,8 @@ class CheckPathVerifySha256Tests(unittest.TestCase):
         # Decision: refuse, do not resolve. A link can be re-pointed between this hash and the spawn,
         # so the bytes hashed need not be the bytes executed. Kills: following links
         # (stat instead of lstat, and open without O_NOFOLLOW).
-        target = self.put("real/inkling", self.GOOD)
-        link = self.tmp / "link" / "inkling"
+        target = self.put("real/phlegethon", self.GOOD)
+        link = self.tmp / "link" / "phlegethon"
         link.parent.mkdir()
         os.symlink(target, link)
         self.assertEqual(self.run_check(str(link))[0], 0)  # the cheap gate still passes it
@@ -3360,15 +3360,15 @@ class CheckPathVerifySha256Tests(unittest.TestCase):
 
     def test_dangling_symlink_refused_as_symlink(self) -> None:
         # Kills: an exists()-first check that reports a dangling link as merely missing.
-        link = self.tmp / "inkling"
+        link = self.tmp / "phlegethon"
         os.symlink(self.tmp / "nowhere", link)
         self.assertRefusedWith(str(link), "symlink")
 
     def test_symlink_swapped_in_after_the_lstat_is_refused_by_open(self) -> None:
         # Kills: dropping O_NOFOLLOW (the lstat-to-open window). Simulates the race by making the
         # lstat see a plain file while the path is a link.
-        target = self.put("real/inkling", self.GOOD)
-        link = self.tmp / "link" / "inkling"
+        target = self.put("real/phlegethon", self.GOOD)
+        link = self.tmp / "link" / "phlegethon"
         link.parent.mkdir()
         os.symlink(target, link)
         real_lstat = os.lstat(target)
@@ -3380,7 +3380,7 @@ class CheckPathVerifySha256Tests(unittest.TestCase):
         # is non-blocking. Race it: lstat reports a regular file (a swap after the lstat) while the
         # path is a FIFO with no writer. With O_NONBLOCK the open returns at once and the
         # (device, inode) comparison refuses. Kills: dropping O_NONBLOCK, where os.open blocks forever.
-        fifo = self.tmp / "fifo" / "inkling"
+        fifo = self.tmp / "fifo" / "phlegethon"
         fifo.parent.mkdir()
         os.mkfifo(fifo)
         regular = os.lstat(self.put("regular", self.GOOD))
@@ -3410,7 +3410,7 @@ class CheckPathVerifySha256Tests(unittest.TestCase):
 
     def test_the_fifo_is_also_refused_by_the_lstat_check_alone(self) -> None:
         # the ordinary path: no race, the lstat says FIFO
-        fifo = self.tmp / "fifo2" / "inkling"
+        fifo = self.tmp / "fifo2" / "phlegethon"
         fifo.parent.mkdir()
         os.mkfifo(fifo)
         self.assertRefusedWith(str(fifo), "regular file")
@@ -3422,7 +3422,7 @@ class CheckPathVerifySha256Tests(unittest.TestCase):
             prov._sha256_stream(io.BytesIO(b"x" * 101), max_bytes=100, chunk_size=64)
         self.assertNotIn("--verify-sha256", str(ctx.exception))
         self.assertIn("100-byte limit", str(ctx.exception))
-        path = self.put("grows/inkling", self.GOOD)
+        path = self.put("grows/phlegethon", self.GOOD)
         real = os.lstat(path)
         understated = mock.Mock(st_dev=real.st_dev, st_ino=real.st_ino, st_size=0)  # the file grew after the size check
         with mock.patch.object(prov, "VERIFY_SHA256_MAX_BYTES", len(self.GOOD) - 1), \
@@ -3457,25 +3457,25 @@ class CheckPathVerifySha256Tests(unittest.TestCase):
     def test_path_swapped_for_another_file_between_lstat_and_open_refused(self) -> None:
         # Kills: dropping the (device, inode) comparison of the opened descriptor against the earlier
         # lstat. Simulates the swap by letting lstat describe a different file than the one opened.
-        path = self.put("inkling", self.GOOD)
+        path = self.put("phlegethon", self.GOOD)
         other = os.lstat(self.put("other", self.GOOD))
         with mock.patch.object(prov.os, "lstat", return_value=other):
             self.assertRefusedWith(path, "changed between")
 
     def test_missing_file_refused(self) -> None:
         # Kills: treating a missing path as "nothing to check, pass".
-        self.assertRefusedWith(str(self.tmp / "absent" / "inkling"), "missing")
+        self.assertRefusedWith(str(self.tmp / "absent" / "phlegethon"), "missing")
 
     def test_windows_path_that_does_not_exist_locally_refused(self) -> None:
         # The cheap gate accepts a box path by basename; the flag must refuse it because there is
         # nothing local to hash. Kills: skipping the hash when the path is not local.
-        win = r"C:\inkling\runtimes\erisinky-abc\inkling"
+        win = r"C:\phlegethon\runtimes\phlegethon-abc\phlegethon"
         self.assertEqual(self.run_check(win)[0], 0)
         self.assertRefusedWith(win, "missing")
 
     def test_directory_at_path_refused(self) -> None:
         # Kills: removing the regular-file check (a directory named like the binary would reach read()).
-        d = self.tmp / "dir" / "inkling"
+        d = self.tmp / "dir" / "phlegethon"
         d.mkdir(parents=True)
         self.assertRefusedWith(str(d), "regular file")
 
@@ -3483,65 +3483,65 @@ class CheckPathVerifySha256Tests(unittest.TestCase):
 
     def test_ambiguous_different_content_still_refused_even_if_file_matches_one(self) -> None:
         # Kills: letting the flag resolve an ambiguity by picking whichever candidate the file matches.
-        other = self.entry(id="erisinky@000000000000")
+        other = self.entry(id="phlegethon@000000000000")
         other["files"][0]["sha256"] = "1" * 64
         self.write_manifest(self.entry(), other)
-        self.assertRefusedWith(self.put("inkling", self.GOOD), "ambiguous")
+        self.assertRefusedWith(self.put("phlegethon", self.GOOD), "ambiguous")
 
     # -- the serve path checks the entry, not only the file (gj36.3.9 S2) -----
 
     def forged(self, **overrides) -> dict:
-        """The critic's entry: not self-built, a model, at an erisinky-<sha12>/inkling path."""
+        """The critic's entry: not self-built, a model, at a phlegethon-<sha12>/phlegethon path."""
         e = {
-            "id": "erisinky@aaaaaaaaaaaa", "kind": "model", "status": "verified", "format": "gguf",
+            "id": "phlegethon@aaaaaaaaaaaa", "kind": "model", "status": "verified", "format": "gguf",
             "trust_tier": "origin", "verified_on": ["mac"],
-            "files": [{"path": f"erisinky-{self.good_sha[:12]}/inkling", "sha256": self.good_sha, "size": len(self.GOOD)}],
+            "files": [{"path": f"phlegethon-{self.good_sha[:12]}/phlegethon", "sha256": self.good_sha, "size": len(self.GOOD)}],
         }
         e.update(overrides)
         return e
 
     def test_forged_entry_in_the_install_namespace_refused(self) -> None:
-        # Kills: trusting the path and the hash alone. An origin-tier model entry at erisinky-<sha12>/inkling
+        # Kills: trusting the path and the hash alone. An origin-tier model entry at phlegethon-<sha12>/phlegethon
         # passed rc 0 before; validate refuses it, and the serve path must too.
         self.write_manifest(self.forged())
-        path = self.put("inkling", self.GOOD)
+        path = self.put("phlegethon", self.GOOD)
         self.assertEqual(self.run_check(path)[0], 0)  # without the flag nothing changes
         self.assertRefusedWith(path, "not tier self-built")
 
     def test_forged_entry_matched_by_local_path_in_the_namespace_refused(self) -> None:
         # Kills: looking only at files[].path. check-path also matches local_path for non-self-built tiers.
         e = self.forged()
-        e["files"] = [{"path": "inkling-copy.gguf", "local_path": f"erisinky-{self.good_sha[:12]}/inkling",
+        e["files"] = [{"path": "inkling-copy.gguf", "local_path": f"phlegethon-{self.good_sha[:12]}/phlegethon",
                        "sha256": self.good_sha, "size": len(self.GOOD)}]
         self.write_manifest(e)
-        self.assertRefusedWith(self.put("inkling", self.GOOD), "not tier self-built")
+        self.assertRefusedWith(self.put("phlegethon", self.GOOD), "not tier self-built")
 
     # -- bead jdzm: the serve path's reservation rule is the one validate applies (_under_reserved_dir) --
 
     def test_forged_entry_in_a_nested_install_namespace_refused(self) -> None:
-        # Kills: the old first-segment rule (`erisinky-*` only as the FIRST path segment). validate refuses
-        # a non-self-built path under `nested/erisinky-<sha12>/`; the serve path must too.
+        # Kills: the old first-segment rule (`phlegethon-*` only as the FIRST path segment). validate refuses
+        # a non-self-built path under `nested/phlegethon-<sha12>/`; the serve path must too.
         e = self.forged()
-        e["files"][0]["path"] = f"nested/Erisinky-{self.good_sha[:12]}/inkling"
+        e["files"][0]["path"] = f"nested/Phlegethon-{self.good_sha[:12]}/phlegethon"
         self.write_manifest(e)
-        path = self.put("inkling", self.GOOD)
+        path = self.put("phlegethon", self.GOOD)
         self.assertEqual(self.run_check(path)[0], 0)  # without the flag nothing changes
         self.assertRefusedWith(path, "not tier self-built")
 
     def test_forged_entry_named_like_an_install_dir_refused(self) -> None:
-        # Kills: a rule that only looks at directory segments (`erisinky-<12 hex>` as a bare file name is the namespace).
-        name = f"erisinky-{self.good_sha[:12]}"
+        # Kills: a rule that only looks at directory segments (`phlegethon-<12 hex>` as a bare file name is the namespace).
+        name = f"phlegethon-{self.good_sha[:12]}"
         e = self.forged()
         e["files"][0]["path"] = name
         self.write_manifest(e)
         self.assertRefusedWith(self.put(name, self.GOOD), "not tier self-built")
 
-    def test_other_erisinky_file_names_are_still_served(self) -> None:
+    def test_other_phlegethon_file_names_are_still_served(self) -> None:
         # Positive control: the word alone, in a file name, is not the namespace (validate allows it too).
         e = self.forged()
-        e["files"][0]["path"] = "erisinky-notes.gguf"
+        e["files"][0]["path"] = "phlegethon-notes.gguf"
         self.write_manifest(e)
-        rc, _out, errors = self.run_check(self.put("erisinky-notes.gguf", self.GOOD), "--verify-sha256")
+        rc, _out, errors = self.run_check(self.put("phlegethon-notes.gguf", self.GOOD), "--verify-sha256")
         self.assertEqual((rc, errors), (0, []))
 
     def test_self_built_entry_with_a_wrong_rustc_refused(self) -> None:
@@ -3550,7 +3550,7 @@ class CheckPathVerifySha256Tests(unittest.TestCase):
         e = self.entry()
         e["build"]["rustc_vV"] = e["build"]["rustc_vV"].replace("1.95.0", "1.61.0")
         self.write_manifest(e)
-        path = self.put("inkling", self.GOOD)
+        path = self.put("phlegethon", self.GOOD)
         self.assertEqual(self.run_check(path)[0], 0)
         self.assertRefusedWith(path, "rustc")
 
@@ -3559,24 +3559,24 @@ class CheckPathVerifySha256Tests(unittest.TestCase):
         e = self.entry()
         e["build"]["link_args"] = []
         self.write_manifest(e)
-        self.assertRefusedWith(self.put("inkling", self.GOOD), "link_args")
+        self.assertRefusedWith(self.put("phlegethon", self.GOOD), "link_args")
 
     def test_self_built_entry_failing_the_schema_refused(self) -> None:
         # Kills: skipping the schema check. notes must be a string; check_self_built_entry does
         # not look at it.
         e = self.entry(notes=123)
         self.write_manifest(e)
-        self.assertRefusedWith(self.put("inkling", self.GOOD), "schema")
+        self.assertRefusedWith(self.put("phlegethon", self.GOOD), "schema")
 
     def test_valid_self_built_entry_still_passes_and_prints_its_id(self) -> None:
         # Kills: an entry check that refuses a good entry.
-        rc, out, errors = self.run_check(self.put("inkling", self.GOOD), "--verify-sha256", "--print-id")
+        rc, out, errors = self.run_check(self.put("phlegethon", self.GOOD), "--verify-sha256", "--print-id")
         self.assertEqual((rc, errors, out.strip()), (0, [], self.entry()["id"]))
 
     def test_an_unreadable_allowlist_refuses_closed(self) -> None:
         # Kills: treating a missing allowlist as "nothing to check".
         with mock.patch.object(prov, "DEFAULT_ALLOWLIST_PATH", self.tmp / "no-such-allowlist.json"):
-            self.assertRefusedWith(self.put("inkling", self.GOOD), "allowlist")
+            self.assertRefusedWith(self.put("phlegethon", self.GOOD), "allowlist")
 
     def test_the_entry_check_is_reached_only_through_the_flag(self) -> None:
         # Kills: running the entry check on the cheap path (it would break callers that pass neither flag).
@@ -3584,19 +3584,19 @@ class CheckPathVerifySha256Tests(unittest.TestCase):
         e["build"]["rustc_vV"] = "rustc 0.0.1"
         self.write_manifest(e)
         with mock.patch.object(prov, "check_self_built_entry", side_effect=AssertionError("entry check without the flag")):
-            self.assertEqual(self.run_check(self.put("inkling", self.GOOD))[0], 0)
-            self.assertEqual(self.run_check(self.put("inkling", self.GOOD), "--size", str(len(self.GOOD)))[0], 0)
+            self.assertEqual(self.run_check(self.put("phlegethon", self.GOOD))[0], 0)
+            self.assertEqual(self.run_check(self.put("phlegethon", self.GOOD), "--size", str(len(self.GOOD)))[0], 0)
 
     # -- default behaviour is untouched ------------------------------------
 
     def test_without_the_flag_the_file_is_never_opened_or_hashed(self) -> None:
         # Pins "byte-identical for existing callers": no stat, no open, no read, same output, for a
         # corrupt file, a symlink, a missing file and a Windows path. Kills: hashing by default.
-        flipped = self.put("c/inkling", self.GOOD[:-1] + b"X")
-        link = self.tmp / "l" / "inkling"
+        flipped = self.put("c/phlegethon", self.GOOD[:-1] + b"X")
+        link = self.tmp / "l" / "phlegethon"
         link.parent.mkdir()
         os.symlink(flipped, link)
-        paths = [flipped, str(link), str(self.tmp / "absent" / "inkling"), r"C:\x\inkling"]
+        paths = [flipped, str(link), str(self.tmp / "absent" / "phlegethon"), r"C:\x\phlegethon"]
         boom = AssertionError("touched the file without --verify-sha256")
         with mock.patch.object(prov, "_sha256_stream", side_effect=boom), \
                 mock.patch.object(prov, "_verify_local_sha256", side_effect=boom), \
@@ -3612,7 +3612,7 @@ class CheckPathVerifySha256Tests(unittest.TestCase):
         # cmd_status (and any other caller) builds its own Namespace with no verify_sha256 field.
         # Kills: args.verify_sha256 read without a default (AttributeError in `status --served`).
         args = argparse.Namespace(
-            manifest=self.manifest_path, path=str(self.tmp / "absent" / "inkling"), host="mac",
+            manifest=self.manifest_path, path=str(self.tmp / "absent" / "phlegethon"), host="mac",
             size=None, id=None, print_id=False,
         )
         self.assertEqual(prov.cmd_check_path(args), 0)
@@ -4540,7 +4540,7 @@ class SelfBuiltSchemaTests(ProvenanceTestCase):
     for any unrelated schema error in the fixture.
     """
 
-    COMMIT = sha1_commit("erisinky-fixture-commit")
+    COMMIT = sha1_commit("phlegethon-fixture-commit")
     BINARY = b"FAKE-MACH-O-INKLING-" * 64
 
     @classmethod
@@ -4553,17 +4553,17 @@ class SelfBuiltSchemaTests(ProvenanceTestCase):
 
     def build_object(self, **overrides) -> dict:
         base = {
-            "repo": "Hellblazer/erisinky",
+            "repo": "Hellblazer/phlegethon",
             "commit": self.COMMIT,
             "commit12": self.commit12(),
             "rustc_vV": "rustc 1.95.0 (59807616e 2026-04-14)\nbinary: rustc\nhost: aarch64-apple-darwin\nrelease: 1.95.0",
             "cargo_V": "cargo 1.95.0 (f2d3ce0bd 2026-03-21)",
             "cargo_lock_sha256": "c" * 64,
-            "remap_targets": ["/build/erisinky", "/cargo"],
+            "remap_targets": ["/build/phlegethon", "/cargo"],
             "link_args": ["-Wl,-S"],
-            "target_dir": "/tmp/erisinky-build/target",
-            "build_command": "cargo build --release --locked --offline --target-dir /tmp/erisinky-build/target",
-            "build_env": {"ERISINKY_COMMIT": self.COMMIT},
+            "target_dir": "/tmp/phlegethon-build/target",
+            "build_command": "cargo build --release --locked --offline --target-dir /tmp/phlegethon-build/target",
+            "build_env": {"PHLEGETHON_COMMIT": self.COMMIT},
             "macos_sdk": "26.2",
             "ld_v": "@(#)PROGRAM:ld PROJECT:ld-1230.1",
             "clt_pkg_version": "26.2.0.0.1.1764812424",
@@ -4574,16 +4574,16 @@ class SelfBuiltSchemaTests(ProvenanceTestCase):
 
     def self_built_entry(self, **overrides) -> dict:
         base = {
-            "id": f"erisinky@{self.commit12()}",
+            "id": f"phlegethon@{self.commit12()}",
             "kind": "runtime",
             "status": "verified",
-            "source": {"host": "local", "repo": "Hellblazer/erisinky", "revision": self.COMMIT},
+            "source": {"host": "local", "repo": "Hellblazer/phlegethon", "revision": self.COMMIT},
             "format": "binary",
             "trust_tier": "self-built",
             "build": self.build_object(),
             "files": [
                 {
-                    "path": f"erisinky-{self.binsha()[:12]}/inkling",
+                    "path": f"phlegethon-{self.binsha()[:12]}/phlegethon",
                     "sha256": self.binsha(),
                     "size": len(self.BINARY),
                 }
@@ -4676,12 +4676,12 @@ class SelfBuiltSchemaTests(ProvenanceTestCase):
 
     def test_self_built_with_github_source_refused(self) -> None:
         entry = self.self_built_entry(
-            source={"host": "github", "repo": "Hellblazer/erisinky", "revision": self.COMMIT, "asset": "inkling"}
+            source={"host": "github", "repo": "Hellblazer/phlegethon", "revision": self.COMMIT, "asset": "phlegethon"}
         )
         self.assertRefused(entry, "$.artifacts[0].source.host")
 
     def test_self_built_source_revision_not_40_hex_refused(self) -> None:
-        entry = self.self_built_entry(source={"host": "local", "repo": "Hellblazer/erisinky", "revision": "main"})
+        entry = self.self_built_entry(source={"host": "local", "repo": "Hellblazer/phlegethon", "revision": "main"})
         self.assertRefused(entry, "$.artifacts[0].source.revision")
 
     # -- schema: build object fields --------------------------------------
@@ -4826,8 +4826,8 @@ class SelfBuiltSchemaTests(ProvenanceTestCase):
         allowlist = prov.load_allowlist(REAL_ALLOWLIST)
         cases = {
             "link_args": [["-Wl,-S", "-Wl,-x"], ["-Wl,-x"], ["-Wl,-S", "-Wl,-S"]],
-            "remap_targets": [["/cargo"], ["/build/erisinky", "/cargo", "/extra"], ["/build/erisinky", "/other"]],
-            "target_dir": ["/tmp/elsewhere/target", "/tmp/erisinky-build/target/"],
+            "remap_targets": [["/cargo"], ["/build/phlegethon", "/cargo", "/extra"], ["/build/phlegethon", "/other"]],
+            "target_dir": ["/tmp/elsewhere/target", "/tmp/phlegethon-build/target/"],
         }
         for field, values in cases.items():
             for value in values:
@@ -4855,18 +4855,24 @@ class SelfBuiltSchemaTests(ProvenanceTestCase):
         entry = self.self_built_entry(build=self.build_object(cargo_lock_sha256="c" * 63))
         self.assertRefused(entry, "$.artifacts[0].build.cargo_lock_sha256")
 
-    def test_build_env_must_carry_erisinky_commit_as_40_hex(self) -> None:
-        for env in ({}, {"ERISINKY_COMMIT": self.commit12()}):
+    def test_build_env_must_carry_phlegethon_commit_as_40_hex(self) -> None:
+        for env in ({}, {"PHLEGETHON_COMMIT": self.commit12()}):
             with self.subTest(env=env):
                 entry = self.self_built_entry(build=self.build_object(build_env=env))
                 self.assertRefused(entry, "$.artifacts[0].build.build_env")
 
     # -- allowlist: source_repos -------------------------------------------
 
-    def test_real_allowlist_source_repos_is_exactly_erisinky(self) -> None:
-        # inkling-ikv enters at P4 entry (RDR-017 Deferred), not before.
+    def test_real_allowlist_source_repos(self) -> None:
+        # phlegethon is the engine repo. LEGACY-ERISINKY: erisinky stays until the erisinky@ entries are retired.
+        # The cartridge tool (inkling-ikv, now lethe) enters at P4 entry (RDR-017 Deferred), not before.
         data = json.loads(Path(REAL_ALLOWLIST).read_text())
-        self.assertEqual(data["source_repos"], ["Hellblazer/erisinky"])
+        self.assertEqual(data["source_repos"], ["Hellblazer/phlegethon", "Hellblazer/erisinky"])
+
+    def test_every_allowlisted_source_repo_has_a_build_profile(self) -> None:
+        # Kills: allowlisting a repo whose entries would be checked against another repo's recipe.
+        data = json.loads(Path(REAL_ALLOWLIST).read_text())
+        self.assertEqual(sorted(data["source_repos"]), sorted(prov.SELF_BUILT_PROFILES))
 
     def test_inkling_ikv_refused_until_p4(self) -> None:
         entry = self.self_built_entry(
@@ -4876,11 +4882,11 @@ class SelfBuiltSchemaTests(ProvenanceTestCase):
         self.assertRefused(entry, "'Hellblazer/inkling-ikv' is not in the allowlist source_repos")
 
     def test_repo_not_in_source_repos_refused(self) -> None:
-        entry = self.self_built_entry(build=self.build_object(repo="Eriskii/erisinky"))
-        self.assertRefused(entry, "'Eriskii/erisinky' is not in the allowlist source_repos")
+        entry = self.self_built_entry(build=self.build_object(repo="Eriskii/phlegethon"))
+        self.assertRefused(entry, "'Eriskii/phlegethon' is not in the allowlist source_repos")
 
     def test_repo_match_is_exact_not_prefix_or_case_folded(self) -> None:
-        for repo in ("Hellblazer/erisinky-evil", "hellblazer/erisinky", "Hellblazer/erisink", "Hellblazer/erisinky "):
+        for repo in ("Hellblazer/phlegethon-evil", "hellblazer/phlegethon", "Hellblazer/erisink", "Hellblazer/phlegethon "):
             with self.subTest(repo=repo):
                 entry = self.self_built_entry(
                     source={"host": "local", "repo": repo, "revision": self.COMMIT},
@@ -4925,53 +4931,53 @@ class SelfBuiltSchemaTests(ProvenanceTestCase):
         self.assertEqual(rc, 0, text)
 
     def test_source_repo_other_than_build_repo_refused(self) -> None:
-        entry = self.self_built_entry(source={"host": "local", "repo": "Eriskii/erisinky", "revision": self.COMMIT})
+        entry = self.self_built_entry(source={"host": "local", "repo": "Eriskii/phlegethon", "revision": self.COMMIT})
         self.assertRefused(entry, "source.repo")
 
     # -- identity strings (dogv S6) ----------------------------------------
 
     def test_commit12_not_prefix_of_commit_refused(self) -> None:
         wrong = "0" * 12 if self.commit12() != "0" * 12 else "1" * 12
-        entry = self.self_built_entry(id=f"erisinky@{wrong}", build=self.build_object(commit12=wrong))
+        entry = self.self_built_entry(id=f"phlegethon@{wrong}", build=self.build_object(commit12=wrong))
         self.assertRefused(entry, "commit12")
 
     def test_id_must_be_repo_name_at_commit12(self) -> None:
-        for bad in (f"erisinky@{self.binsha()[:12]}", f"erisinky@{self.COMMIT}", f"erisinky@{self.commit12()[:8]}", "erisinky"):
+        for bad in (f"phlegethon@{self.binsha()[:12]}", f"phlegethon@{self.COMMIT}", f"phlegethon@{self.commit12()[:8]}", "phlegethon"):
             with self.subTest(id=bad):
                 self.assertRefused(self.self_built_entry(id=bad), "manifest id")
 
     def test_install_path_names_binary_sha_not_commit(self) -> None:
         # The conflation dogv S6 names: commit12 and binsha12 are never used for each other.
         entry = self.self_built_entry()
-        entry["files"][0]["path"] = f"erisinky-{self.commit12()}/inkling"
-        self.assertRefused(entry, "erisinky-" + self.binsha()[:12] + "/inkling")
+        entry["files"][0]["path"] = f"phlegethon-{self.commit12()}/phlegethon"
+        self.assertRefused(entry, "phlegethon-" + self.binsha()[:12] + "/phlegethon")
 
     def test_install_path_leaf_must_be_inkling(self) -> None:
         entry = self.self_built_entry()
-        entry["files"][0]["path"] = f"erisinky-{self.binsha()[:12]}/inkling-debug"
-        self.assertRefused(entry, "erisinky-" + self.binsha()[:12] + "/inkling")
+        entry["files"][0]["path"] = f"phlegethon-{self.binsha()[:12]}/inkling-debug"
+        self.assertRefused(entry, "phlegethon-" + self.binsha()[:12] + "/phlegethon")
 
     def test_exactly_one_file_required(self) -> None:
         entry = self.self_built_entry()
         entry["files"].append({"path": "extra", "sha256": "d" * 64, "size": 1})
         self.assertRefused(entry, "exactly one")
 
-    def test_erisinky_commit_env_must_equal_build_commit(self) -> None:
+    def test_phlegethon_commit_env_must_equal_build_commit(self) -> None:
         other = sha1_commit("some-other-commit")
-        entry = self.self_built_entry(build=self.build_object(build_env={"ERISINKY_COMMIT": other}))
-        self.assertRefused(entry, "ERISINKY_COMMIT")
+        entry = self.self_built_entry(build=self.build_object(build_env={"PHLEGETHON_COMMIT": other}))
+        self.assertRefused(entry, "PHLEGETHON_COMMIT")
 
     def test_source_revision_must_equal_build_commit(self) -> None:
         other = sha1_commit("some-other-commit")
-        entry = self.self_built_entry(source={"host": "local", "repo": "Hellblazer/erisinky", "revision": other})
+        entry = self.self_built_entry(source={"host": "local", "repo": "Hellblazer/phlegethon", "revision": other})
         self.assertRefused(entry, "source.revision")
 
-    def test_build_info_string_is_erisinky_commit12(self) -> None:
-        self.assertEqual(prov.self_built_build_info(self.self_built_entry()), f"erisinky-{self.commit12()}")
+    def test_build_info_string_is_phlegethon_commit12(self) -> None:
+        self.assertEqual(prov.self_built_build_info(self.self_built_entry()), f"phlegethon-{self.commit12()}")
 
-    def test_install_dir_name_is_erisinky_binsha12(self) -> None:
+    def test_install_dir_name_is_phlegethon_binsha12(self) -> None:
         self.assertEqual(
-            prov.self_built_install_dir_name(self.self_built_entry()), f"erisinky-{self.binsha()[:12]}"
+            prov.self_built_install_dir_name(self.self_built_entry()), f"phlegethon-{self.binsha()[:12]}"
         )
         self.assertNotEqual(self.commit12(), self.binsha()[:12])
 
@@ -5016,10 +5022,10 @@ class SelfBuiltSchemaTests(ProvenanceTestCase):
         binary = (seed.encode() + b"-BIN-") * 64
         sha = hashlib.sha256(binary).hexdigest()
         entry = self.self_built_entry(
-            id=f"erisinky@{commit[:12]}",
-            source={"host": "local", "repo": "Hellblazer/erisinky", "revision": commit},
-            build=self.build_object(commit=commit, commit12=commit[:12], build_env={"ERISINKY_COMMIT": commit}),
-            files=[{"path": f"erisinky-{sha[:12]}/inkling", "sha256": sha, "size": len(binary)}],
+            id=f"phlegethon@{commit[:12]}",
+            source={"host": "local", "repo": "Hellblazer/phlegethon", "revision": commit},
+            build=self.build_object(commit=commit, commit12=commit[:12], build_env={"PHLEGETHON_COMMIT": commit}),
+            files=[{"path": f"phlegethon-{sha[:12]}/phlegethon", "sha256": sha, "size": len(binary)}],
         )
         entry.update(overrides)
         return entry
@@ -5053,7 +5059,7 @@ class SelfBuiltSchemaTests(ProvenanceTestCase):
         self.assertManifestRefused([self.self_built_entry(), self.self_built_entry()], "duplicate manifest id")
 
     def test_duplicate_id_between_self_built_and_another_tier_refused(self) -> None:
-        other = self.origin_entry(id=f"erisinky@{self.commit12()}")
+        other = self.origin_entry(id=f"phlegethon@{self.commit12()}")
         self.assertManifestRefused([self.self_built_entry(), other], "duplicate manifest id")
 
     def test_duplicate_id_with_no_self_built_involved_still_accepted(self) -> None:
@@ -5065,8 +5071,8 @@ class SelfBuiltSchemaTests(ProvenanceTestCase):
         other_commit = self.COMMIT[:12] + "0" * 28
         other = self.make_entry("shared-c12")
         other["source"]["revision"] = other_commit
-        other["build"].update(commit=other_commit, commit12=self.commit12(), build_env={"ERISINKY_COMMIT": other_commit})
-        other["id"] = f"erisinky@{self.commit12()}"
+        other["build"].update(commit=other_commit, commit12=self.commit12(), build_env={"PHLEGETHON_COMMIT": other_commit})
+        other["id"] = f"phlegethon@{self.commit12()}"
         self.assertManifestRefused([self.self_built_entry(), other], "share commit12")
 
     def test_two_self_built_entries_sharing_install_dir_refused(self) -> None:
@@ -5075,27 +5081,27 @@ class SelfBuiltSchemaTests(ProvenanceTestCase):
         other["files"] = [dict(self.self_built_entry()["files"][0])]
         self.assertManifestRefused([self.self_built_entry(), other], "share files[0].path")
 
-    def test_non_self_built_file_under_erisinky_dir_refused(self) -> None:
+    def test_non_self_built_file_under_phlegethon_dir_refused(self) -> None:
         for path in (
-            f"erisinky-{self.binsha()[:12]}/inkling",
-            "ERISINKY-ABCDEF123456/inkling",
-            "erisinky-abc\\inkling",
-            "./erisinky-abc/inkling",
-            "nested/Erisinky-abc/anything",
+            f"phlegethon-{self.binsha()[:12]}/phlegethon",
+            "PHLEGETHON-ABCDEF123456/phlegethon",
+            "phlegethon-abc\\phlegethon",
+            "./phlegethon-abc/phlegethon",
+            "nested/Phlegethon-abc/anything",
         ):
             with self.subTest(path=path):
                 other = self.origin_entry(files=[{"path": path, "sha256": "0" * 64, "size": 1}])
                 self.assertManifestRefused([self.self_built_entry(), other], "reserved for self-built")
 
-    def test_non_self_built_local_path_under_erisinky_dir_refused(self) -> None:
+    def test_non_self_built_local_path_under_phlegethon_dir_refused(self) -> None:
         other = self.origin_entry(
-            files=[{"path": "f.gguf", "sha256": "0" * 64, "size": 1, "local_path": "/x/Erisinky-1/inkling"}]
+            files=[{"path": "f.gguf", "sha256": "0" * 64, "size": 1, "local_path": "/x/Phlegethon-1/phlegethon"}]
         )
         self.assertManifestRefused([self.self_built_entry(), other], "reserved for self-built")
 
-    def test_erisinky_prefix_alone_is_not_reserved(self) -> None:
-        # Only a directory segment starting `erisinky-` is reserved, not any file that merely contains the word.
-        other = self.origin_entry(files=[{"path": "erisinky-notes.txt", "sha256": "0" * 64, "size": 1}])
+    def test_phlegethon_prefix_alone_is_not_reserved(self) -> None:
+        # Only a directory segment starting `phlegethon-` is reserved, not any file that merely contains the word.
+        other = self.origin_entry(files=[{"path": "phlegethon-notes.txt", "sha256": "0" * 64, "size": 1}])
         rc, text = self.validate(self.self_built_entry(), other)
         self.assertEqual(rc, 0, text)
 
@@ -5126,7 +5132,7 @@ class SelfBuiltSchemaTests(ProvenanceTestCase):
     def test_extra_source_fields_on_self_built_refused(self) -> None:
         for key in ("url", "asset"):
             with self.subTest(key=key):
-                source = {"host": "local", "repo": "Hellblazer/erisinky", "revision": self.COMMIT, key: "x"}
+                source = {"host": "local", "repo": "Hellblazer/phlegethon", "revision": self.COMMIT, key: "x"}
                 self.assertRefused(self.self_built_entry(source=source), "not permitted on a self-built entry")
 
     def test_extra_file_fields_on_self_built_refused(self) -> None:
@@ -5147,7 +5153,7 @@ class SelfBuiltSchemaTests(ProvenanceTestCase):
         evil = ["check-path", "/Volumes/x/Models/MODEL.GGUF", "--host", "mac", "--size", size, "--manifest", manifest_path]
         self.assertEqual(self.run_main(evil), 1)
         # Positive control: the real install path still passes, with local_path present.
-        good = ["check-path", f"/home/u/runtimes/erisinky-{self.binsha()[:12]}/inkling", "--host", "mac",
+        good = ["check-path", f"/home/u/runtimes/phlegethon-{self.binsha()[:12]}/phlegethon", "--host", "mac",
                 "--size", size, "--manifest", manifest_path]
         self.assertEqual(self.run_main(good), 0)
 
@@ -5284,26 +5290,26 @@ class SelfBuiltSchemaTests(ProvenanceTestCase):
 
     def test_non_self_built_path_that_is_the_directory_itself_refused(self) -> None:
         # A trailing slash names the directory; the last segment was dropped as if it were a file name.
-        for path in ("erisinky-abc/", "erisinky-abc\\", "x/Erisinky-abc/", "./erisinky-abc/"):
+        for path in ("phlegethon-abc/", "phlegethon-abc\\", "x/Phlegethon-abc/", "./phlegethon-abc/"):
             with self.subTest(path=path):
                 other = self.origin_entry(files=[{"path": path, "sha256": "0" * 64, "size": 1}])
                 self.assertManifestRefused([self.self_built_entry(), other], "reserved for self-built")
 
     def test_non_self_built_file_named_like_an_install_dir_refused(self) -> None:
-        # `erisinky-<12 hex>` is exactly an install dir's name; as a bare file name it is still the namespace.
-        for path in (f"erisinky-{self.binsha()[:12]}", f"x/ERISINKY-{self.binsha()[:12].upper()}"):
+        # `phlegethon-<12 hex>` is exactly an install dir's name; as a bare file name it is still the namespace.
+        for path in (f"phlegethon-{self.binsha()[:12]}", f"x/PHLEGETHON-{self.binsha()[:12].upper()}"):
             with self.subTest(path=path):
                 other = self.origin_entry(files=[{"path": path, "sha256": "0" * 64, "size": 1}])
                 self.assertManifestRefused([self.self_built_entry(), other], "reserved for self-built")
 
     def test_non_self_built_local_path_that_is_an_install_dir_refused(self) -> None:
         other = self.origin_entry(
-            files=[{"path": "f.gguf", "sha256": "0" * 64, "size": 1, "local_path": f"/x/erisinky-{self.binsha()[:12]}"}]
+            files=[{"path": "f.gguf", "sha256": "0" * 64, "size": 1, "local_path": f"/x/phlegethon-{self.binsha()[:12]}"}]
         )
         self.assertManifestRefused([self.self_built_entry(), other], "reserved for self-built")
 
-    def test_other_erisinky_file_names_still_not_reserved(self) -> None:
-        for path in ("erisinky-notes.txt", "erisinky-abc", "erisinky-0123456789abc", "my-erisinky-0123456789ab"):
+    def test_other_phlegethon_file_names_still_not_reserved(self) -> None:
+        for path in ("phlegethon-notes.txt", "phlegethon-abc", "phlegethon-0123456789abc", "my-phlegethon-0123456789ab"):
             with self.subTest(path=path):
                 other = self.origin_entry(files=[{"path": path, "sha256": "0" * 64, "size": 1}])
                 rc, text = self.validate(self.self_built_entry(), other)
@@ -5338,16 +5344,16 @@ class SelfBuiltSchemaTests(ProvenanceTestCase):
     def test_install_path_prints_the_install_path_files_0_records(self) -> None:
         rc, out, err = self.install_path()
         self.assertEqual(rc, 0, err)
-        self.assertEqual(out, f"erisinky-{self.binsha()[:12]}/inkling\n")
+        self.assertEqual(out, f"phlegethon-{self.binsha()[:12]}/phlegethon\n")
         self.assertEqual(out.strip(), self.self_built_entry()["files"][0]["path"])
 
     def test_install_path_under_a_runtimes_dir(self) -> None:
         rc, out, err = self.install_path("--runtimes-dir", "/home/u/.qwen-coprocessor-stack/runtimes")
         self.assertEqual(rc, 0, err)
-        self.assertEqual(out, f"/home/u/.qwen-coprocessor-stack/runtimes/erisinky-{self.binsha()[:12]}/inkling\n")
+        self.assertEqual(out, f"/home/u/.qwen-coprocessor-stack/runtimes/phlegethon-{self.binsha()[:12]}/phlegethon\n")
 
     def test_install_path_names_the_binary_hash_not_the_commit(self) -> None:
-        # The conflation dogv S6 names: the directory is erisinky-<binsha12>, never erisinky-<commit12>.
+        # The conflation dogv S6 names: the directory is phlegethon-<binsha12>, never phlegethon-<commit12>.
         rc, out, _ = self.install_path()
         self.assertEqual(rc, 0)
         self.assertNotIn(self.commit12(), out)
@@ -5356,11 +5362,11 @@ class SelfBuiltSchemaTests(ProvenanceTestCase):
         entry = self.self_built_entry()
         entry["files"][0]["sha256"] = self.binsha().upper()
         rc, out, _ = self.install_path(entry=entry)
-        self.assertEqual(out, f"erisinky-{self.binsha()[:12]}/inkling\n")
+        self.assertEqual(out, f"phlegethon-{self.binsha()[:12]}/phlegethon\n")
 
     def test_install_path_for_an_unknown_id_refused(self) -> None:
         with self.assertLogs("provenance", level="ERROR") as cm:
-            rc, out, _ = self.install_path("--id", "erisinky@000000000000")
+            rc, out, _ = self.install_path("--id", "phlegethon@000000000000")
         self.assertEqual(rc, 1)
         self.assertEqual(out, "")
         self.assertIn("no manifest entry", "\n".join(cm.output))
@@ -5407,7 +5413,7 @@ class SelfBuiltSchemaTests(ProvenanceTestCase):
         self.assertEqual(self.run_main(argv), 0)
 
     def test_extra_build_env_keys_refused(self) -> None:
-        env = {"ERISINKY_COMMIT": self.COMMIT, "CARGO_HOME": "/x"}
+        env = {"PHLEGETHON_COMMIT": self.COMMIT, "CARGO_HOME": "/x"}
         self.assertRefused(self.self_built_entry(build=self.build_object(build_env=env)), "build_env")
 
     # S3: the helper does not trust the schema for hex shape (add-source-build calls it directly)
@@ -5416,9 +5422,9 @@ class SelfBuiltSchemaTests(ProvenanceTestCase):
         bad = "../../../../../etc/passwd" + "x" * 15
         self.assertEqual(len(bad), 40)
         entry = self.self_built_entry(
-            id=f"erisinky@{bad[:12]}",
-            source={"host": "local", "repo": "Hellblazer/erisinky", "revision": bad},
-            build=self.build_object(commit=bad, commit12=bad[:12], build_env={"ERISINKY_COMMIT": bad}),
+            id=f"phlegethon@{bad[:12]}",
+            source={"host": "local", "repo": "Hellblazer/phlegethon", "revision": bad},
+            build=self.build_object(commit=bad, commit12=bad[:12], build_env={"PHLEGETHON_COMMIT": bad}),
         )
         with self.assertRaises(prov.ProvenanceError) as cm:
             prov.check_self_built_entry(entry, prov.load_allowlist(REAL_ALLOWLIST))
@@ -5428,8 +5434,8 @@ class SelfBuiltSchemaTests(ProvenanceTestCase):
         # `$` in a pattern matches before a trailing newline; the helper must use a full match.
         bad = self.COMMIT + "\n"
         entry = self.self_built_entry(
-            source={"host": "local", "repo": "Hellblazer/erisinky", "revision": bad},
-            build=self.build_object(commit=bad, build_env={"ERISINKY_COMMIT": bad}),
+            source={"host": "local", "repo": "Hellblazer/phlegethon", "revision": bad},
+            build=self.build_object(commit=bad, build_env={"PHLEGETHON_COMMIT": bad}),
         )
         with self.assertRaises(prov.ProvenanceError) as cm:
             prov.check_self_built_entry(entry, prov.load_allowlist(REAL_ALLOWLIST))
@@ -5438,7 +5444,7 @@ class SelfBuiltSchemaTests(ProvenanceTestCase):
     def test_direct_call_refuses_non_hex_commit12(self) -> None:
         # commit is valid hex, commit12 is not: only the helper's own 12-hex check says "12 lowercase hex".
         entry = self.self_built_entry(build=self.build_object(commit12="../../etc/pw"))
-        entry["id"] = "erisinky@../../etc/pw"
+        entry["id"] = "phlegethon@../../etc/pw"
         with self.assertRaises(prov.ProvenanceError) as cm:
             prov.check_self_built_entry(entry, prov.load_allowlist(REAL_ALLOWLIST))
         self.assertIn("12 lowercase hex", str(cm.exception))
@@ -5446,7 +5452,7 @@ class SelfBuiltSchemaTests(ProvenanceTestCase):
     def test_direct_call_refuses_non_hex_binary_sha(self) -> None:
         bad = "../../../../../etc/passwd" + "x" * 39
         self.assertEqual(len(bad), 64)
-        entry = self.self_built_entry(files=[{"path": f"erisinky-{bad[:12]}/inkling", "sha256": bad, "size": 1}])
+        entry = self.self_built_entry(files=[{"path": f"phlegethon-{bad[:12]}/phlegethon", "sha256": bad, "size": 1}])
         with self.assertRaises(prov.ProvenanceError) as cm:
             prov.check_self_built_entry(entry, prov.load_allowlist(REAL_ALLOWLIST))
         self.assertIn("64 hex", str(cm.exception))
@@ -5454,12 +5460,12 @@ class SelfBuiltSchemaTests(ProvenanceTestCase):
     def test_install_dir_name_lowercases_uppercase_sha(self) -> None:
         entry = self.self_built_entry()
         entry["files"][0]["sha256"] = "ABCDEF0123456789" + "0" * 48
-        self.assertEqual(prov.self_built_install_dir_name(entry), "erisinky-abcdef012345")
+        self.assertEqual(prov.self_built_install_dir_name(entry), "phlegethon-abcdef012345")
 
     # S4 / minors: allowlist shapes
 
     def test_non_list_source_repos_refused(self) -> None:
-        for value in ("Hellblazer/erisinky", {"Hellblazer/erisinky": 1}, None, 7):
+        for value in ("Hellblazer/phlegethon", {"Hellblazer/phlegethon": 1}, None, 7):
             with self.subTest(source_repos=value):
                 data = json.loads(Path(REAL_ALLOWLIST).read_text())
                 data["source_repos"] = value
@@ -5490,7 +5496,7 @@ class SelfBuiltSchemaTests(ProvenanceTestCase):
     # B: every self-built entry is checked, not just the first
 
     def test_second_self_built_entry_is_checked_too(self) -> None:
-        bad = self.make_entry("second-bad", id="erisinky@000000000000")
+        bad = self.make_entry("second-bad", id="phlegethon@000000000000")
         self.assertManifestRefused([self.self_built_entry(), bad], "manifest id")
 
     def test_real_manifest_validates_and_every_self_built_entry_passes_the_check(self) -> None:
@@ -5534,8 +5540,8 @@ class HttpGetJsonTimeoutTests(ProvenanceTestCase):
 class RustflagsNormalizeTests(unittest.TestCase):
     """RUSTFLAGS are compared by meaning (remap targets, link args), never as a string (dogv)."""
 
-    A = "--remap-path-prefix=/Users/a/wt=/build/erisinky --remap-path-prefix=/Users/a/.cargo=/cargo -C link-arg=-Wl,-S"
-    B = "--remap-path-prefix=/private/tmp/other/checkout=/build/erisinky --remap-path-prefix=/opt/cargo-home=/cargo -C link-arg=-Wl,-S"
+    A = "--remap-path-prefix=/Users/a/wt=/build/phlegethon --remap-path-prefix=/Users/a/.cargo=/cargo -C link-arg=-Wl,-S"
+    B = "--remap-path-prefix=/private/tmp/other/checkout=/build/phlegethon --remap-path-prefix=/opt/cargo-home=/cargo -C link-arg=-Wl,-S"
 
     def test_different_source_sides_with_same_targets_compare_equal(self) -> None:
         self.assertNotEqual(self.A, self.B)
@@ -5551,21 +5557,21 @@ class RustflagsNormalizeTests(unittest.TestCase):
 
     def test_order_and_spelling_do_not_matter(self) -> None:
         spelled = (
-            "-Clink-arg=-Wl,-S --remap-path-prefix /Users/z/.cargo=/cargo --remap-path-prefix=/Users/z/wt=/build/erisinky"
+            "-Clink-arg=-Wl,-S --remap-path-prefix /Users/z/.cargo=/cargo --remap-path-prefix=/Users/z/wt=/build/phlegethon"
         )
         self.assertTrue(prov.rustflags_equivalent(self.A, spelled))
 
     def test_remap_splits_on_the_last_equals(self) -> None:
-        norm = prov.normalize_rustflags("--remap-path-prefix=/Users/a=b/wt=/build/erisinky")
-        self.assertEqual(norm.remap_targets, ("/build/erisinky",))
+        norm = prov.normalize_rustflags("--remap-path-prefix=/Users/a=b/wt=/build/phlegethon")
+        self.assertEqual(norm.remap_targets, ("/build/phlegethon",))
 
     def test_split_is_on_the_space_character_only_like_cargo(self) -> None:
         # cargo 1.95.0 splits RUSTFLAGS on the ASCII space and nothing else. Runs of spaces, and
         # leading or trailing ones, give the same tokens as single spaces.
-        single = prov.normalize_rustflags("--remap-path-prefix=/a=/build/erisinky -C link-arg=-Wl,-S")
-        spaced = prov.normalize_rustflags("  --remap-path-prefix=/a=/build/erisinky   -C  link-arg=-Wl,-S  ")
+        single = prov.normalize_rustflags("--remap-path-prefix=/a=/build/phlegethon -C link-arg=-Wl,-S")
+        spaced = prov.normalize_rustflags("  --remap-path-prefix=/a=/build/phlegethon   -C  link-arg=-Wl,-S  ")
         self.assertEqual(spaced, single)
-        self.assertEqual(single.remap_targets, ("/build/erisinky",))
+        self.assertEqual(single.remap_targets, ("/build/phlegethon",))
         self.assertEqual(single.link_args, ("-Wl,-S",))
 
     def test_other_whitespace_and_control_characters_are_refused_and_named(self) -> None:
@@ -5574,13 +5580,13 @@ class RustflagsNormalizeTests(unittest.TestCase):
         for sep in ("\t", "\n", "\r", "\x0b", "\x0c", "\x1f", "\x00", "\x7f", "\xa0", "\u2003"):
             with self.subTest(sep=sep):
                 with self.assertRaises(prov.ProvenanceError) as cm:
-                    prov.normalize_rustflags(f"--remap-path-prefix=/a=/build/erisinky{sep}-C link-arg=-Wl,-S")
-                self.assertIn(repr(f"--remap-path-prefix=/a=/build/erisinky{sep}-C"), str(cm.exception))
+                    prov.normalize_rustflags(f"--remap-path-prefix=/a=/build/phlegethon{sep}-C link-arg=-Wl,-S")
+                self.assertIn(repr(f"--remap-path-prefix=/a=/build/phlegethon{sep}-C"), str(cm.exception))
                 self.assertIn("whitespace or control character", str(cm.exception))
 
     def test_trailing_newline_is_refused(self) -> None:
         with self.assertRaises(prov.ProvenanceError):
-            prov.normalize_rustflags("--remap-path-prefix=/a=/build/erisinky -C link-arg=-Wl,-S\n")
+            prov.normalize_rustflags("--remap-path-prefix=/a=/build/phlegethon -C link-arg=-Wl,-S\n")
 
     def test_codegen_spellings_are_equivalent(self) -> None:
         self.assertEqual(prov.normalize_rustflags("-Clink-arg=-Wl,-S"), prov.normalize_rustflags("-C link-arg=-Wl,-S"))
@@ -5592,8 +5598,8 @@ class RustflagsNormalizeTests(unittest.TestCase):
         for tok in (
             "'-Wl,-S'",
             "-Wl,-S\"",
-            "--remap-path-prefix='/a=/build/erisinky'",
-            "--remap-path-prefix=/a=/build/erisinky\\",
+            "--remap-path-prefix='/a=/build/phlegethon'",
+            "--remap-path-prefix=/a=/build/phlegethon\\",
             "link-arg=\"-Wl,-S\"",
         ):
             with self.subTest(tok=tok):
@@ -5616,7 +5622,7 @@ class RustflagsNormalizeTests(unittest.TestCase):
         for bad in (
             "--remap-path-prefix",  # no value
             "--remap-path-prefix=nosep",  # no FROM=TO
-            "--remap-path-prefix==/build/erisinky",  # empty FROM
+            "--remap-path-prefix==/build/phlegethon",  # empty FROM
             "--remap-path-prefix=/x=",  # empty TO
             "-C",  # no codegen option
             "-C link-arg=",  # empty link arg
@@ -5630,10 +5636,10 @@ class RustflagsNormalizeTests(unittest.TestCase):
 class SourceBuildFixture:
     """Constants and builders shared by the add-source-build and record-reproduction tests."""
 
-    REPO = "Hellblazer/erisinky"
+    REPO = "Hellblazer/phlegethon"
     BINARY = b"FAKE-MACH-O-INKLING-SOURCE-BUILD-" * 64
     FLAGS = (
-        "--remap-path-prefix=/Users/fixture/wt=/build/erisinky "
+        "--remap-path-prefix=/Users/fixture/wt=/build/phlegethon "
         "--remap-path-prefix=/Users/fixture/.cargo=/cargo -C link-arg=-Wl,-S"
     )
     TOOLCHAIN = '[toolchain]\nchannel = "1.95.0"\n'
@@ -5641,7 +5647,7 @@ class SourceBuildFixture:
         "rustc 1.95.0 (59807616e 2026-04-14)\nbinary: rustc\ncommit-hash: 59807616e\n"
         "commit-date: 2026-04-14\nhost: aarch64-apple-darwin\nrelease: 1.95.0\nLLVM version: 21.1.0"
     )
-    BUILD_COMMAND = "cargo build --release --locked --offline --target-dir /tmp/erisinky-build/target"
+    BUILD_COMMAND = "cargo build --release --locked --offline --target-dir /tmp/phlegethon-build/target"
 
     def git(self, cwd: Path, *argv: str) -> str:
         env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
@@ -5684,14 +5690,14 @@ class SourceBuildFixture:
             "cargo_V": "cargo 1.95.0 (f2d3ce0bd 2026-03-21)",
             "cargo_lock_sha256": "c" * 64,
             "rustflags": self.FLAGS,
-            "target_dir": "/tmp/erisinky-build/target",
-            "erisinky_commit": self.commit,
+            "target_dir": "/tmp/phlegethon-build/target",
+            "phlegethon_commit": self.commit,
             "macos_sdk": "26.2",
             "ld_v": "@(#)PROGRAM:ld PROJECT:ld-1230.1",
             "clt_pkg_version": "26.2.0.0.1.1764812424",
             "worktree": os.path.realpath(self.wt),
             "binary": {
-                "path": "/tmp/erisinky-build/target/release/inkling",
+                "path": "/tmp/phlegethon-build/target/release/phlegethon",
                 "sha256": hashlib.sha256(self.BINARY).hexdigest(),
                 "size": len(self.BINARY),
             },
@@ -5991,7 +5997,7 @@ class SourceBuildTests(SourceBuildFixture, ProvenanceTestCase):
         self.tmp = Path(td.name)
         self.wt = self.tmp / "wt"
         self.commit = self.make_worktree(self.wt)
-        self.binary = self.tmp / "inkling"
+        self.binary = self.tmp / "phlegethon"
         self.binary.write_bytes(self.BINARY)
         self.out = self.tmp / "out"
         self.out.mkdir()
@@ -6059,7 +6065,7 @@ class SourceBuildTests(SourceBuildFixture, ProvenanceTestCase):
         self.assertEqual(
             entry,
             {
-                "id": f"erisinky@{self.commit[:12]}",
+                "id": f"phlegethon@{self.commit[:12]}",
                 "kind": "runtime",
                 "status": "verified",
                 "source": {"host": "local", "repo": self.REPO, "revision": self.commit},
@@ -6072,11 +6078,11 @@ class SourceBuildTests(SourceBuildFixture, ProvenanceTestCase):
                     "rustc_vV": self.RUSTC_VV,
                     "cargo_V": "cargo 1.95.0 (f2d3ce0bd 2026-03-21)",
                     "cargo_lock_sha256": "c" * 64,
-                    "remap_targets": ["/build/erisinky", "/cargo"],
+                    "remap_targets": ["/build/phlegethon", "/cargo"],
                     "link_args": ["-Wl,-S"],
-                    "target_dir": "/tmp/erisinky-build/target",
+                    "target_dir": "/tmp/phlegethon-build/target",
                     "build_command": self.BUILD_COMMAND,
-                    "build_env": {"ERISINKY_COMMIT": self.commit},
+                    "build_env": {"PHLEGETHON_COMMIT": self.commit},
                     "macos_sdk": "26.2",
                     "ld_v": "@(#)PROGRAM:ld PROJECT:ld-1230.1",
                     "clt_pkg_version": "26.2.0.0.1.1764812424",
@@ -6084,7 +6090,7 @@ class SourceBuildTests(SourceBuildFixture, ProvenanceTestCase):
                     "builds": [{"host": "fixture-mac", "worktree": os.path.realpath(self.wt)}],
                 },
                 "files": [
-                    {"path": f"erisinky-{binsha[:12]}/inkling", "sha256": binsha, "size": len(self.BINARY)}
+                    {"path": f"phlegethon-{binsha[:12]}/phlegethon", "sha256": binsha, "size": len(self.BINARY)}
                 ],
                 "verified_on": ["mac"],
                 "notes": "fixture build",
@@ -6099,17 +6105,17 @@ class SourceBuildTests(SourceBuildFixture, ProvenanceTestCase):
 
     def test_build_host_paths_that_differ_record_the_same_targets(self) -> None:
         other = (
-            "--remap-path-prefix=/private/tmp/some/other/checkout=/build/erisinky "
+            "--remap-path-prefix=/private/tmp/some/other/checkout=/build/phlegethon "
             "--remap-path-prefix=/opt/home/cargo=/cargo -C link-arg=-Wl,-S"
         )
         manifest = self.run_ok(facts=self.facts(rustflags=other))
         build = manifest["artifacts"][0]["build"]
-        self.assertEqual(build["remap_targets"], ["/build/erisinky", "/cargo"])
+        self.assertEqual(build["remap_targets"], ["/build/phlegethon", "/cargo"])
         self.assertEqual(build["link_args"], ["-Wl,-S"])
 
     def test_alternate_flag_spellings_are_accepted(self) -> None:
         spelled = (
-            "--remap-path-prefix /Users/fixture/wt=/build/erisinky "
+            "--remap-path-prefix /Users/fixture/wt=/build/phlegethon "
             "--remap-path-prefix /Users/fixture/.cargo=/cargo -Clink-arg=-Wl,-S"
         )
         manifest = self.run_ok(facts=self.facts(rustflags=spelled))
@@ -6124,7 +6130,7 @@ class SourceBuildTests(SourceBuildFixture, ProvenanceTestCase):
         }
         Path(self.manifest).write_text(json.dumps({"schema_version": 1, "artifacts": [keep]}))
         manifest = self.run_ok()
-        self.assertEqual([a["id"] for a in manifest["artifacts"]], ["keep-me", f"erisinky@{self.commit[:12]}"])
+        self.assertEqual([a["id"] for a in manifest["artifacts"]], ["keep-me", f"phlegethon@{self.commit[:12]}"])
         self.assertEqual(manifest["artifacts"][0], keep)
 
     # -- refusal 1: repo not in source_repos ---------------------------------
@@ -6399,14 +6405,14 @@ class SourceBuildTests(SourceBuildFixture, ProvenanceTestCase):
 
     def test_rustflags_without_build_remap_refused(self) -> None:
         flags = "--remap-path-prefix=/Users/fixture/.cargo=/cargo -C link-arg=-Wl,-S"
-        self.assertRefuses("/build/erisinky", facts=self.facts(rustflags=flags))
+        self.assertRefuses("/build/phlegethon", facts=self.facts(rustflags=flags))
 
     def test_rustflags_with_look_alike_build_target_refused(self) -> None:
-        flags = self.FLAGS.replace("=/build/erisinky", "=/build/erisinky-x")
-        self.assertRefuses("/build/erisinky", facts=self.facts(rustflags=flags))
+        flags = self.FLAGS.replace("=/build/phlegethon", "=/build/phlegethon-x")
+        self.assertRefuses("/build/phlegethon", facts=self.facts(rustflags=flags))
 
     def test_rustflags_without_cargo_remap_refused(self) -> None:
-        flags = "--remap-path-prefix=/Users/fixture/wt=/build/erisinky -C link-arg=-Wl,-S"
+        flags = "--remap-path-prefix=/Users/fixture/wt=/build/phlegethon -C link-arg=-Wl,-S"
         self.assertRefuses("/cargo", facts=self.facts(rustflags=flags))
 
     def test_rustflags_without_strip_link_arg_refused(self) -> None:
@@ -6418,12 +6424,12 @@ class SourceBuildTests(SourceBuildFixture, ProvenanceTestCase):
         self.assertRefuses("-Wl,-S", facts=self.facts(rustflags=flags))
 
     def test_rustflags_remap_target_in_the_source_side_does_not_count(self) -> None:
-        # /build/erisinky only appears as the FROM side: the target is /elsewhere.
+        # /build/phlegethon only appears as the FROM side: the target is /elsewhere.
         flags = (
-            "--remap-path-prefix=/build/erisinky=/elsewhere --remap-path-prefix=/cargo=/elsewhere "
+            "--remap-path-prefix=/build/phlegethon=/elsewhere --remap-path-prefix=/cargo=/elsewhere "
             "--remap-path-prefix=/x=/y -C link-arg=-Wl,-S"
         )
-        self.assertRefuses("/build/erisinky", facts=self.facts(rustflags=flags))
+        self.assertRefuses("/build/phlegethon", facts=self.facts(rustflags=flags))
 
     def test_rustflags_with_an_unrecorded_flag_refused(self) -> None:
         self.assertRefuses("target-cpu", facts=self.facts(rustflags=self.FLAGS + " -C target-cpu=native"))
@@ -6441,14 +6447,14 @@ class SourceBuildTests(SourceBuildFixture, ProvenanceTestCase):
         self.assertRefuses("quote or backslash", facts=self.facts(rustflags=flags))
 
     def test_quoted_remap_target_refused(self) -> None:
-        flags = self.FLAGS.replace("=/build/erisinky", "='/build/erisinky'")
+        flags = self.FLAGS.replace("=/build/phlegethon", "='/build/phlegethon'")
         text = self.assertRefuses("quote or backslash", facts=self.facts(rustflags=flags))
-        self.assertIn("='/build/erisinky'", text)
+        self.assertIn("='/build/phlegethon'", text)
 
     def test_fully_quoted_rustflags_refused_and_nothing_written(self) -> None:
-        flags = "--remap-path-prefix='/a=/build/erisinky' --remap-path-prefix='/h=/cargo' -C link-arg='-Wl,-S'"
+        flags = "--remap-path-prefix='/a=/build/phlegethon' --remap-path-prefix='/h=/cargo' -C link-arg='-Wl,-S'"
         text = self.assertRefuses("quote or backslash", facts=self.facts(rustflags=flags))
-        self.assertIn("'/a=/build/erisinky'", text)
+        self.assertIn("'/a=/build/phlegethon'", text)
 
     def test_rustflags_not_separated_by_spaces_refused_through_the_command(self) -> None:
         # The round-2 blocker: cargo does not split on these, so a build with such RUSTFLAGS was
@@ -6480,26 +6486,26 @@ class SourceBuildTests(SourceBuildFixture, ProvenanceTestCase):
         self.assertRefuses("-fuse-ld=/tmp/evil", facts=self.facts(rustflags=flags))
 
     def test_repeated_pinned_flags_are_not_extra(self) -> None:
-        flags = self.FLAGS + " --remap-path-prefix=/other/wt=/build/erisinky -C link-arg=-Wl,-S"
+        flags = self.FLAGS + " --remap-path-prefix=/other/wt=/build/phlegethon -C link-arg=-Wl,-S"
         manifest = self.run_ok(facts=self.facts(rustflags=flags))
-        self.assertEqual(manifest["artifacts"][0]["build"]["remap_targets"], ["/build/erisinky", "/cargo"])
+        self.assertEqual(manifest["artifacts"][0]["build"]["remap_targets"], ["/build/phlegethon", "/cargo"])
 
     def test_stored_remap_targets_and_link_args_are_sorted_and_deduplicated(self) -> None:
         flags = (
-            "--remap-path-prefix=/a=/cargo --remap-path-prefix=/b=/build/erisinky --remap-path-prefix=/c=/cargo "
+            "--remap-path-prefix=/a=/cargo --remap-path-prefix=/b=/build/phlegethon --remap-path-prefix=/c=/cargo "
             "-C link-arg=-Wl,-S -Clink-arg=-Wl,-S"
         )
         build = self.run_ok(facts=self.facts(rustflags=flags))["artifacts"][0]["build"]
-        self.assertEqual(build["remap_targets"], ["/build/erisinky", "/cargo"])
+        self.assertEqual(build["remap_targets"], ["/build/phlegethon", "/cargo"])
         self.assertEqual(build["link_args"], ["-Wl,-S"])
 
     # -- refusal 10: target dir ---------------------------------------------------------
 
     def test_target_dir_other_than_the_pinned_path_refused(self) -> None:
-        self.assertRefuses("/tmp/erisinky-build/target", facts=self.facts(target_dir="/tmp/other/target"))
+        self.assertRefuses("/tmp/phlegethon-build/target", facts=self.facts(target_dir="/tmp/other/target"))
 
     def test_target_dir_null_refused(self) -> None:
-        self.assertRefuses("/tmp/erisinky-build/target", facts=self.facts(target_dir=None))
+        self.assertRefuses("/tmp/phlegethon-build/target", facts=self.facts(target_dir=None))
 
     # -- refusal 11: the binary and the facts ---------------------------------------------
 
@@ -6531,10 +6537,10 @@ class SourceBuildTests(SourceBuildFixture, ProvenanceTestCase):
         self.assertRefuses("clean", facts=self.facts(clean=False))
 
     def test_facts_without_a_baked_in_commit_refused(self) -> None:
-        self.assertRefuses("facts erisinky_commit", facts=self.facts(erisinky_commit=None))
+        self.assertRefuses("facts phlegethon_commit", facts=self.facts(phlegethon_commit=None))
 
     def test_facts_with_another_baked_in_commit_refused(self) -> None:
-        self.assertRefuses("facts erisinky_commit", facts=self.facts(erisinky_commit="b" * 40))
+        self.assertRefuses("facts phlegethon_commit", facts=self.facts(phlegethon_commit="b" * 40))
 
     def test_facts_missing_a_field_refused(self) -> None:
         facts = self.facts()
@@ -6660,7 +6666,7 @@ class SourceBuildTests(SourceBuildFixture, ProvenanceTestCase):
         commit_b = self.git(self.wt, "rev-parse", "HEAD")
         self.register_commit(commit_b)
         text = self.assertRefuses(
-            "share", commit=commit_b, facts=self.facts(commit=commit_b, erisinky_commit=commit_b)
+            "share", commit=commit_b, facts=self.facts(commit=commit_b, phlegethon_commit=commit_b)
         )
         self.assertIn("install dir", text)
         self.assertEqual(self.snapshot(), a_manifest)
@@ -6671,7 +6677,7 @@ class SourceBuildTests(SourceBuildFixture, ProvenanceTestCase):
             "id": "squatter", "kind": "runtime", "status": "verified",
             "source": {"host": "github", "repo": "ggml-org/llama.cpp", "revision": "b1", "asset": "x.zip"},
             "format": "zip", "trust_tier": "origin",
-            "files": [{"path": f"erisinky-{binsha[:12]}/inkling", "sha256": "2" * 64, "size": 3}],
+            "files": [{"path": f"phlegethon-{binsha[:12]}/phlegethon", "sha256": "2" * 64, "size": 3}],
             "verified_on": ["mac"],
         }
         Path(self.manifest).write_text(json.dumps({"schema_version": 1, "artifacts": [squatter]}))
@@ -6692,7 +6698,7 @@ class SourceBuildTests(SourceBuildFixture, ProvenanceTestCase):
 
         with mock.patch.object(prov, "check_self_built_entry", spy):
             self.run_ok()
-        self.assertEqual(calls, [f"erisinky@{self.commit[:12]}"])
+        self.assertEqual(calls, [f"phlegethon@{self.commit[:12]}"])
 
     def test_the_shared_manifest_check_is_the_one_called(self) -> None:
         with mock.patch.object(prov, "check_self_built_manifest", lambda artifacts: ["refusing: injected problem"]):
@@ -6740,7 +6746,7 @@ class RecordReproductionTests(SourceBuildFixture, ProvenanceTestCase):
         self.commit = self.make_worktree(self.wt)
         self.wt2 = self.tmp / "wt2"  # the fresh checkout at another path
         self.git(self.tmp, "clone", "-q", str(self.wt), str(self.wt2))
-        self.binary = self.tmp / "inkling"
+        self.binary = self.tmp / "phlegethon"
         self.binary.write_bytes(self.BINARY)
         self.binary2 = self.tmp / "inkling2"
         self.binary2.write_bytes(self.BINARY)
@@ -6760,7 +6766,7 @@ class RecordReproductionTests(SourceBuildFixture, ProvenanceTestCase):
         binsha = hashlib.sha256(self.BINARY).hexdigest()
         f = self.facts()
         return {
-            "id": f"erisinky@{self.commit[:12]}",
+            "id": f"phlegethon@{self.commit[:12]}",
             "kind": "runtime",
             "status": "verified",
             "source": {"host": "local", "repo": self.REPO, "revision": self.commit},
@@ -6773,18 +6779,18 @@ class RecordReproductionTests(SourceBuildFixture, ProvenanceTestCase):
                 "rustc_vV": f["rustc_vV"],
                 "cargo_V": f["cargo_V"],
                 "cargo_lock_sha256": f["cargo_lock_sha256"],
-                "remap_targets": ["/build/erisinky", "/cargo"],
+                "remap_targets": ["/build/phlegethon", "/cargo"],
                 "link_args": ["-Wl,-S"],
                 "target_dir": f["target_dir"],
                 "build_command": self.BUILD_COMMAND,
-                "build_env": {"ERISINKY_COMMIT": self.commit},
+                "build_env": {"PHLEGETHON_COMMIT": self.commit},
                 "macos_sdk": f["macos_sdk"],
                 "ld_v": f["ld_v"],
                 "clt_pkg_version": f["clt_pkg_version"],
                 "reproduced_on": [f["host"]],
                 "builds": [{"host": f["host"], "worktree": os.path.realpath(self.wt)}],
             },
-            "files": [{"path": f"erisinky-{binsha[:12]}/inkling", "sha256": binsha, "size": len(self.BINARY)}],
+            "files": [{"path": f"phlegethon-{binsha[:12]}/phlegethon", "sha256": binsha, "size": len(self.BINARY)}],
             "verified_on": ["mac"],
             "verified_at": "2026-11-29T00:00:00Z",
         }
@@ -6802,7 +6808,7 @@ class RecordReproductionTests(SourceBuildFixture, ProvenanceTestCase):
         facts_path.write_text(facts if isinstance(facts, str) else json.dumps(facts))
         return [
             "record-reproduction",
-            "--id", entry_id or f"erisinky@{self.commit[:12]}",
+            "--id", entry_id or f"phlegethon@{self.commit[:12]}",
             "--worktree", str(worktree or self.wt2),
             "--binary", str(binary or self.binary2),
             "--facts", str(facts_path),
@@ -6981,8 +6987,8 @@ class RecordReproductionTests(SourceBuildFixture, ProvenanceTestCase):
         other = "e" * 40
         self.assertRefuses("inputs differ", "commit", other, facts=self.facts(commit=other))
 
-    def test_erisinky_commit_baked_in_differing_names_the_field(self) -> None:
-        self.assertRefuses("inputs differ", "erisinky_commit", facts=self.facts(erisinky_commit="e" * 40))
+    def test_phlegethon_commit_baked_in_differing_names_the_field(self) -> None:
+        self.assertRefuses("inputs differ", "phlegethon_commit", facts=self.facts(phlegethon_commit="e" * 40))
 
     def test_rustc_differing_names_rustc(self) -> None:
         self.assertRefuses(
@@ -7006,7 +7012,7 @@ class RecordReproductionTests(SourceBuildFixture, ProvenanceTestCase):
         self.assertRefuses("inputs differ", "link args", facts=self.facts(rustflags=flags))
 
     def test_missing_link_arg_names_the_field(self) -> None:
-        flags = "--remap-path-prefix=/a/wt=/build/erisinky --remap-path-prefix=/a/c=/cargo"
+        flags = "--remap-path-prefix=/a/wt=/build/phlegethon --remap-path-prefix=/a/c=/cargo"
         self.assertRefuses("inputs differ", "link args", facts=self.facts(rustflags=flags))
 
     def test_other_rustflags_are_refused(self) -> None:
@@ -7016,7 +7022,7 @@ class RecordReproductionTests(SourceBuildFixture, ProvenanceTestCase):
 
     def test_remap_sources_may_differ(self) -> None:
         # the FROM side is a host path; only the targets are compared (dogv)
-        flags = "--remap-path-prefix=/x/other/checkout=/build/erisinky --remap-path-prefix=/x/cg=/cargo -C link-arg=-Wl,-S"
+        flags = "--remap-path-prefix=/x/other/checkout=/build/phlegethon --remap-path-prefix=/x/cg=/cargo -C link-arg=-Wl,-S"
         self.run_ok(facts=self.facts(rustflags=flags))
 
     def test_unset_rustflags_refused(self) -> None:
@@ -7188,7 +7194,7 @@ class RecordReproductionTests(SourceBuildFixture, ProvenanceTestCase):
     # -- the entry ------------------------------------------------------------
 
     def test_unknown_id_refused(self) -> None:
-        self.assertRefuses("no manifest entry", entry_id="erisinky@000000000000")
+        self.assertRefuses("no manifest entry", entry_id="phlegethon@000000000000")
 
     def test_entry_that_is_not_self_built_refused(self) -> None:
         entry = self.entry()
@@ -7234,7 +7240,7 @@ class RecordReproductionTests(SourceBuildFixture, ProvenanceTestCase):
     def test_a_manifest_that_breaks_a_cross_entry_rule_is_not_written(self) -> None:
         # the whole manifest is checked as it would be written, as add-source-build does
         clash = copy.deepcopy(self.entry())
-        clash["id"] = "erisinky@" + "f" * 12
+        clash["id"] = "phlegethon@" + "f" * 12
         self.write_manifest(self.entry(), clash)
         self.assertRefuses("share commit12")
 

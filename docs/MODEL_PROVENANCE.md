@@ -34,7 +34,7 @@ verified upstream hash does not get served.
   entry (`derived_from`).
 
 - `self-built` — a runtime we compiled from source in an allowlisted repo
-  (`source_repos`, currently `Hellblazer/erisinky`). Only for `kind: runtime`,
+  (`source_repos`, currently `Hellblazer/phlegethon`, and `Hellblazer/erisinky` for the entries published before the rename). Only for `kind: runtime`,
   `format: binary`, `source.host: local`, and only with a `build` object. See
   "Self-built runtimes" below.
 
@@ -246,8 +246,9 @@ time with the served model on `--no-mmap`.
 
 A runtime built from source in a repo listed under `source_repos` in
 `scripts/ops/provenance/allowlist.json` (distinct from `runtime_repos`, which
-are release assets, and `overlay_repos`). Today that is `Hellblazer/erisinky`;
-`Hellblazer/inkling-ikv` enters at P4. This step defines the schema and its
+are release assets, and `overlay_repos`). Today that is `Hellblazer/phlegethon` (the engine, renamed from `Hellblazer/erisinky`; the
+published `erisinky@` entries stay valid under the erisinky profile until they are retired);
+the cartridge tool, `Hellblazer/lethe` (was `Hellblazer/inkling-ikv`), enters at P4. This step defines the schema and its
 checks, and `add-source-build` (below) is the one command that writes such an
 entry, through the same check. `register` and `add-runtime` cannot produce one.
 
@@ -255,7 +256,7 @@ An entry has `kind: runtime`, `trust_tier: self-built`, `format: binary`,
 `source: {host: local, repo, revision}` and a `build` object. `build` records
 `repo`, `commit` (40-hex), `commit12`, `rustc_vV`, `cargo_V`,
 `cargo_lock_sha256`, `remap_targets`, `link_args`, `target_dir`,
-`build_command`, `build_env` (holds `ERISINKY_COMMIT`, 40-hex), `macos_sdk`,
+`build_command`, `build_env` (holds `PHLEGETHON_COMMIT`, 40-hex; `ERISINKY_COMMIT` for an erisinky-repo entry), `macos_sdk`,
 `ld_v`, `clt_pkg_version`, `reproduced_on` (the distinct build hosts, at least
 one) and `builds` (one `{host, worktree}` per build, the checkout's realpath,
 plus an optional non-empty `note`; the list itself is optional, see
@@ -267,10 +268,23 @@ used for each other:
 
 | What | Value | Comes from |
 |---|---|---|
-| manifest `id` | `erisinky@<commit12>` | `build.commit[:12]` |
-| `/props` `build_info`, backend `expected_build` | `erisinky-<commit12>` | the commit baked in through `ERISINKY_COMMIT` |
-| `files[0].path` | `erisinky-<binsha12>/inkling` | `files[0].sha256[:12]` |
-| install path | `~/.qwen-coprocessor-stack/runtimes/erisinky-<binsha12>/inkling` | same |
+| manifest `id` | `phlegethon@<commit12>` | `build.commit[:12]` |
+| `/props` `build_info`, backend `expected_build` | `phlegethon-<commit12>` | the commit baked in through `PHLEGETHON_COMMIT` |
+| `files[0].path` | `phlegethon-<binsha12>/phlegethon` | `files[0].sha256[:12]` |
+| install path | `~/.qwen-coprocessor-stack/runtimes/phlegethon-<binsha12>/phlegethon` | same |
+
+The profile is chosen by `build.repo`, not by the id. An entry built from `Hellblazer/erisinky` (the
+published `erisinky@9792189fa312`) uses `erisinky@<commit12>`, `erisinky-<commit12>`,
+`erisinky-<binsha12>/inkling`, `ERISINKY_COMMIT`, `/build/erisinky` and `/tmp/erisinky-build/target`.
+That profile is one marked statement in `provenance.py` (`LEGACY-ERISINKY`) and goes when the erisinky
+entries are retired ("Retiring the erisinky profile", below).
+
+The `erisinky@` entries are frozen. `scripts/phlegethon/build-facts.sh` reads `PHLEGETHON_COMMIT` and
+emits `phlegethon_commit` only, so it cannot produce facts that `add-source-build` or
+`record-reproduction` accept for an erisinky-repo entry (they require `erisinky_commit`). The existing
+entries keep validating, resolving their install path and serving through `check-path --verify-sha256`;
+no new erisinky build can be recorded and no reproduction can be added to one, until the entries are
+retired.
 
 `files[]` holds exactly one entry: the binary's `sha256` and `size`.
 
@@ -282,9 +296,9 @@ non-list `source_repos` allows nothing); `source.repo` is not `build.repo` or
 `commit12` not 12, or the binary's `sha256` not 64 hex (the check repeats these
 itself, since `add-source-build` calls it before it runs the schema);
 `commit12` is not `commit[:12]`; `build_env` holds anything but
-`ERISINKY_COMMIT`, or it is not `build.commit`; the `id` is not
-`erisinky@<commit12>`; `files` does not hold exactly one entry, or its path is
-not `erisinky-<binsha12>/inkling`; `build.builds`, when present, is not a list of
+`PHLEGETHON_COMMIT` (`ERISINKY_COMMIT` for the erisinky repo), or it is not `build.commit`; the `id` is not
+`phlegethon@<commit12>`; `files` does not hold exactly one entry, or its path is
+not `phlegethon-<binsha12>/phlegethon`; `build.builds`, when present, is not a list of
 `{host, worktree}` records (absolute worktree paths with no NUL character, two
 records never sharing a path, compared lowercased; a `note`, when present, is
 one to 500 characters with something other than whitespace in it and no
@@ -306,11 +320,11 @@ Across the manifest, `validate` also refuses: an id shared by two entries when
 at least one is self-built (duplicate ids with no self-built entry are left
 as they were); two self-built entries sharing `commit12`, `files[0].path` or the
 install dir; and any other entry whose `path` or `local_path` has a directory
-segment starting `erisinky-` (compared lowercased, since APFS is
+segment starting `phlegethon-` or `erisinky-` (compared lowercased, since APFS is
 case-insensitive): that namespace belongs to the self-built install dirs. A path
 ending in a separator names the directory itself and is refused, and so is a final
-segment spelled exactly like an install dir, `erisinky-<12 hex>`; any other file
-name may contain the word (`erisinky-notes.txt`).
+segment spelled exactly like an install dir, `phlegethon-<12 hex>` or `erisinky-<12 hex>`; any other file
+name may contain the word (`phlegethon-notes.txt`).
 
 `check-path` and `verify` never read `local_path` on a self-built entry, so a
 hand-edited manifest, which neither of them validates, cannot make the tier vouch
@@ -320,8 +334,8 @@ for another file's basename or hash.
 function that `validate` holds `files[0].path` to:
 
 ```bash
-$P install-path --id erisinky@<commit12> [--runtimes-dir ~/.qwen-coprocessor-stack/runtimes]
-# erisinky-<binsha12>/inkling, or <runtimes-dir>/erisinky-<binsha12>/inkling
+$P install-path --id phlegethon@<commit12> [--runtimes-dir ~/.qwen-coprocessor-stack/runtimes]
+# phlegethon-<binsha12>/phlegethon, or <runtimes-dir>/phlegethon-<binsha12>/phlegethon
 ```
 
 It refuses an id that is missing, an entry that is not self-built and a hash that is
@@ -336,20 +350,20 @@ other manifest validates as before.
 
 `validate` and the shared check also hold the pinned recipe, so a hand-edited
 entry cannot weaken it: `link_args` is exactly `["-Wl,-S"]`, `remap_targets` is
-exactly `["/build/erisinky", "/cargo"]` and `target_dir` is
-`/tmp/erisinky-build/target`. `check-path`
+exactly `["/build/phlegethon", "/cargo"]` and `target_dir` is
+`/tmp/phlegethon-build/target` (the erisinky profile pins `/build/erisinky` and `/tmp/erisinky-build/target`). `check-path`
 does not run these checks and still gates on membership, status and size only,
 by path or basename, unless `--verify-sha256` is passed (gj36.3.6): that hashes the
 local file and compares it with the manifest, for files up to 512 MiB; the
 cap is on size alone, so a GGUF under 512 MiB, such as a small mmproj, is hashed
 too. This narrows the window and does not close it, and it is not a substitute for `verify`: hashing a descriptor and then exec'ing the path stays racy for a regular file renamed over or rewritten after the hash, and only the final path component is checked, so a symlinked directory is followed. `keepalive-mac.sh` runs it on the inkling
-binary at every spawn (`inkling_prov_ok`); the coder-box keepalive does not use it.
+binary at every spawn (`inkling_prov_ok`, the keepalive's function for the slot); the coder-box keepalive does not use it.
 
 #### `add-source-build`
 
 ```bash
-bash scripts/erisinky/build-facts.sh --worktree <wt> --binary <bin> --target-dir /tmp/erisinky-build/target > facts.json
-$P add-source-build --repo Hellblazer/erisinky --commit <40-hex> --worktree <wt> \
+PHLEGETHON_COMMIT=<40-hex> bash scripts/phlegethon/build-facts.sh --worktree <wt> --binary <bin> --target-dir /tmp/phlegethon-build/target > facts.json
+$P add-source-build --repo Hellblazer/phlegethon --commit <40-hex> --worktree <wt> \
     --binary <bin> --facts facts.json --build-command "<the exact command the build ran>" --host mac
 ```
 
@@ -358,7 +372,7 @@ commands, `--notes` (the entry's) and `--note TEXT` (stored on this build's
 `builds` record, for what the record cannot show; see "What the record attests"). A
 note is 1 to 500 characters and is refused if it holds a newline or any other
 control, bidi, zero-width or line-break character; the schema and the shared check
-hold a hand-written note to the same limits. There is no `--id`: the id is `erisinky@<commit12>` and
+hold a hand-written note to the same limits. There is no `--id`: the id is `phlegethon@<commit12>` and
 the shared check refuses any other. `--host` is `mac` (the binary is a macOS one,
 and `verified_on` allows only `mac` and `box`). `--build-command` is required:
 `build-facts.sh` cannot know it. The command needs Python 3.11 or later (it
@@ -368,15 +382,15 @@ tests.
 
 Facts file: the JSON `build-facts.sh` prints. Fields used: `host`, `commit`,
 `clean`, `rustc_vV`, `cargo_V`, `cargo_lock_sha256`, `rustflags`, `target_dir`,
-`erisinky_commit`, `macos_sdk`, `ld_v`, `clt_pkg_version`, `worktree` (the
+`phlegethon_commit`, `macos_sdk`, `ld_v`, `clt_pkg_version`, `worktree` (the
 physical path `build-facts.sh` ran in) and `binary{path,sha256,size}`. Facts
 without `worktree` come from an older script and are refused: re-run
 `build-facts.sh`. Mapping into the entry: `repo` is `--repo`;
 `commit12` is `commit[:12]`; `reproduced_on` is `[host]` (the facts' host name,
 which is free text, not the `--host` value) and `builds` is `[{host, worktree}]`
-with `--worktree`'s realpath, the first build; `build.build_env.ERISINKY_COMMIT` is
-`erisinky_commit`; `remap_targets` and `link_args` come from `rustflags`;
-`files[0]` is the binary's sha256 and size, at `erisinky-<binsha12>/inkling`;
+with `--worktree`'s realpath, the first build; `build.build_env.PHLEGETHON_COMMIT` is
+`phlegethon_commit`; `remap_targets` and `link_args` come from `rustflags`;
+`files[0]` is the binary's sha256 and size, at `phlegethon-<binsha12>/phlegethon`;
 `verified_on` is `[--host]`.
 
 It refuses, writing nothing, unless all of these hold. They run in this order, so
@@ -399,14 +413,14 @@ a refusal that needs the network comes last:
    parses as TOML and has `[toolchain] channel = "1.95.0"`.
 8. The facts' `rustc -vV` has both the `rustc 1.95.0 ` banner and the
    `release: 1.95.0` line (so a nightly of that number is refused).
-9. `rustflags` has exactly these remap targets, `/build/erisinky` and `/cargo`
+9. `rustflags` has exactly these remap targets, `/build/phlegethon` and `/cargo`
    (each may repeat), and exactly this link arg, `-C link-arg=-Wl,-S`. A third
    remap target, another link arg, any other flag, or a token holding a quote, a
    backslash or any whitespace or control character but the space is refused:
    the entry has no field for them, and recording a build whose flags it cannot
    state would make the entry untrue.
-10. `target_dir` is `/tmp/erisinky-build/target`.
-11. The facts' `erisinky_commit` (what the build baked in) is `--commit`.
+10. `target_dir` is `/tmp/phlegethon-build/target`.
+11. The facts' `phlegethon_commit` (what the build baked in) is `--commit`.
 12. The facts' `binary.sha256` and `binary.size` are those of `--binary`.
 13. `check_self_built_entry` passes on the new entry: this is where `--repo` is
     checked against `source_repos`, with the identity and allowed-key rules above.
@@ -469,9 +483,9 @@ two disagree. An entry written before `builds` existed stays valid, and
 `record-reproduction` refuses it by name: re-record it with `add-source-build`.
 
 ```bash
-# in a fresh checkout of the commit at another path, with /tmp/erisinky-build/target removed first
-bash scripts/erisinky/build-facts.sh --worktree <wt2> --binary <bin2> --target-dir /tmp/erisinky-build/target > facts2.json
-$P record-reproduction --id erisinky@<commit12> --worktree <wt2> --binary <bin2> --facts facts2.json --host mac
+# in a fresh checkout of the commit at another path, with /tmp/phlegethon-build/target removed first
+PHLEGETHON_COMMIT=<40-hex> bash scripts/phlegethon/build-facts.sh --worktree <wt2> --binary <bin2> --target-dir /tmp/phlegethon-build/target > facts2.json
+$P record-reproduction --id phlegethon@<commit12> --worktree <wt2> --binary <bin2> --facts facts2.json --host mac
 ```
 
 Takes `--manifest`, `--allowlist` and `--schema`, and `--note TEXT`, stored on
@@ -493,7 +507,7 @@ network and no build. It refuses, writing nothing, in this order:
    is its repository's top level, HEAD is the entry's commit, and
    the tree is clean (the same check as `add-source-build`); the binary is a
    regular file, not a symlink, and its sha256 and size are the facts'.
-4. **Inputs.** `commit`, `erisinky_commit`, `rustc_vV`, `cargo_V`,
+4. **Inputs.** `commit`, `phlegethon_commit`, `rustc_vV`, `cargo_V`,
    `cargo_lock_sha256`, the remap targets, the link args and `target_dir` equal
    the entry's, and `rustflags` carries nothing else. If not: `inputs differ`,
    naming each field. The remap sources are host paths and are not compared.
@@ -528,8 +542,8 @@ inputs and a byte-equal binary, attest exactly that. They do not attest:
   right `worktree`, `clean`, toolchain and binary hash, passes every check above, so
   the checks catch an honest mistake (the wrong checkout, a stale facts file, a dirty
   tree), not a person who means to deceive;
-- that the build used the recorded `RUSTFLAGS` and `ERISINKY_COMMIT`. The facts'
-  `rustflags` and `erisinky_commit` are read from the shell environment that ran
+- that the build used the recorded `RUSTFLAGS` and `PHLEGETHON_COMMIT`. The facts'
+  `rustflags` and `phlegethon_commit` are read from the shell environment that ran
   `build-facts.sh`, not from the build: a build made under other values, with the
   facts taken in a shell holding the pinned ones, is not seen. Run `build-facts.sh` in
   the shell that ran the build.
@@ -546,6 +560,41 @@ sees a firmlink such as `/System/Volumes/Data<path>` as the same directory, need
 both directories to exist and answers "different" for a missing one. So a second
 build in a checkout recreated at a deleted checkout's exact path is "same
 checkout", and one at another spelling of that path is not recognised.
+
+### Retiring the erisinky profile
+
+Retiring the published `erisinky@` entries (Sam has approved it, after the first `phlegethon@` entry is
+minted) is one commit that removes every site below. Every code and comment site carries the tag
+`LEGACY-ERISINKY`: `grep -rn LEGACY-ERISINKY scripts docs models` lists them.
+
+1. `scripts/ops/provenance/provenance.py`: the statement `SELF_BUILT_PROFILES["Hellblazer/erisinky"] = ...`;
+   `"erisinky_commit"` in the key loop of `_load_build_facts`; the tagged docstrings, comments and help
+   strings (the class docstring of `SelfBuiltProfile`, `self_built_build_info`, `_under_reserved_dir`,
+   `check_self_built_manifest`, the facts comment above `_FACTS_STR_KEYS`, `_repro_input_differences`,
+   `cmd_record_reproduction`'s hint, `_check_served_entry`, `cmd_install_path`, and the `--id` help of
+   `add-source-build`/`record-reproduction`/`install-path`).
+2. `scripts/ops/provenance/allowlist.json`: the `"Hellblazer/erisinky"` line in `source_repos`.
+3. `models/manifest.schema.json`: in `build.build_env`, the `ERISINKY_COMMIT` property and the `allOf`
+   if/else; require `PHLEGETHON_COMMIT`.
+4. `models/MANIFEST.json`: the `erisinky@` entries, and the install copies
+   `~/.qwen-coprocessor-stack/runtimes/erisinky-*` on the laptop. Move
+   `~/.qwen-coprocessor-stack/logs/inkling-mac.log` aside to `inkling-mac.pre-rename.log`, so the
+   first phlegethon run starts a log the battery reader accepts (it refuses `[inkling]` request
+   lines). `test_install_path_of_the_shipped_manifest_entry_is_its_files_0_path` needs at least one
+   self-built entry in the shipped manifest, so the `phlegethon@` entry must be in before this step.
+5. Tests: delete `scripts/ops/provenance/tests/test_provenance_legacy_erisinky.py`; in `test_provenance.py`
+   the expected `source_repos` list in `test_real_allowlist_source_repos`; in
+   `scripts/ops/tests/test-keepalive-mac-inkling.sh` the `LEGACY-ERISINKY` lines (the real-manifest
+   `erisinky@234938483af0` block and the two "pre-rename" no-match asserts).
+6. Docs: the erisinky text in this file (the profile paragraph and "frozen" paragraph after the identity table,
+   the `source_repos` and `Hellblazer/erisinky` mentions in "Trust tiers" and the start of "Self-built
+   runtimes", the `ERISINKY_COMMIT` mention in the `build` fields paragraph, the reserved-namespace
+   sentence, and this section); `docs/USER_GUIDE.md` (the inkling-mac "pre-rename" notes, the P3 build
+   references and the `erisinky-9792189fa312` / `erisinky-aacedf738229` mentions); the pre-rename clause
+   in the inkling-mac paragraph of `CLAUDE.md`.
+
+Stays after retirement: historical statements of what the P3 build was, in `docs/rdr`, the recorded
+battery results and `battery_metrics.py`'s docstring.
 
 ### Drift and CI
 
@@ -572,7 +621,7 @@ that touch `models/**` or the tool. No schedule (cost discipline).
   `write_state()` records the manifest ids. The keepalive log line starts
   with `REFUSING to launch coder-box —` and names the reason. The Mac keepalive,
   `scripts/ops/keepalive-mac.sh`, gates the same way with `--host mac`: the coder
-  (`check-path --size`) and, for inkling, the binary (`check-path --verify-sha256`,
+  (`check-path --size`) and, for the self-built engine, the binary (`check-path --verify-sha256`,
   at every spawn) and the GGUF (`--size`), refusing a launch the manifest does not
   cover.
   **3 a.m. escape hatch:** the keepalive runs under launchd, so an env var in

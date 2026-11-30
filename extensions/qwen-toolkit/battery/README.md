@@ -88,9 +88,9 @@ every run, not only a failing one).
 Rows also carry `started_at_ms` / `ended_at_ms` (wall-clock epoch
 milliseconds around the dispatch, verify excluded) and `chosen_backend`
 (the driver's echo of the backend that served it). The window is how
-`scripts/erisinky/battery_metrics.py` ties a dispatch to the lines of an
-`inkling serve-openai` request log, which has no session id; see that
-file's docstring and `scripts/erisinky/run-battery-inkling.sh`.
+`scripts/phlegethon/battery_metrics.py` ties a dispatch to the lines of an
+`phlegethon serve-openai` request log, which has no session id; see that
+file's docstring and `scripts/phlegethon/run-battery-inkling.sh`.
 
 ## `{task_dir}` placeholder (bead 3su.11 addendum)
 

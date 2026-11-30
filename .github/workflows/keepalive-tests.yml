@@ -1,4 +1,4 @@
-# Offline tests for the macOS keepalive and the erisinky build-facts script (RDR-017; beads zteb, 41t3, qz54).
+# Offline tests for the macOS keepalive and the phlegethon build-facts script (RDR-017; beads zteb, 41t3, qz54).
 #
 # MANUAL DISPATCH ONLY. ~/.claude/rules/ci-cost-discipline.md: "macOS/premium runners only where the artifact
 # requires the platform: release/tag artifact builds. Never in routine push/PR CI." These tests are not a release
@@ -37,11 +37,11 @@ jobs:
         run: /bin/bash scripts/ops/tests/test-keepalive-mac-inkling.sh
 
       - name: build-facts test (python 3.12)
-        run: /bin/bash scripts/erisinky/test-build-facts.sh
+        run: /bin/bash scripts/phlegethon/test-build-facts.sh
 
       # The system python is 3.9, what the keepalive can fall back to; /usr/bin first on PATH selects it.
       - name: keepalive-mac inkling slot test (system python)
         run: PATH="/usr/bin:/bin:$PATH" /bin/bash scripts/ops/tests/test-keepalive-mac-inkling.sh
 
       - name: build-facts test (system python)
-        run: PATH="/usr/bin:/bin:$PATH" /bin/bash scripts/erisinky/test-build-facts.sh
+        run: PATH="/usr/bin:/bin:$PATH" /bin/bash scripts/phlegethon/test-build-facts.sh
