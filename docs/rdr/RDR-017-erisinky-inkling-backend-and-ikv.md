@@ -584,8 +584,8 @@ reuse (P4).
      will re-prefill in full (a new conversation). A rollback or an append is the
      same conversation going on and parks nothing. A context under
      `MIN_PARK_TOKENS`, 2,048 tokens, is not parked, nor is one whose entry is
-     larger than the cap. The oldest entries are evicted (weak entries first, see
-     Weak and strong below) to make room before a
+     larger than the cap. The oldest entries are evicted (on erisinky main, weak
+     entries first, see Weak and strong below) to make room before a
      copy is made. The length guard runs first, so a refused request parks and
      swaps nothing.
    - Each park, swap, evict and park_skip writes one log line to stderr, with the
@@ -1160,8 +1160,12 @@ numbers are erisinky's unless marked as this repo's.
   test for control literals in names and declaration keys, which fails on mutation.
 - `4mrc`, #12: `binv` skips out-of-range `INK_SPLITS` with a note, `--ref` is a prefix as
   in `check`, the usage text names `binv`, and `INK_OLD_MIXB` is honoured only with
-  hgemm off. The bead is still open: its item 5 (an hgemm=false arm in `binv` and in
-  the one-token test) waited on rdm2, which merged as #22, and has no PR yet.
+  hgemm off. Item 5 merged as #23 (2026-11-30) after rdm2 (#22): `Engine::load_opts`
+  turns the fp16 tensor prefill off in-process, `binv` checks every split on both the
+  fp16 tensor and the fallback prefill (identical at every split on the M4), and the
+  one-token test has a fallback arm. #23 also refuses a persona off the M5 quad fp16
+  prefill, because the fallback prefill applies none of a persona's LoRA while decode
+  applies all of it, so personas no longer run on the M4.
 - `v1fg`, #18, #19 and #21: `top_k 0` is off on every path with tests, a stable counting
   sort with no full sort when off (52.8 to 56.5 tok/s), `queue_depth` drops departed
   clients, one `/health` snapshot, `-c` reports the typed value, `make_g1a_fixtures`
@@ -1191,7 +1195,7 @@ numbers are erisinky's unless marked as this repo's.
   bug and the PR as written would cost the M4 the fused path (T2
   `erisinky-upstream-pr4-m4-probe-2026-11-30`).
 
-Served build. erisinky main is at `74b8a9f` (the merge of PR #22), past the served
+Served build. erisinky main is at `f3f16fe` (the merge of PR #23), past the served
 `erisinky@9792189fa312`. None of the follow-ups above is in a manifested binary: the
 served build predates all of them. inkling-mac is off (`inkling-mac.off`). Building
 and manifesting a new build is a future decision and is not done here. The manifest
@@ -1626,4 +1630,4 @@ recommendation the draft carried; his choice is recorded as given (Decisions 11 
 - 2026-11-29: Amended (P3 closed; Sam's standing grant 3 for the wording, and his decision "keep it off, close 4.7"). Sections changed: Status, Decision item 3 (`INKLING_ENABLED` default wording), Approach P3 (heading, results of the battery, critique, SWE-bench and pooling), Consequences (inkling-mac off after P3, replacing "left serving"), Approach P3 paragraph and Decision 5 ("served at the counting arm's `--effort` after P3" replaced by off, not pooled, `INKLING_EFFORT` back at 0.9; arm B's 0.1 was the counting arm's effort for the gates only). Beads gj36.4 and gj36.4.4 to gj36.4.9.
 - 2026-11-30: Amended (wording to match the P3 close and the P4 stop; Sam's standing grant 3; PR #193 critique, bead nvhg). Consequences: the P2-state plist bullet is dated and records the P3 build `erisinky@9792189fa312`, and "`pin_only` stays until P3" no longer reads as an expiry; the gate text (Approach P3) and Decision 6 record that the pooling rule was met (arm B 9/9 at 31.57 s) and Sam chose not to pool on 2026-11-29. P4: entry conditions met 2026-11-30, Exp 0 stop rule fired (h*s*(1-0.025) = 0.0021 on V25, 0.0049 on `gajx`), P4 stopped at the design by Sam on 2026-11-30, nothing built or allowlisted, G4a to G4e not run. Sections changed: Status, Approach (P3 gate text, P4 line, P4 gates), Consequences, Deferred, Decisions 6 and 10, Revision History. Bead gj36.5.1, nvhg.
 - 2026-11-30: Amended (close critique 1dc1cdc, findings S1 to S5 and observations; wording to match reviewed code and recorded results, Sam's standing grant 3; the CLAUDE.md paragraph approved by Sam). Sections changed: title, Problem Statement (bullet 4), Decision, items 1, 3, 4 and 6, Bright line, Approach P0 (result, bead z7dk), P1 (G1b bound, after-P1 note), P2 (G2a for the served build, G2b to G2e not re-run, G2c, G2f), P3 (pooling reason), Research Findings (F3), Consequences, Decision 6.
-- 2026-11-30: Amended (final follow-up amendments; wording to match merged, reviewed erisinky PRs and recorded results, Sam's standing grant 3). Decision item 1 and item 4: weak and strong parked contexts (erisinky PR #17, bead 2k83) with limits (a) to (f) and the `would_evict` reason, cancelled prefill (PR #20, bead ri8y); Approach P1 G1b: the multi-prompt G1b for the PR #3 port (PR #22, bead rdm2, Sam's decision of 2026-11-30; the single-prompt 0.0069 bound is still missed on g1b-long); new Follow-ups after P3 (closed beads with PRs, upstream PR #4 not ported, the served build note with its manifest entry, the gate-record rollup); mnz4 stated as live since Sam's reload (Approach P1 after-P1 note, P2 G2f finding, Consequences, Decision item 3); Follow-ups intro reworded (not every bead carries the `rdr-017` label); 51cj M5 load, weak and strong rule history and the same-directory emulation, and present-tense wording in item 4 and item 3 corrected after the fix check. CLAUDE.md: one line, mnz4 live (Sam, 2026-11-30). docs/MODEL_PROVENANCE.md: `keepalive-mac.sh` already calls `install-path` (bead zteb, `cdcb3d3`).
+- 2026-11-30: Amended (final follow-up amendments; wording to match merged, reviewed erisinky PRs and recorded results, Sam's standing grant 3). Decision item 1 and item 4: weak and strong parked contexts (erisinky PR #17, bead 2k83) with limits (a) to (f) and the `would_evict` reason, cancelled prefill (PR #20, bead ri8y); Approach P1 G1b: the multi-prompt G1b for the PR #3 port (PR #22, bead rdm2, Sam's decision of 2026-11-30; the single-prompt 0.0069 bound is still missed on g1b-long); new Follow-ups after P3 (closed beads with PRs, upstream PR #4 not ported, the served build note with its manifest entry, the gate-record rollup); mnz4 stated as live since Sam's reload (Approach P1 after-P1 note, P2 G2f finding, Consequences, Decision item 3); Follow-ups intro reworded (not every bead carries the `rdr-017` label); 51cj M5 load, weak and strong rule history and the same-directory emulation, and present-tense wording in item 4 and item 3 corrected after the fix check. CLAUDE.md: one line, mnz4 live (Sam, 2026-11-30). docs/MODEL_PROVENANCE.md: `keepalive-mac.sh` already calls `install-path` (bead zteb, `cdcb3d3`). Then: 4mrc item 5 merged as erisinky #23 (persona refused off the M5 quad fp16 prefill), served-build note at main f3f16fe, and the item 4 eviction line qualified to erisinky main.
