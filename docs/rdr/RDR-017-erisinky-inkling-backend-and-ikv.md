@@ -1198,11 +1198,18 @@ rustc 1.95.0, cargo 1.95.0, `macos_sdk` 27.2, `link_args` `["-Wl,-S"]`, `target_
 `aacedf738229572392bdad0bdf31c31aab4d5a4babf25cdbc61e0eef2446e00c`, size 3,003,752;
 `verified_on` `["mac"]`, `verified_at` `2026-11-29T20:37:44Z`.
 
-Gate records. The RDR-017 gate records of P1, P2 and P3 were rolled up on 2026-11-30,
-after nine beads were re-checked. The pointers are T2 `gate-records-rdr-017-phase-1`,
-`gate-records-rdr-017-phase-2` and `gate-records-rdr-017-phase-3`, covering 8, 22 and
-6 records (the dry-run counts are T2 `gate-rollup-count-rdr-017-phase-1` to `-3`,
-taken at `6eb195b`).
+Gate records. The RDR-017 gate records of P1, P2 and P3 were rolled up on 2026-11-30
+(about 11:47Z), after nine beads were re-checked. The pointers are T3 notes, not T2:
+`gate-records-rdr-017-phase-1`, `gate-records-rdr-017-phase-2` and
+`gate-records-rdr-017-phase-3`, in the knowledge subject `nexus-rdr-research`
+(collection `knowledge__nexus-rdr-research__voyage-context-3__v1`, tags `gate-pointer`
+and `rdr:017`), listing 8, 22 and 6 records. Each record's full text is archived there
+as `<project>/<title>` (category `gate_record`), and the T2 copies now carry a 30-day
+ttl. The nine re-checked beads' new records are the `confirm-*-2026-11-30-*` records for
+gj36.2.8, gj36.2.17, gj36.3.3, gj36.3.5, gj36.3.6, gj36.3.8, gj36.3.9, gj36.4.3 and
+gj36.4.6 (gj36.4.6 also has an `-r2`, written after T2
+`inkling-erisinky-battery-RESULT-2026-11-29`). The dry-run counts are T2
+`gate-rollup-count-rdr-017-phase-1` to `-3`, taken at `6eb195b`.
 
 **Options considered for where the server lives.**
 
