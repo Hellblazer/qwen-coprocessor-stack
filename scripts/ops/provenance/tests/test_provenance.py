@@ -28,6 +28,7 @@ import tempfile
 import threading
 import time
 import unittest
+import urllib.request
 import zipfile
 import zlib
 from pathlib import Path
@@ -2623,6 +2624,68 @@ class AddRuntimeOverlayTests(ProvenanceTestCase):
                 self.assertEqual(rc, 1)
                 self.assertIn("is not a readable zip", text)
                 self.assertIn("refusing:", text)
+
+    def test_overlay_online_artifact_zip_cut_short_is_refused_as_a_short_read(self) -> None:
+        # Kills: an inline (non-redirect) body that ends before its Content-Length being taken for the whole zip.
+        # Half of a real-size zip is sent and the connection closes; read1 does not raise IncompleteRead.
+        _, local_zip, overlay_dir, patch_path = self._online_overlay_with_head(6052)
+        self.server.routes["/repos/Hellblazer/qwen-coprocessor-stack/actions/artifacts/6052001/zip"] = (
+            lambda: Response(200, {}, b"P" * 3670077, declared_length=7340155)
+        )
+        rc, text, _ = self._run_online(6052, local_zip, overlay_dir, patch_path)
+        self.assertEqual(rc, 1)
+        self.assertIn("refusing: short read", text)
+        self.assertIn("got 3670077 of 7340155 bytes", text)
+
+    def test_overlay_online_artifact_zip_redirect_target_cut_short_is_refused(self) -> None:
+        _, local_zip, overlay_dir, patch_path = self._online_overlay_with_head(6055)
+        self._redirect_zip(6055, lambda: Response(200, {}, b"P" * 1000, declared_length=5000))
+        rc, text, _ = self._run_online(6055, local_zip, overlay_dir, patch_path)
+        self.assertEqual(rc, 1)
+        self.assertIn("refusing: artifact download failed from redirect target", text)
+        self.assertNotIn("SECRET", text)
+
+    def test_overlay_online_artifact_request_behind_a_blocking_connect_is_cut_off_by_the_cap(self) -> None:
+        # The first request for the zip (DNS or connect) is not a socket read either.
+        _, local_zip, overlay_dir, patch_path = self._online_overlay_with_head(6053)
+        release = threading.Event()
+        self.addCleanup(release.set)
+        real_open = urllib.request.OpenerDirector.open
+
+        def blocking_open(self_, req, *a, **kw):
+            if req.full_url.endswith("/artifacts/6053001/zip"):
+                release.wait(5)
+            return real_open(self_, req, *a, **kw)
+
+        start = time.monotonic()
+        with mock.patch.object(urllib.request.OpenerDirector, "open", blocking_open), \
+                mock.patch.object(prov, "GH_ZIP_BUDGET_S", 0.5):
+            rc, text, _ = self._run_online(6053, local_zip, overlay_dir, patch_path)
+        self.assertLess(time.monotonic() - start, 3.0)
+        self.assertEqual(rc, 1)
+        self.assertIn("refusing: the request for the artifact", text)
+        self.assertIn("time budget", text)
+
+    def test_overlay_online_artifact_redirect_target_behind_a_blocking_connect_is_cut_off_by_the_cap(self) -> None:
+        _, local_zip, overlay_dir, patch_path = self._online_overlay_with_head(6054)
+        self._redirect_zip(6054, lambda: Response(200, {}, b"x"))
+        release = threading.Event()
+        self.addCleanup(release.set)
+        real_urlopen = urllib.request.urlopen
+
+        def blocking_urlopen(req, *a, **kw):
+            if "/storage/zip-6054" in req.full_url:
+                release.wait(5)
+            return real_urlopen(req, *a, **kw)
+
+        start = time.monotonic()
+        with mock.patch.object(urllib.request, "urlopen", blocking_urlopen), mock.patch.object(prov, "GH_ZIP_BUDGET_S", 0.5):
+            rc, text, _ = self._run_online(6054, local_zip, overlay_dir, patch_path)
+        self.assertLess(time.monotonic() - start, 3.0)
+        self.assertEqual(rc, 1)
+        self.assertIn("refusing: the artifact download from redirect target", text)
+        self.assertIn("time budget", text)
+        self.assertNotIn("SECRET", text)
 
     def test_overlay_online_artifact_with_a_corrupt_deflate_member_is_refused_not_a_traceback(self) -> None:
         # Drives the zlib.error branch: the zip opens (central directory intact) but the compressed stream of the

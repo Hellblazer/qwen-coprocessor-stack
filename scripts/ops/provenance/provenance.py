@@ -1112,8 +1112,11 @@ def download_to_path(
         complete = False
         if size:
             try:
-                resp = _urlopen_retry(
-                    urllib.request.Request(url, headers={**headers, "Range": f"bytes={size}-"}), timeout, deadline
+                resp = _within_deadline(
+                    lambda: _urlopen_retry(
+                        urllib.request.Request(url, headers={**headers, "Range": f"bytes={size}-"}), timeout, deadline
+                    ),
+                    deadline, f"GET {_redact_url_query(url)}",
                 )
             except urllib.error.HTTPError as exc:
                 if exc.code != 416:
@@ -1138,7 +1141,10 @@ def download_to_path(
                     h, size = hashlib.sha256(), 0
         if not complete:
             if resp is None:
-                resp = _urlopen_retry(urllib.request.Request(url, headers=headers), timeout, deadline)
+                resp = _within_deadline(
+                    lambda: _urlopen_retry(urllib.request.Request(url, headers=headers), timeout, deadline),
+                    deadline, f"GET {_redact_url_query(url)}",
+                )
             with resp:
                 total = _expected_total(resp, size)
                 with open(part_path, "ab" if size else "wb") as f:
@@ -1233,7 +1239,14 @@ def download_gh_artifact_zip(
     opener = urllib.request.build_opener(_NoRedirectHandler)
     req = urllib.request.Request(url, headers=headers)
     try:
-        resp = opener.open(req, timeout=30)
+        # Under the deadline too: a blocking DNS lookup or connect is not a socket read, so no timeout covers it.
+        try:
+            resp = _within_deadline(lambda: opener.open(req, timeout=30), deadline, f"GET {_redact_url_query(url)}")
+        except DeadlineExceeded:
+            raise DeadlineExceeded(
+                f"refusing: the request for the artifact at {_redact_url_query(url)} did not finish within the "
+                "time budget. Sanctioned next step: check the network, then re-run."
+            ) from None
     except urllib.error.HTTPError as exc:
         if exc.code in (301, 302, 303, 307, 308):
             location = exc.headers.get("Location")
@@ -1272,6 +1285,7 @@ def download_gh_artifact_zip(
     size = 0
     try:
         with resp:
+            total = _expected_total(resp, 0)
             with open(part_path, "wb") as f:
                 while True:
                     if deadline is not None and _monotonic() >= deadline:
@@ -1285,6 +1299,9 @@ def download_gh_artifact_zip(
                     f.write(chunk)
                     h.update(chunk)
                     size += len(chunk)
+        if total is not None and size != total:
+            # A connection that closes early reads as end-of-body (read1 does not raise IncompleteRead).
+            raise ProvenanceError(f"refusing: short read: {_redact_url_query(url)}: got {size} of {total} bytes")
     except BaseException:
         part_path.unlink(missing_ok=True)
         dest_path.unlink(missing_ok=True)

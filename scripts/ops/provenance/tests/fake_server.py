@@ -24,6 +24,9 @@ class Response:
     # >0: write the body one byte at a time with this pause between bytes (a trickling server). The
     # client's per-socket-operation timeout never fires while bytes keep arriving.
     byte_delay: float = 0.0
+    # not None: advertise this Content-Length instead of len(body), then close the connection after the body
+    # (a server that dies mid-transfer: the client sees end-of-body before the declared length).
+    declared_length: int | None = None
 
 
 RouteHandler = Callable[[], Response]
@@ -59,7 +62,9 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         self.send_response(resp.status)
         for k, v in resp.headers.items():
             self.send_header(k, v)
-        self.send_header("Content-Length", str(len(resp.body)))
+        self.send_header("Content-Length", str(len(resp.body) if resp.declared_length is None else resp.declared_length))
+        if resp.declared_length is not None:
+            self.close_connection = True
         self.end_headers()
         if resp.byte_delay > 0:
             try:

@@ -183,9 +183,11 @@ socket read timeout catches. A timeout, a reset, a body that is not JSON, a
 malformed response or an exhausted deadline is a refusal, not a traceback. The
 commit lookup of the head_sha has the same bound (30 seconds a request, 120 seconds in all). The artifact
 zip (about 45 MB) is read with a 120-second socket timeout, so a stalled storage host is a refusal, and has a
-30-minute wall-clock cap for the whole body, which also ends a body that trickles; a reset, a bad response, a
-200 that is not a zip (an HTML error page), a truncated or corrupt zip and an undecodable member are refusals
-too, and every refusal there starts with `refusing:`.
+wall-clock cap of about 30 minutes for the whole transfer (it can overrun by one 120-second socket read), which
+also ends a body that trickles and a request whose name lookup or connect blocks; a reset, a bad response, a body
+that ends before its Content-Length (`refusing: short read`), a 200 that is not a zip (an HTML error page), a
+truncated or corrupt zip and an undecodable member are refusals too, and every refusal there starts with
+`refusing:`.
 
 **Auth**: the GitHub API calls (run metadata, commit lookup, artifact list,
 artifact download) need a token. `GH_TOKEN` / `GITHUB_TOKEN` env win when set;
