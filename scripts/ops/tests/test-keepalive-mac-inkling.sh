@@ -30,7 +30,7 @@ for f in py_bounded inkling_prov_timeout inkling_resolve_bin inkling_exe_shape_o
          inkling_up start_inkling inkling_tick inkling_health_code inkling_py_timeout inkling_log_overrides inkling_realpath \
          inkling_argv_ok inkling_stale_ok inkling_alert_foreign inkling_adopt_gate inkling_gate_listener inkling_adopt inkling_shutdown \
          coder_server_up inkling_server_up coder_blocks_inkling inkling_refuse_coder \
-         notify_sam inkling_has_gguf_open inkling_kill_engine inkling_tcc_watch; do
+         notify_sam inkling_is_engine inkling_has_gguf_open inkling_kill_engine inkling_tcc_watch; do
   sed -n "/^$f(){\$/,/^}\$/p" "$ka" >> "$tmp/fns.sh"
   grep -q "^$f(){\$" "$tmp/fns.sh" || { echo "FAIL: $f not found in $ka"; exit 1; }
 done
@@ -996,7 +996,7 @@ tcc_cleanup
 
 # the kill is guarded: pid 0 and non-numbers signal nothing (kill 0 would hit the process group, this shell included)
 sleep 30 & sentinel=$!
-inkling_kill_engine 0; inkling_kill_engine ""; inkling_kill_engine abc
+inkling_kill_engine 0 x; inkling_kill_engine "" x; inkling_kill_engine abc x
 expect "inkling_kill_engine 0 / empty / abc signals nothing (same-group sleep survives)" 1 "$(alive $sentinel)"
 kill $sentinel 2>/dev/null; wait $sentinel 2>/dev/null
 # a TERM-proof engine is KILLed after the grace
@@ -1006,7 +1006,7 @@ trap '' TERM
 while :; do sleep 1; done
 EOF
 chmod +x "$tmp/stub-deaf"; "$tmp/stub-deaf" & dp=$!; sleep 0.5
-inkling_kill_engine "$dp"; settle "$dp"
+inkling_kill_engine "$dp" "$tmp/stub-deaf"; settle "$dp"
 expect "a TERM-proof engine is killed after the 5 s grace" 0 "$(alive $dp)"
 kill -9 "$dp" 2>/dev/null; wait "$dp" 2>/dev/null   # a mutant that cannot kill it must not leave it to hang the run
 
@@ -1016,6 +1016,49 @@ guard_single() { CALLS="$CALLS|guard"; }; ensure_mlx() { CALLS="$CALLS|ensure"; 
 rm -f "$INKLING_OFF_FILE"; CALLS=""; inkling_tick; settle "$p"
 expect "inkling_tick: guard, then the watch kills the hung engine, then ensure_mlx" "0|guard|ensure" "$(alive $p)$CALLS"
 tcc_cleanup
+
+# a pid recycled after the watch's identity check (it ran lsof for up to 15 s) is not signalled: kill_engine reads the identity again.
+# `ps` is stubbed to answer truthfully once (the watch's own read) and then to show a stranger.
+tcc_spawn stub-hang -1; p=$INKLING_PID
+rm -f "$tmp/psn"; ps() { echo x >> "$tmp/psn"; if [ "$(wc -l < "$tmp/psn")" -ge 2 ]; then echo "/usr/sbin/cfprefsd --agent"; else command ps "$@"; fi; }
+inkling_tcc_watch; rc=$?
+unset -f ps
+expect "pid recycled between the check and the kill: the stranger is not signalled" 1 "$(alive $p)"
+has "and that is logged, not reported as a TCC kill" "pid $p is no longer $XB (recycled during the check) — not signalled" "$LOGF"
+expect "no ALERT, no notification, no block recorded, watch disarmed and pid cleared" "0||0|0" "$(grep -c ALERT "$LOGF")|$NOTES$INKLING_TCC_EXE|$INKLING_FIRST_OPEN_BY|$INKLING_PID"
+tcc_cleanup
+# the same between the TERM and the KILL escalation: a TERM-proof process whose identity then changes is TERMed, never KILLed
+"$tmp/stub-deaf" & dp=$!; sleep 0.5
+rm -f "$tmp/psn"; ps() { echo x >> "$tmp/psn"; if [ "$(wc -l < "$tmp/psn")" -ge 2 ]; then echo "/usr/sbin/cfprefsd --agent"; else command ps "$@"; fi; }
+inkling_kill_engine "$dp" "$tmp/stub-deaf"; rc=$?
+unset -f ps
+expect "identity lost before the KILL escalation: not KILLed, returns 1" "1/1" "$(alive $dp)/$rc"
+kill -9 "$dp" 2>/dev/null; wait "$dp" 2>/dev/null
+"$tmp/stub-deaf" & dp=$!; sleep 0.5
+inkling_kill_engine "$dp" "/not/this/binary"; rc=$?
+expect "a pid that was never this engine is not signalled at all" "1/1" "$(alive $dp)/$rc"
+kill -9 "$dp" 2>/dev/null; wait "$dp" 2>/dev/null
+
+# touch then rm inkling-mac.off lifts a TCC block (the "retry now" gesture, once Full Disk Access is granted)
+INKLING_EXE_REAL="$RT/erisinky-$BINSHA12/inkling"
+reset; INKLING_OFF_SEEN=0; INKLING_TCC_EXE="$INKLING_EXE_REAL"; INKLING_TCC_T=$SECONDS; rm -f "$INKLING_OFF_FILE"; LISTENER=""
+inkling_tick
+expect "a tick with no off-file ever seen keeps the block" "$INKLING_EXE_REAL" "$INKLING_TCC_EXE"
+touch "$INKLING_OFF_FILE"; inkling_tick
+expect "the off-file present keeps the block (the slot is held down)" "$INKLING_EXE_REAL" "$INKLING_TCC_EXE"
+start_inkling
+expect "and a path still blocked is not spawned" 0 "$([ -f "$STUB_OUT" ] && echo 1 || echo 0)"
+rm -f "$INKLING_OFF_FILE"; rlog; inkling_tick
+expect "the off-file removed: the block is cleared" "|0" "$INKLING_TCC_EXE|$INKLING_TCC_T"
+has "and the lifting is logged with the path" "inkling-mac: $INKLING_OFF_FILE removed — the TCC block on $INKLING_EXE_REAL is lifted" "$LOGF"
+INKLING_NEXT_START=0; start_inkling; wait "$INKLING_PID" 2>/dev/null
+expect "the same path is spawned again at once" 1 "$([ -f "$STUB_OUT" ] && echo 1 || echo 0)"
+rlog; inkling_tick
+expect "a later tick does not log the lifting again" 0 "$(grep -c 'is lifted' "$LOGF")"
+reset; INKLING_TCC_EXE="$INKLING_EXE_REAL"; INKLING_TCC_T=$SECONDS; INKLING_OFF_SEEN=0
+inkling_tick; inkling_tick
+expect "without an off-file the block is never cleared by ticks alone" "$INKLING_EXE_REAL" "$INKLING_TCC_EXE"
+INKLING_TCC_EXE=""; INKLING_TCC_T=0
 
 # start_inkling: the arming, and the backoff of a blocked path
 reset

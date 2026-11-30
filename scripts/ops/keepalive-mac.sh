@@ -85,7 +85,7 @@ INKLING_GATE_PID=0; INKLING_GATE_STATE=""; INKLING_GATE_T=0; INKLING_GATE_RETRY_
 INKLING_GATE_ALERT=""; INKLING_GATE_ALERT_T=0
 INKLING_FOREIGN_PID=0; INKLING_FOREIGN_T=0   # the foreign :8086 listener last alerted about, and when
 INKLING_READY=0; INKLING_STARTS=0; INKLING_NEXT_START=0
-INKLING_FIRST_OPEN_BY=0; INKLING_SPAWN_EXE=""; INKLING_TCC_EXE=""; INKLING_TCC_T=0   # TCC watch: the first-open deadline of the last spawn (0 = not armed), the binary it ran, the binary path last killed as TCC-blocked and when
+INKLING_FIRST_OPEN_BY=0; INKLING_SPAWN_EXE=""; INKLING_TCC_EXE=""; INKLING_TCC_T=0; INKLING_OFF_SEEN=0   # TCC watch: the first-open deadline of the last spawn (0 = not armed), the binary it ran, the binary path last killed as TCC-blocked and when
 up()  { curl -s --max-time 5 "http://localhost:$1/v1/models" 2>/dev/null | grep -q '"object"'; }
 uph() { curl -sf --max-time 5 "http://localhost:$1/health" 2>/dev/null | grep -q 'ok'; }  # llama.cpp embed/rerank expose /health, not a model list
 log() { echo "$(date '+%H:%M:%S') $*"; }
@@ -500,28 +500,41 @@ inkling_has_gguf_open(){
   printf '%s\n' "$out" | grep -qxF -e "n$INKLING_GGUF" -e "n$real" && return 0
   return 1
 }
-# inkling_kill_engine <pid>: TERM, then KILL after 5 s, that one pid only (kpid refuses a pid that is not a positive number).
+# inkling_is_engine <pid> <exe>: is the pid alive and still the process spawned from <exe> (its command line contains it)? A pid
+# is recycled between a check and a signal, so every signal below is preceded by this read.
+inkling_is_engine(){
+  local pid="$1" exe="$2" cmd
+  [ "${pid:-0}" -gt 0 ] 2>/dev/null && [ -n "$exe" ] && kill -0 "$pid" 2>/dev/null || return 1
+  cmd=$(ps -o command= -p "$pid" 2>/dev/null | head -n 1)
+  case "$cmd" in *"$exe"*) return 0 ;; esac
+  return 1
+}
+# inkling_kill_engine <pid> <exe>: TERM, then KILL after 5 s, that one pid only, and only while it is still <exe>'s process (checked
+# again immediately before the TERM and before the KILL; the caller's earlier check does not cover the lsof that preceded it).
+# Returns 0 when the engine is gone (or was gone), 1 when the pid is no longer the engine and was not signalled.
 inkling_kill_engine(){
-  local pid="$1" i
+  local pid="$1" exe="$2" i
   [ "${pid:-0}" -gt 0 ] 2>/dev/null || return 0   # never kill 0 / kill -0 0: that addresses the whole process group
+  kill -0 "$pid" 2>/dev/null || return 0
+  inkling_is_engine "$pid" "$exe" || return 1
   kpid "$pid"
   for i in $(seq 1 25); do
     kill -0 "$pid" 2>/dev/null || return 0
     sleep 0.2
   done
-  [ "${pid:-0}" -gt 0 ] 2>/dev/null && kill -9 "$pid" 2>/dev/null
+  inkling_is_engine "$pid" "$exe" || return 1
+  kill -9 "$pid" 2>/dev/null
   return 0
 }
 # inkling_tcc_watch: one tick of the first-open check, armed by start_inkling. It disarms when the engine has the GGUF
 # open, is listening, or is gone. Past the deadline with none of those it kills the pid (only that one), logs an ALERT
 # naming the binary and the fix, posts the notification, and start_inkling then refuses that path for an hour.
 inkling_tcc_watch(){
-  local pid="$INKLING_PID" cmd rc
+  local pid="$INKLING_PID" rc
   [ "$INKLING_FIRST_OPEN_BY" -gt 0 ] 2>/dev/null || return 0
   if ! { [ "$pid" -gt 0 ] 2>/dev/null && kill -0 "$pid" 2>/dev/null; }; then INKLING_FIRST_OPEN_BY=0; return 0; fi
   # the recorded pid must still be the engine this slot spawned (a reused pid is a stranger)
-  cmd=$(ps -o command= -p "$pid" 2>/dev/null | head -n 1)
-  case "$cmd" in *"$INKLING_SPAWN_EXE"*) ;; *) INKLING_FIRST_OPEN_BY=0; return 0 ;; esac
+  inkling_is_engine "$pid" "$INKLING_SPAWN_EXE" || { INKLING_FIRST_OPEN_BY=0; return 0; }
   if [ "$(lsof -tiTCP:8086 -sTCP:LISTEN 2>/dev/null | head -1)" = "$pid" ]; then INKLING_FIRST_OPEN_BY=0; return 0; fi
   inkling_has_gguf_open "$pid"; rc=$?
   if [ "$rc" -eq 0 ]; then
@@ -531,8 +544,11 @@ inkling_tcc_watch(){
   fi
   [ "$rc" -eq 1 ] || return 0   # unknown is never counted as blocked
   [ "$(date +%s)" -ge "$INKLING_FIRST_OPEN_BY" ] || return 0
+  if ! inkling_kill_engine "$pid" "$INKLING_SPAWN_EXE"; then
+    log "inkling-mac: pid $pid is no longer $INKLING_SPAWN_EXE (recycled during the check) — not signalled, watch disarmed"
+    INKLING_PID=0; INKLING_DEADLINE=0; INKLING_FIRST_OPEN_BY=0; return 0
+  fi
   log "ALERT inkling-mac: pid $pid ($INKLING_SPAWN_EXE) has not opened $INKLING_GGUF ${INKLING_FIRST_OPEN_S}s after the spawn and is not listening — a macOS TCC block. Killed that pid. Grant Full Disk Access to $INKLING_SPAWN_EXE (System Settings > Privacy & Security > Full Disk Access); it is tried again after $((INKLING_TCC_BACKOFF_S / 60)) min or under a new path. vision-mac reads the same volume and stalls while this hangs"
-  inkling_kill_engine "$pid"
   notify_sam inkling_tcc "inkling-mac was killed: grant Full Disk Access to the new erisinky binary (see the keepalive log)"
   INKLING_TCC_EXE="$INKLING_SPAWN_EXE"; INKLING_TCC_T=$SECONDS
   INKLING_PID=0; INKLING_DEADLINE=0; INKLING_FIRST_OPEN_BY=0
@@ -680,11 +696,17 @@ inkling_tick(){
   local listener
   [ "$INKLING_ENABLED" = 1 ] || return 0
   if [ -e "$INKLING_OFF_FILE" ]; then
+    INKLING_OFF_SEEN=1
     if pgrep -f "$INKLING_PAT" >/dev/null 2>&1; then
       log "inkling-mac switched off ($INKLING_OFF_FILE present) — stopping"
       reap_pat "$INKLING_PAT" inkling-mac; INKLING_PID=0; INKLING_DEADLINE=0; INKLING_FIRST_OPEN_BY=0
     fi
   else
+    # inkling-mac.off created and then removed is the operator's "retry now": it lifts a TCC block (once Full Disk Access is granted)
+    if [ "$INKLING_OFF_SEEN" = 1 ]; then
+      INKLING_OFF_SEEN=0
+      if [ -n "$INKLING_TCC_EXE" ]; then log "inkling-mac: $INKLING_OFF_FILE removed — the TCC block on $INKLING_TCC_EXE is lifted, it may be spawned again"; INKLING_TCC_EXE=""; INKLING_TCC_T=0; INKLING_REFUSED=""; fi
+    fi
     listener=$(lsof -tiTCP:8086 -sTCP:LISTEN 2>/dev/null | head -1)
     if [ -z "$listener" ]; then
       INKLING_GATE_PID=0; INKLING_GATE_STATE=""; INKLING_FOREIGN_PID=0

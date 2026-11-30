@@ -877,7 +877,10 @@ disables the check) after a spawn, it kills that one pid, logs
 block` naming the binary, posts a macOS notification (`QWEN_KEEPALIVE_NOTIFY=0`
 mutes it) and refuses that path with `REFUSING to launch inkling-mac` for an
 hour. A different path is spawned at once; the same path is tried once more
-after the hour. An engine that is reading the model is never touched: the
+after the hour. **After granting Full Disk Access, `touch` then `rm`
+`~/.qwen-coprocessor-stack/inkling-mac.off` (leave a tick, about 20 s, between
+the two), or wait the hour:** removing the off-file lifts the block, logs
+`the TCC block on <binary> is lifted`, and the next tick spawns that path again. An engine that is reading the model is never touched: the
 existing 900 s load budget still applies to it.
 
 What the slot does:
