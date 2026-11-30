@@ -3,7 +3,7 @@
 # reap-pattern residual of dogv S6). Functions are extracted from the script and driven with
 # stubs. Nothing here starts an inkling or MLX server, signals a process, or reads the live
 # manifest for a verdict that depends on it: the gate runs against a temp manifest built here
-# (one fake erisinky@<commit12> entry for a stub binary, plus a copy of the real
+# (one fake phlegethon@<commit12> entry for a stub binary, plus a copy of the real
 # inkling-2-mini-gguf@23c938b0 entry) with the real provenance.py.
 # The "binary" is a shell script that writes its argv to a file and exits; the GGUF is a sparse
 # stand-in at the manifested size.
@@ -61,10 +61,10 @@ expect "INKLING_ENABLED=1 in the environment turns it on" 1 "$( INKLING_ENABLED=
 
 # --- INKLING_PAT: version-agnostic, port-specific, end-anchored (dogv S6) -----------------------------
 m() { printf '%s\n' "$2" | grep -Ec -- "$1"; }
-inst="$INKLING_RUNTIMES_DIR/erisinky-%s/inkling"
+inst="$INKLING_RUNTIMES_DIR/phlegethon-%s/phlegethon"
 args="serve-openai -m /Volumes/x/Inkling-2-Mini-Q4_K_M.gguf -c 131072 --effort 0.9 --port 8086 --host 127.0.0.1"
 for h in 0123456789ab 9f8e7d6c5b4a deadbeefcafe 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef; do
-  expect "INKLING_PAT matches the install dir erisinky-$h" 1 "$(m "$INKLING_PAT" "$(printf "$inst" "$h") $args")"
+  expect "INKLING_PAT matches the install dir phlegethon-$h" 1 "$(m "$INKLING_PAT" "$(printf "$inst" "$h") $args")"
 done
 b="$(printf "$inst" 0123456789ab) serve-openai -m /x.gguf"
 expect "INKLING_PAT matches with the port last"           1 "$(m "$INKLING_PAT" "$b --port 8086")"
@@ -72,16 +72,17 @@ expect "INKLING_PAT matches with args after the port"     1 "$(m "$INKLING_PAT" 
 expect "INKLING_PAT spares port 80861"                    0 "$(m "$INKLING_PAT" "$b --port 80861 --host 127.0.0.1")"
 expect "INKLING_PAT spares port 80861 at line end"        0 "$(m "$INKLING_PAT" "$b --port 80861")"
 expect "INKLING_PAT spares port 8085"                     0 "$(m "$INKLING_PAT" "$b --port 8085 --host 127.0.0.1")"
-expect "INKLING_PAT spares a build tree"                  0 "$(m "$INKLING_PAT" "/tmp/erisinky-build/target/release/inkling serve-openai -m /x.gguf --port 8086 --host 127.0.0.1")"
-expect "INKLING_PAT spares the checkout's own binary"     0 "$(m "$INKLING_PAT" "/Volumes/SanHell/git/erisinky/target/release/inkling serve-openai -m /x.gguf --port 8086")"
-# anchored under the runtimes directory (bead 41t3 item 3): an erisinky-<hex> directory anywhere else holding the
+expect "INKLING_PAT spares a build tree"                  0 "$(m "$INKLING_PAT" "/tmp/phlegethon-build/target/release/phlegethon serve-openai -m /x.gguf --port 8086 --host 127.0.0.1")"
+expect "INKLING_PAT spares the checkout's own binary"     0 "$(m "$INKLING_PAT" "/Volumes/SanHell/git/phlegethon/target/release/phlegethon serve-openai -m /x.gguf --port 8086")"
+# anchored under the runtimes directory (bead 41t3 item 3): an phlegethon-<hex> directory anywhere else holding the
 # engine, as a checkout or a hand-copied build might, is not this slot's server and must not be reaped
-expect "INKLING_PAT spares erisinky-<hex>/inkling outside the runtimes dir"  0 "$(m "$INKLING_PAT" "/Users/x/erisinky-0123456789ab/inkling serve-openai -m /x.gguf --port 8086")"
-expect "INKLING_PAT spares a hex dir in another runtimes dir"            0 "$(m "$INKLING_PAT" "/Users/x/other/runtimes/erisinky-0123456789ab/inkling serve-openai -m /x.gguf --port 8086")"
-expect "INKLING_PAT spares the runtimes dir as the tail of a longer path" 0 "$(m "$INKLING_PAT" "/mnt$INKLING_RUNTIMES_DIR/erisinky-0123456789ab/inkling serve-openai -m /x.gguf --port 8086")"
-expect "INKLING_PAT spares the runtimes dir with one dot-position changed" 0 "$(m "$INKLING_PAT" "$(printf '%s' "$INKLING_RUNTIMES_DIR" | sed 's/\.qwen/Xqwen/')/erisinky-0123456789ab/inkling serve-openai -m /x.gguf --port 8086")"
-expect "INKLING_PAT spares a nested hex dir below the install dir"        0 "$(m "$INKLING_PAT" "$INKLING_RUNTIMES_DIR/erisinky-0123456789ab/x/inkling serve-openai -m /x.gguf --port 8086")"
-expect "INKLING_PAT spares a non-hex install dir"         0 "$(m "$INKLING_PAT" "/Users/x/runtimes/erisinky-build/inkling serve-openai -m /x.gguf --port 8086")"
+expect "INKLING_PAT spares phlegethon-<hex>/phlegethon outside the runtimes dir"  0 "$(m "$INKLING_PAT" "/Users/x/phlegethon-0123456789ab/phlegethon serve-openai -m /x.gguf --port 8086")"
+expect "INKLING_PAT spares a hex dir in another runtimes dir"            0 "$(m "$INKLING_PAT" "/Users/x/other/runtimes/phlegethon-0123456789ab/phlegethon serve-openai -m /x.gguf --port 8086")"
+expect "INKLING_PAT spares the runtimes dir as the tail of a longer path" 0 "$(m "$INKLING_PAT" "/mnt$INKLING_RUNTIMES_DIR/phlegethon-0123456789ab/phlegethon serve-openai -m /x.gguf --port 8086")"
+expect "INKLING_PAT spares the runtimes dir with one dot-position changed" 0 "$(m "$INKLING_PAT" "$(printf '%s' "$INKLING_RUNTIMES_DIR" | sed 's/\.qwen/Xqwen/')/phlegethon-0123456789ab/phlegethon serve-openai -m /x.gguf --port 8086")"
+expect "INKLING_PAT spares a nested hex dir below the install dir"        0 "$(m "$INKLING_PAT" "$INKLING_RUNTIMES_DIR/phlegethon-0123456789ab/x/phlegethon serve-openai -m /x.gguf --port 8086")"
+expect "INKLING_PAT does not match the pre-rename install (erisinky-<hex>/inkling): nothing old is recognised"  0 "$(m "$INKLING_PAT" "$INKLING_RUNTIMES_DIR/erisinky-0123456789ab/inkling serve-openai -m /x.gguf --port 8086")"
+expect "INKLING_PAT spares a non-hex install dir"         0 "$(m "$INKLING_PAT" "/Users/x/runtimes/phlegethon-build/phlegethon serve-openai -m /x.gguf --port 8086")"
 expect "INKLING_PAT spares another subcommand"            0 "$(m "$INKLING_PAT" "$(printf "$inst" 0123456789ab) run -m /x.gguf --port 8086")"
 coder="python /v/bin/mlx_lm.server --model /snap --host 0.0.0.0 --port 8085 --temp 0.7"
 vision="Python /v/bin/mlx_vlm.server --model m/Qwen2.5-VL --host 0.0.0.0 --port 8083"
@@ -92,11 +93,11 @@ expect "VISION_PAT spares inkling-mac"                    0 "$(m "$VISION_PAT" "
 
 # --- fixtures: stub binary, sparse GGUF, temp manifest -------------------------------------------------
 export STUB_OUT="$tmp/stub-argv"
-cat > "$tmp/stub-inkling" <<'EOF'
+cat > "$tmp/stub-phlegethon" <<'EOF'
 #!/bin/sh
 printf '%s\n' "$@" > "$STUB_OUT"
 EOF
-chmod +x "$tmp/stub-inkling"
+chmod +x "$tmp/stub-phlegethon"
 PYTHON=$(command -v python3)
 PROV="$REPO_ROOT/scripts/ops/provenance/provenance.py"
 PROV_MANIFEST="$tmp/MANIFEST.json"
@@ -109,33 +110,33 @@ gguf = next(a for a in json.load(open(real))["artifacts"] if a["id"] == "inkling
 size = len(open(binary, "rb").read())
 commit = "abcdef012345" + "0" * 28   # commit12 is abcdef012345; the install dir is named by the binary's hash, not by it
 # A complete self-built entry: the serve path (check-path --verify-sha256) runs the schema and check_self_built_entry on it.
-fake = {"id": "erisinky@abcdef012345", "kind": "runtime", "status": "verified", "trust_tier": "self-built",
+fake = {"id": "phlegethon@abcdef012345", "kind": "runtime", "status": "verified", "trust_tier": "self-built",
         "format": "binary", "verified_on": ["mac"], "verified_at": "2026-11-29T00:00:00Z",
-        "source": {"host": "local", "repo": "Hellblazer/erisinky", "revision": commit},
-        "build": {"repo": "Hellblazer/erisinky", "commit": commit, "commit12": commit[:12],
+        "source": {"host": "local", "repo": "Hellblazer/phlegethon", "revision": commit},
+        "build": {"repo": "Hellblazer/phlegethon", "commit": commit, "commit12": commit[:12],
                   "rustc_vV": "rustc 1.95.0 (59807616e 2026-04-14)\nbinary: rustc\nhost: aarch64-apple-darwin\nrelease: 1.95.0",
                   "cargo_V": "cargo 1.95.0 (f2d3ce0bd 2026-03-21)", "cargo_lock_sha256": "c" * 64,
-                  "remap_targets": ["/build/erisinky", "/cargo"], "link_args": ["-Wl,-S"],
-                  "target_dir": "/tmp/erisinky-build/target",
-                  "build_command": "cargo build --release --locked --offline --target-dir /tmp/erisinky-build/target",
-                  "build_env": {"ERISINKY_COMMIT": commit}, "macos_sdk": "26.2",
+                  "remap_targets": ["/build/phlegethon", "/cargo"], "link_args": ["-Wl,-S"],
+                  "target_dir": "/tmp/phlegethon-build/target",
+                  "build_command": "cargo build --release --locked --offline --target-dir /tmp/phlegethon-build/target",
+                  "build_env": {"PHLEGETHON_COMMIT": commit}, "macos_sdk": "26.2",
                   "ld_v": "@(#)PROGRAM:ld PROJECT:ld-1230.1", "clt_pkg_version": "26.2.0.0.1.1764812424",
                   "reproduced_on": ["laptop"]},
-        "files": [{"path": "erisinky-%s/inkling" % sha[:12], "sha256": sha, "size": size}]}
+        "files": [{"path": "phlegethon-%s/phlegethon" % sha[:12], "sha256": sha, "size": size}]}
 json.dump({"schema_version": 1, "artifacts": [fake, gguf]}, open(out, "w"))
 print(sha[:12], gguf["files"][0]["size"])
 EOF
-fixout=$("$PYTHON" "$tmp/mkfix.py" "$REPO_ROOT/models/MANIFEST.json" "$PROV_MANIFEST" "$tmp/stub-inkling")
+fixout=$("$PYTHON" "$tmp/mkfix.py" "$REPO_ROOT/models/MANIFEST.json" "$PROV_MANIFEST" "$tmp/stub-phlegethon")
 read -r BINSHA12 GGUF_SIZE <<EOF
 $fixout
 EOF
 [ -n "${BINSHA12:-}" ] && [ "${GGUF_SIZE:-0}" -gt 0 ] || { echo "FAIL: fixture build produced nothing (vacuous run)"; exit 1; }
 RT="$HOME/.qwen-coprocessor-stack/runtimes"
 BIN_EPOCH=1700000000; BIN_TOUCH=$(date -j -f %s "$BIN_EPOCH" +%Y%m%d%H%M.%S)   # the binary's mtime, fixed, for the stale-image cases
-mkbin() { rm -rf "$RT"; mkdir -p "$RT/erisinky-$BINSHA12"; cp "$tmp/stub-inkling" "$RT/erisinky-$BINSHA12/inkling"; touch -t "$BIN_TOUCH" "$RT/erisinky-$BINSHA12/inkling"; }
+mkbin() { rm -rf "$RT"; mkdir -p "$RT/phlegethon-$BINSHA12"; cp "$tmp/stub-phlegethon" "$RT/phlegethon-$BINSHA12/phlegethon"; touch -t "$BIN_TOUCH" "$RT/phlegethon-$BINSHA12/phlegethon"; }
 mkgguf() { rm -f "$tmp/Inkling-2-Mini-Q4_K_M.gguf"; truncate -s "$GGUF_SIZE" "$tmp/Inkling-2-Mini-Q4_K_M.gguf"; }
 mkbin; mkgguf
-INKLING_MANIFEST_ID="erisinky@abcdef012345"
+INKLING_MANIFEST_ID="phlegethon@abcdef012345"
 INKLING_BIN=""                       # derive from the manifest, the production default
 INKLING_GGUF="$tmp/Inkling-2-Mini-Q4_K_M.gguf"
 INKLING_RUNTIMES_DIR="$RT"
@@ -152,12 +153,12 @@ log() { echo "$*" >> "$LOGF"; }
 rlog() { : > "$LOGF"; }
 
 # --- inkling_resolve_bin: the install path comes from the manifest entry's binary hash ---------------
-inkling_resolve_bin; expect "default INKLING_BIN is runtimes/erisinky-<binsha12>/inkling" "$RT/erisinky-$BINSHA12/inkling" "$INKLING_EXE"
+inkling_resolve_bin; expect "default INKLING_BIN is runtimes/phlegethon-<binsha12>/phlegethon" "$RT/phlegethon-$BINSHA12/phlegethon" "$INKLING_EXE"
 expect "binsha12 is not the commit12 in the id" 1 "$([ "$BINSHA12" != abcdef012345 ] && echo 1 || echo 0)"
-INKLING_BIN="$tmp/override/erisinky-0000000000aa/inkling"; inkling_resolve_bin; expect "an INKLING_BIN override wins" "$INKLING_BIN" "$INKLING_EXE"; INKLING_BIN=""
-INKLING_MANIFEST_ID="erisinky@unset"; inkling_resolve_bin; rc=$?
+INKLING_BIN="$tmp/override/phlegethon-0000000000aa/phlegethon"; inkling_resolve_bin; expect "an INKLING_BIN override wins" "$INKLING_BIN" "$INKLING_EXE"; INKLING_BIN=""
+INKLING_MANIFEST_ID="phlegethon@unset"; inkling_resolve_bin; rc=$?
 expect "an id with no manifest entry does not resolve (no crash)" 1 "$rc"
-INKLING_MANIFEST_ID="erisinky@abcdef012345"
+INKLING_MANIFEST_ID="phlegethon@abcdef012345"
 
 # --- inkling_resolve_bin takes the install path from provenance.py install-path (bead zteb) -----------------------
 # The formula lives in provenance.py only. A stub interpreter answers with a path the formula could not give, so a
@@ -166,7 +167,7 @@ cat > "$tmp/py-ip" <<'EOF'
 #!/bin/bash
 echo "$*" >> "$IP_CALLS"
 case "$IP_MODE" in
-  ok)    echo "/stub/runtimes/erisinky-aaaaaaaaaaaa/inkling" ;;
+  ok)    echo "/stub/runtimes/phlegethon-aaaaaaaaaaaa/phlegethon" ;;
   fail)  echo "refusing: stub install-path failure" >&2; exit 3 ;;
   empty) ;;
 esac
@@ -175,31 +176,32 @@ chmod +x "$tmp/py-ip"
 export IP_CALLS="$tmp/ip-calls"; rm -f "$IP_CALLS"
 keepPY=$PYTHON; PYTHON="$tmp/py-ip"; export IP_MODE=ok
 inkling_resolve_bin; rc=$?
-expect "the resolved path is what install-path printed" "0|/stub/runtimes/erisinky-aaaaaaaaaaaa/inkling" "$rc|$INKLING_EXE"
+expect "the resolved path is what install-path printed" "0|/stub/runtimes/phlegethon-aaaaaaaaaaaa/phlegethon" "$rc|$INKLING_EXE"
 expect "one call, install-path with the manifest, the id and the runtimes dir" \
-  "$PROV install-path --manifest $PROV_MANIFEST --id erisinky@abcdef012345 --runtimes-dir $INKLING_RUNTIMES_DIR" "$(cat "$IP_CALLS")"
-rm -f "$IP_CALLS"; INKLING_BIN="$tmp/override/erisinky-0000000000aa/inkling"; inkling_resolve_bin
+  "$PROV install-path --manifest $PROV_MANIFEST --id phlegethon@abcdef012345 --runtimes-dir $INKLING_RUNTIMES_DIR" "$(cat "$IP_CALLS")"
+rm -f "$IP_CALLS"; INKLING_BIN="$tmp/override/phlegethon-0000000000aa/phlegethon"; inkling_resolve_bin
 expect "an INKLING_BIN override calls nothing" 0 "$([ -f "$IP_CALLS" ] && echo 1 || echo 0)"; INKLING_BIN=""
 IP_MODE=fail; PROV_REASON=""; inkling_resolve_bin; rc=$?
 expect "install-path failing: no resolution, no fallback path" "1|" "$rc|$INKLING_EXE"
-case "$PROV_REASON" in *"no install path for erisinky@abcdef012345"*"stub install-path failure"*) expect "the reason names the id and carries the tool's message" ok ok;; *) expect "the reason names the id and carries the tool's message" "no install path...stub..." "$PROV_REASON";; esac
+case "$PROV_REASON" in *"no install path for phlegethon@abcdef012345"*"stub install-path failure"*) expect "the reason names the id and carries the tool's message" ok ok;; *) expect "the reason names the id and carries the tool's message" "no install path...stub..." "$PROV_REASON";; esac
 IP_MODE=empty; PROV_REASON=""; INKLING_EXE=""; inkling_resolve_bin; rc=$?
 expect "install-path printing nothing (exit 0): no resolution" "1|" "$rc|$INKLING_EXE"
 PYTHON=$keepPY
-# the real tool on a copy of the real manifest, for the real self-built entry (the one add-source-build recorded)
+# LEGACY-ERISINKY: the real tool on a copy of the real manifest, for the published erisinky@ self-built entry. The keepalive no
+# longer serves that name, but provenance.py still reads the entry (install-path is its one formula). Delete this block with the entry.
 cp "$REPO_ROOT/models/MANIFEST.json" "$tmp/real-manifest.json"
 keepM=$PROV_MANIFEST; keepR=$INKLING_RUNTIMES_DIR
 PROV_MANIFEST="$tmp/real-manifest.json"; INKLING_RUNTIMES_DIR=runtimes; INKLING_MANIFEST_ID="erisinky@234938483af0"
 inkling_resolve_bin; rc=$?
 expect "the real entry erisinky@234938483af0 resolves to runtimes/erisinky-3bb579f77731/inkling" "0|runtimes/erisinky-3bb579f77731/inkling" "$rc|$INKLING_EXE"
-PROV_MANIFEST=$keepM; INKLING_RUNTIMES_DIR=$keepR; INKLING_MANIFEST_ID="erisinky@abcdef012345"; INKLING_EXE=""
+PROV_MANIFEST=$keepM; INKLING_RUNTIMES_DIR=$keepR; INKLING_MANIFEST_ID="phlegethon@abcdef012345"; INKLING_EXE=""
 
 # --- inkling_prov_ok -------------------------------------------------------------------------------
 inkling_prov_ok; expect "intact binary and correct-size GGUF pass" 0 $?
 expect "PROV_REASON is empty on a pass" "" "$PROV_REASON"
 
-mkbin; printf 'X' | dd of="$RT/erisinky-$BINSHA12/inkling" bs=1 seek=20 count=1 conv=notrunc 2>/dev/null
-expect "the tampered binary has the manifested size" "$(wc -c < "$tmp/stub-inkling" | tr -d ' ')" "$(wc -c < "$RT/erisinky-$BINSHA12/inkling" | tr -d ' ')"
+mkbin; printf 'X' | dd of="$RT/phlegethon-$BINSHA12/phlegethon" bs=1 seek=20 count=1 conv=notrunc 2>/dev/null
+expect "the tampered binary has the manifested size" "$(wc -c < "$tmp/stub-phlegethon" | tr -d ' ')" "$(wc -c < "$RT/phlegethon-$BINSHA12/phlegethon" | tr -d ' ')"
 inkling_prov_ok; expect "one changed byte in the binary refuses" 1 $?
 case "$PROV_REASON" in *sha256*) expect "the reason names the hash mismatch" ok ok;; *) expect "the reason names the hash mismatch" "sha256..." "$PROV_REASON";; esac
 mkbin
@@ -211,35 +213,35 @@ mkgguf; truncate -s $((GGUF_SIZE - 1)) "$tmp/Inkling-2-Mini-Q4_K_M.gguf"
 inkling_prov_ok; expect "a GGUF stand-in one byte too short refuses" 1 $?
 mkgguf
 
-rm "$RT/erisinky-$BINSHA12/inkling"
+rm "$RT/phlegethon-$BINSHA12/phlegethon"
 inkling_prov_ok; expect "a missing binary refuses" 1 $?
 mkbin; rm "$tmp/Inkling-2-Mini-Q4_K_M.gguf"
 inkling_prov_ok; expect "a missing GGUF refuses" 1 $?
 case "$PROV_REASON" in *missing*) expect "the reason says missing" ok ok;; *) expect "the reason says missing" "missing..." "$PROV_REASON";; esac
 mkgguf
 
-INKLING_MANIFEST_ID="erisinky@unset"
+INKLING_MANIFEST_ID="phlegethon@unset"
 inkling_prov_ok; expect "an unknown manifest id refuses" 1 $?
-INKLING_MANIFEST_ID="erisinky@abcdef012345"
+INKLING_MANIFEST_ID="phlegethon@abcdef012345"
 
-# the real manifest has no erisinky entry yet: the slot must refuse, not crash
-keep=$PROV_MANIFEST; PROV_MANIFEST="$REPO_ROOT/models/MANIFEST.json"; INKLING_MANIFEST_ID="erisinky@unset"
-inkling_prov_ok; expect "the live manifest (no erisinky entry) refuses" 1 $?
-PROV_MANIFEST=$keep; INKLING_MANIFEST_ID="erisinky@abcdef012345"
+# the real manifest has no phlegethon entry yet: the slot must refuse, not crash
+keep=$PROV_MANIFEST; PROV_MANIFEST="$REPO_ROOT/models/MANIFEST.json"; INKLING_MANIFEST_ID="phlegethon@unset"
+inkling_prov_ok; expect "the live manifest (no phlegethon entry) refuses" 1 $?
+PROV_MANIFEST=$keep; INKLING_MANIFEST_ID="phlegethon@abcdef012345"
 
-# the binary must sit in an erisinky-<hex>/ dir, or INKLING_PAT could not see the server
-INKLING_BIN="$tmp/elsewhere/inkling"; mkdir -p "$tmp/elsewhere"; cp "$tmp/stub-inkling" "$INKLING_BIN"
-inkling_prov_ok; expect "a binary outside erisinky-<hex>/ refuses (the reap pattern could not see it)" 1 $?
+# the binary must sit in an phlegethon-<hex>/ dir, or INKLING_PAT could not see the server
+INKLING_BIN="$tmp/elsewhere/phlegethon"; mkdir -p "$tmp/elsewhere"; cp "$tmp/stub-phlegethon" "$INKLING_BIN"
+inkling_prov_ok; expect "a binary outside phlegethon-<hex>/ refuses (the reap pattern could not see it)" 1 $?
 INKLING_BIN=""
-# an erisinky-<hex>/ directory is not enough: it must be under the runtimes dir (bead 41t3 item 3), or the reap
+# an phlegethon-<hex>/ directory is not enough: it must be under the runtimes dir (bead 41t3 item 3), or the reap
 # pattern, which is anchored there, could not see the server
-INKLING_BIN="$tmp/elsewhere/erisinky-0123456789ab/inkling"; mkdir -p "$tmp/elsewhere/erisinky-0123456789ab"; cp "$tmp/stub-inkling" "$INKLING_BIN"
+INKLING_BIN="$tmp/elsewhere/phlegethon-0123456789ab/phlegethon"; mkdir -p "$tmp/elsewhere/phlegethon-0123456789ab"; cp "$tmp/stub-phlegethon" "$INKLING_BIN"
 inkling_prov_ok; expect "a binary in a hex dir outside the runtimes dir refuses" 1 $?
-case "$PROV_REASON" in *"not under an erisinky-<hex>/ install directory in $INKLING_RUNTIMES_DIR"*) expect "and the reason names the runtimes dir" ok ok;; *) expect "and the reason names the runtimes dir" "...in $INKLING_RUNTIMES_DIR" "$PROV_REASON";; esac
+case "$PROV_REASON" in *"not under a phlegethon-<hex>/ install directory in $INKLING_RUNTIMES_DIR"*) expect "and the reason names the runtimes dir" ok ok;; *) expect "and the reason names the runtimes dir" "...in $INKLING_RUNTIMES_DIR" "$PROV_REASON";; esac
 INKLING_BIN=""
 
 # a symlinked binary is refused by check-path: the gate must carry that through
-mkbin; mv "$RT/erisinky-$BINSHA12/inkling" "$tmp/real-inkling"; ln -s "$tmp/real-inkling" "$RT/erisinky-$BINSHA12/inkling"
+mkbin; mv "$RT/phlegethon-$BINSHA12/phlegethon" "$tmp/real-phlegethon"; ln -s "$tmp/real-phlegethon" "$RT/phlegethon-$BINSHA12/phlegethon"
 inkling_prov_ok; expect "a symlinked binary refuses" 1 $?
 mkbin
 
@@ -250,10 +252,10 @@ echo "\$*" >> "$tmp/py-calls"
 exit 0
 EOF
 chmod +x "$tmp/py-record"; rm -f "$tmp/py-calls"
-keepPY=$PYTHON; PYTHON="$tmp/py-record"; INKLING_BIN="$RT/erisinky-$BINSHA12/inkling"
+keepPY=$PYTHON; PYTHON="$tmp/py-record"; INKLING_BIN="$RT/phlegethon-$BINSHA12/phlegethon"
 inkling_prov_ok; expect "a stub interpreter that accepts everything passes" 0 $?
 expect "exactly two check-path calls" 2 "$(grep -c check-path "$tmp/py-calls")"
-expect "the binary check hashes (--verify-sha256) under its erisinky id" 1 "$(grep -c -- "check-path $INKLING_BIN .*--id erisinky@abcdef012345 .*--verify-sha256" "$tmp/py-calls")"
+expect "the binary check hashes (--verify-sha256) under its phlegethon id" 1 "$(grep -c -- "check-path $INKLING_BIN .*--id phlegethon@abcdef012345 .*--verify-sha256" "$tmp/py-calls")"
 expect "the GGUF check is --size under its id" 1 "$(grep -c -- "check-path $tmp/Inkling-2-Mini-Q4_K_M.gguf .*--id inkling-2-mini-gguf@23c938b0 .*--size $GGUF_SIZE" "$tmp/py-calls")"
 expect "the GGUF is never hashed at spawn" 0 "$(grep -- "Inkling-2-Mini-Q4_K_M.gguf" "$tmp/py-calls" | grep -c -- --verify-sha256)"
 expect "both checks use host mac" 2 "$(grep -c -- '--host mac' "$tmp/py-calls")"
@@ -292,13 +294,14 @@ expect "a second engine is reported (pid 777)" 777 "$(inkling_other_engine)"
 PGREP_ALL="888"; PGREP_OURS=""
 expect "a CLI/bench engine alone is reported" 888 "$(inkling_other_engine)"
 # the real pgrep pattern, taken from the script (not copied): executable basename only; not the keepalive, not a
-# path that merely contains inkling. Loosening it in the script to a bare `inkling` fails the spare cases below.
+# path that merely contains phlegethon. Loosening it in the script to a bare `phlegethon` fails the spare cases below.
 eng="$INKLING_ENGINE_PAT"
 expect "the engine pattern is read from the script (not empty)" 1 "$([ -n "$eng" ] && echo 1 || echo 0)"
-for line in "/x/target/release/inkling serve-openai --port 8086" "inkling run" "/x/inkling"; do
+for line in "/x/target/release/phlegethon serve-openai --port 8086" "phlegethon run" "/x/phlegethon"; do
   expect "engine regex matches [$line]" 1 "$(m "$eng" "$line")"
 done
-for line in "bash /Volumes/SanHell/git/qwen-coprocessor-stack/scripts/ops/keepalive-mac.sh" "vim /x/inkling" "/Volumes/SanHell/git/erisinky/target/release/cargo build" "/x/inkling-ikv serve-openai" "tail -f /x/erisinky-abc/inkling.log"; do
+expect "engine regex does not match the pre-rename binary [/x/inkling serve-openai]" 0 "$(m "$eng" "/x/inkling serve-openai --port 8086")"
+for line in "bash /Volumes/SanHell/git/qwen-coprocessor-stack/scripts/ops/keepalive-mac.sh" "vim /x/phlegethon" "/Volumes/SanHell/git/phlegethon/target/release/cargo build" "/x/inkling-ikv serve-openai" "tail -f /x/phlegethon-abc/phlegethon.log"; do
   expect "engine regex spares [$line]" 0 "$(m "$eng" "$line")"
 done
 expect "inkling_other_engine passes INKLING_ENGINE_PAT to pgrep, not a pattern of its own" 0 "$(sed -n '/^inkling_other_engine(){$/,/^}$/p' "$ka" | grep -c "pgrep -f '")"
@@ -309,7 +312,7 @@ reset() { rlog; REAPS=""; INKLING_PID=0; INKLING_DEADLINE=0; INKLING_REFUSED="";
           PGREP_ALL=""; PGREP_OURS=""; PROV_REASON=""; PROVENANCE_ENFORCE=1; rm -f "$STUB_OUT" "$LOGDIR/inkling-mac.log"; mkbin; mkgguf; }
 reset; start_inkling; wait "$INKLING_PID" 2>/dev/null
 expect "an intact slot spawns the stub binary" 1 "$([ -f "$STUB_OUT" ] && echo 1 || echo 0)"
-LAUNCHED="$RT/erisinky-$BINSHA12/inkling $(tr '\n' ' ' < "$STUB_OUT" | sed 's/ $//')"   # the argv start_inkling recorded, as ps shows it
+LAUNCHED="$RT/phlegethon-$BINSHA12/phlegethon $(tr '\n' ' ' < "$STUB_OUT" | sed 's/ $//')"   # the argv start_inkling recorded, as ps shows it
 has "the launch passes -m with the manifested GGUF" "-m
 $INKLING_GGUF" "$STUB_OUT"
 has "the launch passes --port 8086" "--port
@@ -329,7 +332,7 @@ INKLING_EFFORT=0.5; INKLING_NEXT_START=0; start_inkling; wait 2>/dev/null
 has "INKLING_EFFORT reaches --effort" "--effort
 0.5" "$STUB_OUT"; INKLING_EFFORT=0.9
 
-reset; printf 'X' | dd of="$RT/erisinky-$BINSHA12/inkling" bs=1 seek=20 count=1 conv=notrunc 2>/dev/null
+reset; printf 'X' | dd of="$RT/phlegethon-$BINSHA12/phlegethon" bs=1 seek=20 count=1 conv=notrunc 2>/dev/null
 start_inkling; start_inkling
 has "a tampered binary logs REFUSING" "REFUSING to launch inkling-mac" "$LOGF"
 expect "REFUSING is logged once per streak" 1 "$(grep -c REFUSING "$LOGF")"
@@ -338,7 +341,7 @@ expect "the same cause (a wrong-size GGUF) twice: one REFUSING line, though the 
 rm "$INKLING_GGUF"; start_inkling; start_inkling
 expect "a different cause with no good state in between: a new REFUSING line" 2 "$(grep -c REFUSING "$LOGF")"
 has "and it names the new cause" "missing $INKLING_GGUF" "$LOGF"
-reset; printf 'X' | dd of="$RT/erisinky-$BINSHA12/inkling" bs=1 seek=20 count=1 conv=notrunc 2>/dev/null
+reset; printf 'X' | dd of="$RT/phlegethon-$BINSHA12/phlegethon" bs=1 seek=20 count=1 conv=notrunc 2>/dev/null
 start_inkling
 expect "a tampered binary is not spawned" 0 "$([ -f "$STUB_OUT" ] && echo 1 || echo 0)"
 expect "a refusal reaps nothing" "" "$REAPS"
@@ -347,30 +350,30 @@ has "a wrong-size GGUF logs REFUSING" "REFUSING to launch inkling-mac" "$LOGF"
 expect "a wrong-size GGUF is not spawned" 0 "$([ -f "$STUB_OUT" ] && echo 1 || echo 0)"
 reset; rm "$INKLING_GGUF"; start_inkling
 has "a missing GGUF logs REFUSING" "REFUSING to launch inkling-mac" "$LOGF"
-reset; rm "$RT/erisinky-$BINSHA12/inkling"; start_inkling
+reset; rm "$RT/phlegethon-$BINSHA12/phlegethon"; start_inkling
 has "a missing binary logs REFUSING" "REFUSING to launch inkling-mac" "$LOGF"
-reset; INKLING_MANIFEST_ID="erisinky@unset"; start_inkling; rc=$?
+reset; INKLING_MANIFEST_ID="phlegethon@unset"; start_inkling; rc=$?
 has "a missing manifest entry logs REFUSING" "REFUSING to launch inkling-mac" "$LOGF"
-has "and names the id" "erisinky@unset" "$LOGF"
+has "and names the id" "phlegethon@unset" "$LOGF"
 expect "and start_inkling returns 0 (no crash, loop goes on)" 0 "$rc"
 expect "and nothing spawned" 0 "$([ -f "$STUB_OUT" ] && echo 1 || echo 0)"
-INKLING_MANIFEST_ID="erisinky@abcdef012345"
+INKLING_MANIFEST_ID="phlegethon@abcdef012345"
 
 # bypass: QWEN_PROVENANCE_ENFORCE=0 logs and launches
-reset; PROVENANCE_ENFORCE=0; printf 'X' | dd of="$RT/erisinky-$BINSHA12/inkling" bs=1 seek=20 count=1 conv=notrunc 2>/dev/null
+reset; PROVENANCE_ENFORCE=0; printf 'X' | dd of="$RT/phlegethon-$BINSHA12/phlegethon" bs=1 seek=20 count=1 conv=notrunc 2>/dev/null
 start_inkling; wait "$INKLING_PID" 2>/dev/null
 has "the bypass is logged" "PROVENANCE BYPASS (QWEN_PROVENANCE_ENFORCE=0)" "$LOGF"
 hasnt "the bypass does not log REFUSING" "REFUSING" "$LOGF"
 expect "the bypass launches the tampered binary" 1 "$([ -f "$STUB_OUT" ] && echo 1 || echo 0)"
-reset; PROVENANCE_ENFORCE=0; INKLING_MANIFEST_ID="erisinky@unset"; start_inkling
+reset; PROVENANCE_ENFORCE=0; INKLING_MANIFEST_ID="phlegethon@unset"; start_inkling
 has "the bypass still refuses when there is no binary to run" "REFUSING to launch inkling-mac" "$LOGF"
 expect "and spawns nothing" 0 "$([ -f "$STUB_OUT" ] && echo 1 || echo 0)"
 has "and the refusal says an unreadable manifest also needs INKLING_BIN set" "with an unreadable manifest it also needs INKLING_BIN set" "$LOGF"
-INKLING_MANIFEST_ID="erisinky@abcdef012345"
+INKLING_MANIFEST_ID="phlegethon@abcdef012345"
 
-# under the bypass an INKLING_BIN outside erisinky-<hex>/ is refused: INKLING_PAT could not see or reap that server
-reset; PROVENANCE_ENFORCE=0; INKLING_BIN="$tmp/elsewhere/inkling"; mkdir -p "$tmp/elsewhere"; cp "$tmp/stub-inkling" "$INKLING_BIN"; start_inkling; wait 2>/dev/null
-has "the bypass refuses a binary outside erisinky-<hex>/" "REFUSING to launch inkling-mac" "$LOGF"
+# under the bypass an INKLING_BIN outside phlegethon-<hex>/ is refused: INKLING_PAT could not see or reap that server
+reset; PROVENANCE_ENFORCE=0; INKLING_BIN="$tmp/elsewhere/phlegethon"; mkdir -p "$tmp/elsewhere"; cp "$tmp/stub-phlegethon" "$INKLING_BIN"; start_inkling; wait 2>/dev/null
+has "the bypass refuses a binary outside phlegethon-<hex>/" "REFUSING to launch inkling-mac" "$LOGF"
 hasnt "and does not log a bypass" "PROVENANCE BYPASS" "$LOGF"
 expect "and spawns nothing" 0 "$([ -f "$STUB_OUT" ] && echo 1 || echo 0)"
 INKLING_BIN=""
@@ -380,25 +383,25 @@ INKLING_BIN=""
 keepPY=$PYTHON; PYTHON="$tmp/py-ip"; IP_MODE=fail
 for enf in 1 0; do
   reset; PROVENANCE_ENFORCE=$enf; start_inkling; wait 2>/dev/null
-  has "install-path failing (enforce=$enf) logs REFUSING" "REFUSING to launch inkling-mac — no install path for erisinky@abcdef012345" "$LOGF"
+  has "install-path failing (enforce=$enf) logs REFUSING" "REFUSING to launch inkling-mac — no install path for phlegethon@abcdef012345" "$LOGF"
   expect "install-path failing (enforce=$enf): nothing spawned" 0 "$([ -f "$STUB_OUT" ] && echo 1 || echo 0)"
   hasnt "install-path failing (enforce=$enf): no bypass is logged" "PROVENANCE BYPASS" "$LOGF"
 done
 IP_MODE=empty; reset; start_inkling; wait 2>/dev/null
-has "install-path printing nothing logs REFUSING" "REFUSING to launch inkling-mac — no install path for erisinky@abcdef012345" "$LOGF"
+has "install-path printing nothing logs REFUSING" "REFUSING to launch inkling-mac — no install path for phlegethon@abcdef012345" "$LOGF"
 expect "install-path printing nothing: nothing spawned" 0 "$([ -f "$STUB_OUT" ] && echo 1 || echo 0)"
 PYTHON=$keepPY
 
 # one engine at a time: refuse while any other inkling engine runs, bypass or not
 reset; PGREP_ALL="501 4242"; PGREP_OURS="501"; start_inkling
-has "another engine logs REFUSING" "REFUSING to launch inkling-mac — another inkling engine is running (pid 4242)" "$LOGF"
+has "another engine logs REFUSING" "REFUSING to launch inkling-mac — another phlegethon engine is running (pid 4242)" "$LOGF"
 expect "another engine: nothing spawned" 0 "$([ -f "$STUB_OUT" ] && echo 1 || echo 0)"
 expect "another engine: our own server is not reaped on a refusal" "" "$REAPS"
 reset; PROVENANCE_ENFORCE=0; PGREP_ALL="4242"; start_inkling
-has "the bypass does not lift the one-engine rule" "another inkling engine is running (pid 4242)" "$LOGF"
+has "the bypass does not lift the one-engine rule" "another phlegethon engine is running (pid 4242)" "$LOGF"
 expect "bypass + another engine: nothing spawned" 0 "$([ -f "$STUB_OUT" ] && echo 1 || echo 0)"
 reset; PGREP_ALL="4242"; start_inkling; start_inkling
-expect "the one-engine refusal is logged once per streak" 1 "$(grep -c 'another inkling engine' "$LOGF")"
+expect "the one-engine refusal is logged once per streak" 1 "$(grep -c 'another phlegethon engine' "$LOGF")"
 PGREP_ALL=""; start_inkling; wait 2>/dev/null
 expect "once the other engine is gone the slot spawns" 1 "$([ -f "$STUB_OUT" ] && echo 1 || echo 0)"
 
@@ -502,13 +505,13 @@ PSCALLS="$tmp/pscalls"; rm -f "$PSCALLS"
 ps()           { case "$*" in *lstart=*) printf '%s\n' "$PS_LSTART" ;; *) echo x >> "$PSCALLS"; printf '%s\n' "$PS_OUT" ;; esac; }
 lstart()       { date -j -f %s "$1" "+%a %b %e %H:%M:%S %Y"; }   # ps -o lstart= format for an epoch
 pscount()      { if [ -f "$PSCALLS" ]; then wc -l < "$PSCALLS" | tr -d ' '; else echo 0; fi; }
-good()         { PS_OUT="$RT/erisinky-$BINSHA12/inkling serve-openai -m $INKLING_GGUF -c 131072 --effort 0.9 --port 8086 --host 127.0.0.1"; PS_LSTART=$(lstart $((BIN_EPOCH + 500))); }
+good()         { PS_OUT="$RT/phlegethon-$BINSHA12/phlegethon serve-openai -m $INKLING_GGUF -c 131072 --effort 0.9 --port 8086 --host 127.0.0.1"; PS_LSTART=$(lstart $((BIN_EPOCH + 500))); }
 greset()       { INKLING_GATE_PID=0; INKLING_GATE_STATE=""; INKLING_GATE_T=0; INKLING_GATE_RETRY_AT=0; INKLING_GATE_STREAK=0
                  INKLING_GATE_ALERT=""; INKLING_GATE_ALERT_T=0; INKLING_FOREIGN_PID=0; INKLING_FOREIGN_T=0; INKLING_PID=0; INKLING_DEADLINE=0; PROVENANCE_ENFORCE=1
                  CALLS=""; rm -f "$PSCALLS"; rlog; mkbin; mkgguf; good; LISTENER=4711; ALIVE=1; PGREP_OUT=4711; HCODE=200; SECONDS=1000; FAKE_CTIME=$BIN_EPOCH; }
 FAKE_CTIME=$BIN_EPOCH
 stat()         { case "$*" in *"-f %c"*) printf '%s\n' "$FAKE_CTIME" ;; *) command stat "$@" ;; esac; }   # ctime cannot be set, so the test supplies it
-tamper()       { printf 'X' | dd of="$RT/erisinky-$BINSHA12/inkling" bs=1 seek=20 count=1 conv=notrunc 2>/dev/null; touch -t "$BIN_TOUCH" "$RT/erisinky-$BINSHA12/inkling"; }
+tamper()       { printf 'X' | dd of="$RT/phlegethon-$BINSHA12/phlegethon" bs=1 seek=20 count=1 conv=notrunc 2>/dev/null; touch -t "$BIN_TOUCH" "$RT/phlegethon-$BINSHA12/phlegethon"; }
 INKLING_OFF_FILE="$tmp/inkling-mac.off"; rm -f "$INKLING_OFF_FILE"
 SERVING=0; ALIVE=0
 mkbin; mkgguf
@@ -575,9 +578,9 @@ expect "a recognised listener that does not answer /health is not adopted" 0 "$I
 greset; HCODE=500; inkling_adopt
 expect "a recognised listener answering /health 500 is not adopted" 0 "$INKLING_PID"
 for code in 200 503; do
-  greset; PGREP_OUT=999; HCODE=$code; PS_OUT="/elsewhere/inkling serve-openai --port 8086"; inkling_adopt
+  greset; PGREP_OUT=999; HCODE=$code; PS_OUT="/elsewhere/phlegethon serve-openai --port 8086"; inkling_adopt
   expect "a listener INKLING_PAT does not recognise is not adopted (/health $code)" "0/0" "$INKLING_PID/$INKLING_DEADLINE"
-  has "and alerts, naming the pid and argv0 (/health $code)" "ALERT inkling-mac: foreign listener on :8086 (pid 4711, /elsewhere/inkling) is not gated" "$LOGF"
+  has "and alerts, naming the pid and argv0 (/health $code)" "ALERT inkling-mac: foreign listener on :8086 (pid 4711, /elsewhere/phlegethon) is not gated" "$LOGF"
   expect "and no gate state is recorded (/health $code)" "/0" "$INKLING_GATE_STATE/$INKLING_GATE_PID"
 done
 greset; PGREP_OUT=""; inkling_adopt
@@ -609,11 +612,11 @@ greset; inkling_tick; LISTENER=4712; PGREP_OUT=4712; SECONDS=$((SECONDS + 5)); i
 expect "a new pid is re-gated at once" 2 "$(pscount)"
 expect "and the pass is recorded for the new pid" "pass/4712" "$INKLING_GATE_STATE/$INKLING_GATE_PID"
 
-greset; PS_OUT="/Users/x/.qwen-coprocessor-stack/runtimes/erisinky-aaaaaaaaaaaa/inkling serve-openai -m $INKLING_GGUF -c 131072 --port 8086"
-chk_refuse "argv0 in another install dir" "not $RT/erisinky-$BINSHA12/inkling"
-greset; PS_OUT="$RT/erisinky-$BINSHA12/inkling serve-openai -m /Volumes/x/Other-Model.gguf -c 131072 --port 8086"
+greset; PS_OUT="/Users/x/.qwen-coprocessor-stack/runtimes/phlegethon-aaaaaaaaaaaa/phlegethon serve-openai -m $INKLING_GGUF -c 131072 --port 8086"
+chk_refuse "argv0 in another install dir" "not $RT/phlegethon-$BINSHA12/phlegethon"
+greset; PS_OUT="$RT/phlegethon-$BINSHA12/phlegethon serve-openai -m /Volumes/x/Other-Model.gguf -c 131072 --port 8086"
 chk_refuse "a different -m GGUF" "not $INKLING_GGUF"
-greset; PS_OUT="$RT/erisinky-$BINSHA12/inkling serve-openai -c 131072 --port 8086"
+greset; PS_OUT="$RT/phlegethon-$BINSHA12/phlegethon serve-openai -c 131072 --port 8086"
 chk_refuse "no -m at all" "found 0"
 greset; PS_OUT=""
 chk_refuse "an unreadable command line" "cannot read the command line"
@@ -621,17 +624,17 @@ greset; tamper
 chk_refuse "a tampered binary on disk" "sha256"
 greset; truncate -s $((GGUF_SIZE + 1)) "$INKLING_GGUF"
 chk_refuse "a wrong-size GGUF" "size"
-greset; INKLING_MANIFEST_ID="erisinky@unset"
-chk_refuse "an unknown manifest id" "erisinky@unset"
-INKLING_MANIFEST_ID="erisinky@abcdef012345"
-greset; PS_OUT="/elsewhere/inkling serve-openai -m $INKLING_GGUF"
+greset; INKLING_MANIFEST_ID="phlegethon@unset"
+chk_refuse "an unknown manifest id" "phlegethon@unset"
+INKLING_MANIFEST_ID="phlegethon@abcdef012345"
+greset; PS_OUT="/elsewhere/phlegethon serve-openai -m $INKLING_GGUF"
 inkling_adopt
 expect "startup adoption refuses a listener that fails the gate: no pid" 0 "$INKLING_PID"
 has "and alerts" "ALERT inkling-mac adopt gate: " "$LOGF"
 expect "and never signals it (no reap, no guard)" "" "$CALLS"
 
-# --- argv: the engine's parser takes -m and --model as aliases and the last one wins (erisinky src/main.rs:128) ---
-G="$INKLING_GGUF"; E="$RT/erisinky-$BINSHA12/inkling"; T="--port 8086 --host 127.0.0.1"
+# --- argv: the engine's parser takes -m and --model as aliases and the last one wins (phlegethon src/main.rs:128) ---
+G="$INKLING_GGUF"; E="$RT/phlegethon-$BINSHA12/phlegethon"; T="--port 8086 --host 127.0.0.1"
 argv_refused() {  # $1 = case name, $2 = argv after the executable, $3 = text the ALERT must carry
   greset; PS_OUT="$E $2"
   chk_refuse "$1" "$3"
@@ -693,7 +696,7 @@ greset; FAKE_CTIME="soon"
 chk_refuse "a non-numeric binary change time (fails closed)" "cannot read the change time"
 # cp -p and rsync -t keep the mtime of the build; the ctime is when this copy was made and cannot be set
 greset; PS_LSTART=$(lstart $((BIN_EPOCH + 500))); FAKE_CTIME=$((BIN_EPOCH + 5000))
-expect "the binary's mtime is older than the process start (the cp -p case)" 1 "$([ "$(command stat -f %m "$RT/erisinky-$BINSHA12/inkling")" -lt "$(date -j -f %s $((BIN_EPOCH + 500)) +%s)" ] && echo 1 || echo 0)"
+expect "the binary's mtime is older than the process start (the cp -p case)" 1 "$([ "$(command stat -f %m "$RT/phlegethon-$BINSHA12/phlegethon")" -lt "$(date -j -f %s $((BIN_EPOCH + 500)) +%s)" ] && echo 1 || echo 0)"
 chk_refuse "a ctime later than the process start, with an old mtime (cp -p, rsync -t)" "newer than"
 greset; PS_LSTART=$(lstart $((BIN_EPOCH + 500))); FAKE_CTIME=$((BIN_EPOCH + 500)); inkling_tick
 expect "a ctime equal to the process start second is accepted" "pass/4711" "$INKLING_GATE_STATE/$INKLING_GATE_PID"
@@ -705,7 +708,7 @@ greset; PS_LSTART="$(lstart $((BIN_EPOCH + 500))) trailing"
 chk_refuse "a start time with trailing text (fails closed)" "cannot parse the start time"
 
 # retry cadence: 60 s, then 300 s, one alert per cause and then hourly, silent in between
-greset; PS_OUT="/elsewhere/inkling serve-openai -m $INKLING_GGUF"; inkling_tick
+greset; PS_OUT="/elsewhere/phlegethon serve-openai -m $INKLING_GGUF"; inkling_tick
 expect "first failure: retry in 60 s" 1060 "$INKLING_GATE_RETRY_AT"
 SECONDS=1010; rlog; inkling_tick
 expect "inside the retry window: no new gate run (one ps call)" 1 "$(pscount)"
@@ -726,19 +729,19 @@ greset; tamper; inkling_tick; SECONDS=1061; inkling_tick
 expect "a tampered binary alerts once across two gate runs (the timestamp is not part of the cause)" 1 "$(grep -c 'ALERT inkling-mac adopt gate' "$LOGF")"
 expect "and the gate did run twice" 2 "$(pscount)"
 # recovery
-greset; PS_OUT="/elsewhere/inkling serve-openai -m $INKLING_GGUF"; inkling_tick
+greset; PS_OUT="/elsewhere/phlegethon serve-openai -m $INKLING_GGUF"; inkling_tick
 good; SECONDS=9000; rlog; inkling_tick
 expect "a fixed listener passes at the next gate run" "pass/4711" "$INKLING_GATE_STATE/$INKLING_GATE_PID"
 has "and the recovery is logged" "inkling-mac adopt gate now passes (pid 4711)" "$LOGF"
 # listener gone: state cleared, the tick manages :8086 again
-greset; PS_OUT="/elsewhere/inkling serve-openai -m $INKLING_GGUF"; inkling_tick; LISTENER=""; CALLS=""; SECONDS=1010; inkling_tick
+greset; PS_OUT="/elsewhere/phlegethon serve-openai -m $INKLING_GGUF"; inkling_tick; LISTENER=""; CALLS=""; SECONDS=1010; inkling_tick
 expect "the listener exits: refusal state cleared" "/0" "$INKLING_GATE_STATE/$INKLING_GATE_PID"
 expect "and the tick runs guard_single and ensure_mlx again" "|guard:$INKLING_PAT 8086 inkling-mac|ensure:8086 inkling-mac INKLING_PID INKLING_DEADLINE start_inkling 27 inkling_up" "$CALLS"
 # a listener INKLING_PAT does not recognise (gj36.3.9 S1): alerted at start and then hourly, never gated, never
 # reported UP, never signalled, and nothing is started beside it
-greset; PGREP_OUT=999; PS_OUT="/elsewhere/inkling serve-openai --port 8086"; CALLS=""; inkling_tick
+greset; PGREP_OUT=999; PS_OUT="/elsewhere/phlegethon serve-openai --port 8086"; CALLS=""; inkling_tick
 expect "a foreign listener: the tick runs no guard_single, ensure_mlx or reap (not UP, not killed, no spawn)" "" "$CALLS"
-has "a foreign listener: ALERT with pid and argv0" "ALERT inkling-mac: foreign listener on :8086 (pid 4711, /elsewhere/inkling) is not gated" "$LOGF"
+has "a foreign listener: ALERT with pid and argv0" "ALERT inkling-mac: foreign listener on :8086 (pid 4711, /elsewhere/phlegethon) is not gated" "$LOGF"
 expect "a foreign listener: the gate did not run (no gate state)" "/0" "$INKLING_GATE_STATE/$INKLING_GATE_PID"
 SECONDS=1010; rlog; inkling_tick
 expect "the same foreign listener is not alerted again within the hour" 0 "$(wc -l < "$LOGF" | tr -d ' ')"
@@ -750,10 +753,10 @@ LISTENER=""; CALLS=""; SECONDS=4620; inkling_tick
 expect "the foreign listener exits: the tick manages :8086 again" "|guard:$INKLING_PAT 8086 inkling-mac|ensure:8086 inkling-mac INKLING_PID INKLING_DEADLINE start_inkling 27 inkling_up" "$CALLS"
 LISTENER=4712; PGREP_OUT=999; rlog; inkling_tick   # the same pid, back within the hour
 has "a foreign listener that goes away and comes back (same pid, inside the hour) is alerted again" "(pid 4712," "$LOGF"
-greset; PGREP_OUT=999; PS_OUT="/elsewhere/inkling serve-openai --port 8086"; inkling_adopt; SECONDS=1005; rlog; inkling_tick
+greset; PGREP_OUT=999; PS_OUT="/elsewhere/phlegethon serve-openai --port 8086"; inkling_adopt; SECONDS=1005; rlog; inkling_tick
 expect "the start-up alert is not repeated by the first tick" 0 "$(wc -l < "$LOGF" | tr -d ' ')"
 # a refused server is not reaped by the shutdown trap; a gated one is
-greset; PS_OUT="/elsewhere/inkling serve-openai -m $INKLING_GGUF"; inkling_tick; CALLS=""; inkling_shutdown
+greset; PS_OUT="/elsewhere/phlegethon serve-openai -m $INKLING_GGUF"; inkling_tick; CALLS=""; inkling_shutdown
 expect "shutdown does not reap a server the gate refused" "" "$CALLS"
 greset; inkling_tick; CALLS=""; inkling_shutdown
 expect "shutdown reaps a gated server by INKLING_PAT" "|reap:$INKLING_PAT inkling-mac" "$CALLS"
@@ -791,21 +794,21 @@ start_inkling; inkling_tick; start_inkling
 expect "slot-only block: one REFUSING line across start, tick, start (the tick does not clear it)" 1 "$(grep -c "REFUSING to launch inkling-mac" "$LOGF")"
 CODER_ENABLED=0
 # a foreign listener is still the foreign-listener case, not the exclusion one
-greset; CODER_UP=1; PGREP_OUT=999; PS_OUT="/elsewhere/inkling serve-openai --port 8086"; CALLS=""; inkling_tick
+greset; CODER_UP=1; PGREP_OUT=999; PS_OUT="/elsewhere/phlegethon serve-openai --port 8086"; CALLS=""; inkling_tick
 has "a foreign listener beside coder-mac is alerted as foreign" "ALERT inkling-mac: foreign listener on :8086" "$LOGF"
 hasnt "and not as the exclusion" "REFUSING" "$LOGF"
 CODER_UP=0; INKLING_ENABLED=0
 
 # --- overrides are logged (I1) ------------------------------------------------------------------------------------
-(PROV_MANIFEST="$REPO_ROOT/models/MANIFEST.json"; INKLING_MANIFEST_ID="erisinky@unset"; INKLING_BIN=""; rlog; inkling_log_overrides)
+(PROV_MANIFEST="$REPO_ROOT/models/MANIFEST.json"; INKLING_MANIFEST_ID="phlegethon@unset"; INKLING_BIN=""; rlog; inkling_log_overrides)
 hasnt "no override line when nothing is overridden" "override:" "$LOGF"
-(INKLING_MANIFEST_ID="erisinky@unset"; INKLING_BIN=""; PROV_MANIFEST="/x/forged.json"; rlog; inkling_log_overrides)
+(INKLING_MANIFEST_ID="phlegethon@unset"; INKLING_BIN=""; PROV_MANIFEST="/x/forged.json"; rlog; inkling_log_overrides)
 has "PROV_MANIFEST from the environment is logged" "override: PROV_MANIFEST=/x/forged.json" "$LOGF"
-(PROV_MANIFEST="$REPO_ROOT/models/MANIFEST.json"; INKLING_BIN=""; INKLING_MANIFEST_ID="erisinky@abcdef012345"; rlog; inkling_log_overrides)
-has "INKLING_MANIFEST_ID from the environment is logged" "override: INKLING_MANIFEST_ID=erisinky@abcdef012345" "$LOGF"
-(PROV_MANIFEST="$REPO_ROOT/models/MANIFEST.json"; INKLING_MANIFEST_ID="erisinky@unset"; INKLING_BIN="/x/erisinky-abc/inkling"; rlog; inkling_log_overrides)
-has "INKLING_BIN from the environment is logged" "override: INKLING_BIN=/x/erisinky-abc/inkling" "$LOGF"
-expect "each override gets its own line" 3 "$( (PROV_MANIFEST=/m.json; INKLING_MANIFEST_ID=erisinky@a; INKLING_BIN=/b; rlog; inkling_log_overrides; grep -c 'override:' "$LOGF") )"
+(PROV_MANIFEST="$REPO_ROOT/models/MANIFEST.json"; INKLING_BIN=""; INKLING_MANIFEST_ID="phlegethon@abcdef012345"; rlog; inkling_log_overrides)
+has "INKLING_MANIFEST_ID from the environment is logged" "override: INKLING_MANIFEST_ID=phlegethon@abcdef012345" "$LOGF"
+(PROV_MANIFEST="$REPO_ROOT/models/MANIFEST.json"; INKLING_MANIFEST_ID="phlegethon@unset"; INKLING_BIN="/x/phlegethon-abc/phlegethon"; rlog; inkling_log_overrides)
+has "INKLING_BIN from the environment is logged" "override: INKLING_BIN=/x/phlegethon-abc/phlegethon" "$LOGF"
+expect "each override gets its own line" 3 "$( (PROV_MANIFEST=/m.json; INKLING_MANIFEST_ID=phlegethon@a; INKLING_BIN=/b; rlog; inkling_log_overrides; grep -c 'override:' "$LOGF") )"
 expect "inkling_log_overrides is called once, at start" 1 "$(grep -c '^inkling_log_overrides$' "$ka")"
 
 # --- QWEN_PROV_PY_TIMEOUT of 0 or a non-number falls back to the default bound (S3) ---------------------------------------
@@ -894,7 +897,7 @@ CODER_ENABLED=0; INKLING_ENABLED=0
 # --- TCC fail-fast (RDR-017 close-critique S6) ---------------------------------------------------------------------------
 # A new binary path without Full Disk Access hangs before it opens the GGUF. The watch kills that pid, alerts, notifies and
 # backs the path off. The engines here are real processes (a stub that never opens the GGUF, one that holds it open, one
-# that maps it and closes the fd, as erisinky's gguf.rs does); lsof is the real one. Only the listener probe, the
+# that maps it and closes the fd, as phlegethon's gguf.rs does); lsof is the real one. Only the listener probe, the
 # notification and the reap are stubs. Nothing signals a pid this section did not start.
 unset -f ps stat lsof pgrep uph curl wedged 2>/dev/null
 LISTENER=""; lsof() { [ -z "${LISTENER:-}" ] || echo "$LISTENER"; }   # the :8086 listener probe only; the watch's per-pid lsof is the real binary
@@ -914,11 +917,11 @@ cat > "$tmp/stub-map" <<'EOF'
 exec python3 -c 'import mmap,sys,time
 f=open(sys.argv[1],"rb"); m=mmap.mmap(f.fileno(),0,access=mmap.ACCESS_READ); f.close(); time.sleep(300)' "$3"
 EOF
-XB="$RT/erisinky-0123456789ab/inkling"
+XB="$RT/phlegethon-0123456789ab/phlegethon"
 TCC_PIDS=""
 # tcc_spawn <stub> <seconds until the first-open deadline>: a real engine process, armed as start_inkling arms it
 tcc_spawn() {
-  mkdir -p "$RT/erisinky-0123456789ab"; cp "$tmp/$1" "$XB"; chmod +x "$XB"
+  mkdir -p "$RT/phlegethon-0123456789ab"; cp "$tmp/$1" "$XB"; chmod +x "$XB"
   "$XB" serve-openai -m "$INKLING_GGUF" -c 131072 --effort 0.9 --port 8086 --host 127.0.0.1 >/dev/null 2>&1 & INKLING_PID=$!
   TCC_PIDS="$TCC_PIDS $INKLING_PID"
   INKLING_SPAWN_EXE="$XB"; INKLING_FIRST_OPEN_BY=$(( $(date +%s) + $2 )); INKLING_DEADLINE=$(( $(date +%s) + 900 ))
@@ -968,7 +971,7 @@ inkling_tcc_watch
 expect "a listener on :8086 ends the watch without a kill" "1/0/|0" "$(alive $p)/$INKLING_FIRST_OPEN_BY/$NOTES|$(grep -c ALERT "$LOGF")"
 tcc_cleanup
 
-tcc_spawn stub-hang -1; p=$INKLING_PID; INKLING_SPAWN_EXE="/nonexistent/erisinky-ffffffffffff/inkling"
+tcc_spawn stub-hang -1; p=$INKLING_PID; INKLING_SPAWN_EXE="/nonexistent/phlegethon-ffffffffffff/phlegethon"
 inkling_tcc_watch
 expect "a pid that is not the engine this slot spawned (recycled) is not signalled" "1/0/|0" "$(alive $p)/$INKLING_FIRST_OPEN_BY/$NOTES|$(grep -c ALERT "$LOGF")"
 tcc_cleanup
@@ -1051,7 +1054,7 @@ expect "a pid that was never this engine is not signalled at all" "1/1" "$(alive
 kill -9 "$dp" 2>/dev/null; wait "$dp" 2>/dev/null
 
 # touch then rm inkling-mac.off lifts a TCC block (the "retry now" gesture, once Full Disk Access is granted)
-INKLING_EXE_REAL="$RT/erisinky-$BINSHA12/inkling"
+INKLING_EXE_REAL="$RT/phlegethon-$BINSHA12/phlegethon"
 reset; INKLING_OFF_SEEN=0; INKLING_TCC_EXE="$INKLING_EXE_REAL"; INKLING_TCC_T=$SECONDS; rm -f "$INKLING_OFF_FILE"; LISTENER=""
 inkling_tick
 expect "a tick with no off-file ever seen keeps the block" "$INKLING_EXE_REAL" "$INKLING_TCC_EXE"
@@ -1075,14 +1078,14 @@ INKLING_TCC_EXE=""; INKLING_TCC_T=0
 reset
 start_inkling; wait "$INKLING_PID" 2>/dev/null
 expect "a spawn arms the first-open deadline (now + INKLING_FIRST_OPEN_S)" 1 "$([ "$INKLING_FIRST_OPEN_BY" -ge $(( $(date +%s) + 85 )) ] && [ "$INKLING_FIRST_OPEN_BY" -le $(( $(date +%s) + 91 )) ] && echo 1 || echo 0)"
-expect "a spawn records the binary it ran" "$RT/erisinky-$BINSHA12/inkling" "$INKLING_SPAWN_EXE"
+expect "a spawn records the binary it ran" "$RT/phlegethon-$BINSHA12/phlegethon" "$INKLING_SPAWN_EXE"
 reset; INKLING_FIRST_OPEN_S=0; start_inkling; wait "$INKLING_PID" 2>/dev/null
 expect "INKLING_FIRST_OPEN_S=0 disables the check (not armed)" 0 "$INKLING_FIRST_OPEN_BY"
 reset; INKLING_FIRST_OPEN_S=abc; start_inkling; wait "$INKLING_PID" 2>/dev/null
 expect "a non-number falls back to 90 s" "90/1" "$INKLING_FIRST_OPEN_S/$([ "$INKLING_FIRST_OPEN_BY" -gt 0 ] && echo 1 || echo 0)"
 INKLING_FIRST_OPEN_S=90
 
-INKLING_EXE_REAL="$RT/erisinky-$BINSHA12/inkling"
+INKLING_EXE_REAL="$RT/phlegethon-$BINSHA12/phlegethon"
 reset; INKLING_TCC_EXE="$INKLING_EXE_REAL"; INKLING_TCC_T=$SECONDS
 start_inkling; start_inkling; start_inkling
 expect "a path killed as TCC-blocked is not respawned (no tight loop)" 0 "$([ -f "$STUB_OUT" ] && echo 1 || echo 0)"
@@ -1090,7 +1093,7 @@ has "the refusal says to grant Full Disk Access to that binary" "grant Full Disk
 has "the refusal names the path" "REFUSING to launch inkling-mac — $INKLING_EXE_REAL was killed for not opening the GGUF" "$LOGF"
 expect "the refusal is logged once per streak" 1 "$(grep -c REFUSING "$LOGF")"
 expect "nothing was reaped or spawned while backed off" "" "$REAPS"
-INKLING_NEXT_START=0; INKLING_TCC_EXE="/Users/x/.qwen-coprocessor-stack/runtimes/erisinky-aaaaaaaaaaaa/inkling"
+INKLING_NEXT_START=0; INKLING_TCC_EXE="/Users/x/.qwen-coprocessor-stack/runtimes/phlegethon-aaaaaaaaaaaa/phlegethon"
 start_inkling; wait "$INKLING_PID" 2>/dev/null
 expect "a new binary path is spawned at once" 1 "$([ -f "$STUB_OUT" ] && echo 1 || echo 0)"
 reset; INKLING_TCC_EXE="$INKLING_EXE_REAL"; INKLING_TCC_T=$((SECONDS - 3601))

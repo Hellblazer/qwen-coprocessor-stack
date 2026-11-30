@@ -4,7 +4,7 @@
 #   - vision-mac  (:8083, Qwen2.5-VL-7B  via mlx_vlm)  — MLX, mlx-venv
 #   - reason-mac  (:8084, Qwen3.6-35B-A3B via mlx_lm)  — MLX, mlx-venv (off by default)
 #   - coder-mac   (:8085, Qwen3-Coder-Next 4-bit via mlx_lm) — MLX, mlx-venv, ~45 GB resident
-#   - inkling-mac (:8086, Inkling-2-Mini Q4_K_M via erisinky `inkling serve-openai`) — OFF by default (RDR-017)
+#   - inkling-mac (:8086, Inkling-2-Mini Q4_K_M via `phlegethon serve-openai`) — OFF by default (RDR-017)
 #     coder-mac and inkling-mac are mutually exclusive (RDR-017 G2f: they do not fit in memory together); see coder_blocks_inkling.
 #   - embed-local (:8081, bge-m3)                      — llama.cpp, via start-embed-server.sh
 #   - rerank-local(:8082, bge-reranker-v2-m3)          — llama.cpp, via start-rerank-server.sh
@@ -42,18 +42,18 @@ CODER_MIN_FREE_GB="${CODER_MIN_FREE_GB:-50}"    # MIN_FREE_GB is sized for the 4
 CODER_PAT='mlx_lm\.server.*--port 8085( |$)'
 REASON_PAT='mlx_lm\.server.*--port 8084( |$)'  # port-specific and end-anchored: both are mlx_lm.server, a bare pattern makes each reap the other, and an open-ended one takes a bench on :80850 too
 VISION_PAT='mlx_vlm\.server.*--port 8083( |$)'  # same reason: a bare mlx_vlm.server pattern reaped any second mlx_vlm.server (a bench, a trial model) as a vision-mac duplicate
-# inkling-mac (RDR-017 P2, bead gj36.3.7): Inkling-2-Mini Q4_K_M served by the self-built erisinky
-# engine (`inkling serve-openai`), one engine at a time. OFF by default: INKLING_ENABLED=1 in the plist's
-# environment turns it on, and only after INKLING_MANIFEST_ID names a verified erisinky@<commit12> entry
+# inkling-mac (RDR-017 P2, bead gj36.3.7): Inkling-2-Mini Q4_K_M served by the self-built phlegethon
+# engine (`phlegethon serve-openai`), one engine at a time. OFF by default: INKLING_ENABLED=1 in the plist's
+# environment turns it on, and only after INKLING_MANIFEST_ID names a verified phlegethon@<commit12> entry
 # in models/MANIFEST.json (the default id matches none, so an enabled slot refuses and logs REFUSING).
-# The binary is served from its install copy runtimes/erisinky-<binsha12>/inkling (the hash of the binary,
+# The binary is served from its install copy runtimes/phlegethon-<binsha12>/phlegethon (the hash of the binary,
 # not the commit), which INKLING_PAT keys on; an INKLING_BIN override must live in such a directory under
-# INKLING_RUNTIMES_DIR too (an erisinky-<hex> directory anywhere else is not this slot's server and is never reaped).
+# INKLING_RUNTIMES_DIR too (a phlegethon-<hex> directory anywhere else is not this slot's server and is never reaped).
 INKLING_ENABLED="${INKLING_ENABLED:-0}"
 INKLING_OFF_FILE="$HOME/.qwen-coprocessor-stack/inkling-mac.off"  # touch = stop and hold inkling-mac down within one tick; rm = start it again
 INKLING_EFFORT="${INKLING_EFFORT:-0.9}"
 INKLING_MIN_FREE_GB="${INKLING_MIN_FREE_GB:-27}"  # 16.3 weights + 4 parked-context cap + 1.6 prefill scratch + 4 KV at 128K + 0.49 live checkpoints = 26.4, rounded up (gj36.3.1 reviews)
-INKLING_MANIFEST_ID="${INKLING_MANIFEST_ID:-erisinky@unset}"
+INKLING_MANIFEST_ID="${INKLING_MANIFEST_ID:-phlegethon@unset}"
 INKLING_BIN="${INKLING_BIN:-}"   # empty = the install path of INKLING_MANIFEST_ID, derived from the manifest at each gate
 INKLING_RUNTIMES_DIR="$HOME/.qwen-coprocessor-stack/runtimes"
 INKLING_GGUF_ID="inkling-2-mini-gguf@23c938b0"
@@ -65,8 +65,8 @@ INKLING_FIRST_OPEN_S="${INKLING_FIRST_OPEN_S:-90}"   # s after a spawn within wh
 INKLING_TCC_BACKOFF_S=3600  # s a binary path that was killed as TCC-blocked is not spawned again (a new path is spawned at once)
 INKLING_REGATE_EVERY=3600 # s a pass is reused for its pid; then re-gated. A refusal alerts again after the same time
 INKLING_RUNTIMES_RE=$(printf '%s' "$INKLING_RUNTIMES_DIR" | sed 's/[][\.*^$+?(){}|]/\\&/g')   # the runtimes dir as a literal in an ERE (a dot in $HOME must not match any character)
-INKLING_PAT="^${INKLING_RUNTIMES_RE}/erisinky-[0-9a-f]+/inkling serve-openai .*--port 8086( |\$)"  # an install dir (hex) directly under the runtimes dir, argv0 first, port 8086 only, end-anchored: spares :80861, :8085, a build tree's or a checkout's binary and an erisinky-<hex> dir elsewhere (dogv S6, bead 41t3)
-INKLING_ENGINE_PAT='^([^ ]*/)?inkling( |$)'  # any inkling engine process, by executable basename: the one-engine-at-a-time check (inkling_other_engine)
+INKLING_PAT="^${INKLING_RUNTIMES_RE}/phlegethon-[0-9a-f]+/phlegethon serve-openai .*--port 8086( |\$)"  # an install dir (hex) directly under the runtimes dir, argv0 first, port 8086 only, end-anchored: spares :80861, :8085, a build tree's or a checkout's binary and a phlegethon-<hex> dir elsewhere (dogv S6, bead 41t3)
+INKLING_ENGINE_PAT='^([^ ]*/)?phlegethon( |$)'  # any phlegethon engine process, by executable basename: the one-engine-at-a-time check (inkling_other_engine)
 PROBE_FAILS_MAX="${PROBE_FAILS_MAX:-3}"   # failed probes in a row before a server that still holds its port is reaped
 PROV="$REPO_ROOT/scripts/ops/provenance/provenance.py"
 PROV_MANIFEST="${PROV_MANIFEST:-$REPO_ROOT/models/MANIFEST.json}"   # inkling's gate passes it to provenance.py (a test points it at a temp manifest)
@@ -346,7 +346,7 @@ inkling_prov_timeout(){
   PROV_REASON="$1 timed out after $(inkling_py_timeout)s — $PYTHON is probably blocked by macOS TCC (grant Full Disk Access to Homebrew's Python.app; see CLAUDE.md Mac/MLX TCC note)"
 }
 # Sets INKLING_EXE: INKLING_BIN, or the install path of INKLING_MANIFEST_ID, which is
-# runtimes/erisinky-<first 12 hex of the binary's sha256>/inkling. The formula lives in provenance.py only
+# runtimes/phlegethon-<first 12 hex of the binary's sha256>/phlegethon. The formula lives in provenance.py only
 # (install-path, which uses self_built_install_dir_name); this asks it, under the same bound as the gate (bead zteb).
 inkling_resolve_bin(){
   local out rc
@@ -362,10 +362,10 @@ inkling_resolve_bin(){
   fi
   INKLING_EXE="$out"
 }
-# The install path must be $INKLING_RUNTIMES_DIR/erisinky-<hex>/inkling, the shape INKLING_PAT keys on: a server
+# The install path must be $INKLING_RUNTIMES_DIR/phlegethon-<hex>/phlegethon, the shape INKLING_PAT keys on: a server
 # started from anywhere else could be neither seen nor reaped by this script.
 inkling_exe_shape_ok(){
-  printf '%s' "$INKLING_EXE" | grep -Eq "^${INKLING_RUNTIMES_RE}/erisinky-[0-9a-f]+/inkling\$"
+  printf '%s' "$INKLING_EXE" | grep -Eq "^${INKLING_RUNTIMES_RE}/phlegethon-[0-9a-f]+/phlegethon\$"
 }
 # RDR-016 gate for inkling-mac: the binary is a file of INKLING_MANIFEST_ID and hashes to its manifested
 # sha256 (small, so it is hashed at every spawn); the GGUF is a file of INKLING_GGUF_ID at its manifested
@@ -375,7 +375,7 @@ inkling_prov_ok(){
   PROV_REASON=""
   inkling_resolve_bin || return 1
   inkling_exe_shape_ok \
-    || { PROV_REASON="$INKLING_EXE is not under an erisinky-<hex>/ install directory in $INKLING_RUNTIMES_DIR (INKLING_PAT could not see the server)"; return 1; }
+    || { PROV_REASON="$INKLING_EXE is not under a phlegethon-<hex>/ install directory in $INKLING_RUNTIMES_DIR (INKLING_PAT could not see the server)"; return 1; }
   [ -f "$INKLING_EXE" ] || { PROV_REASON="missing $INKLING_EXE"; return 1; }
   py_bounded "$PROV" check-path "$INKLING_EXE" --manifest "$PROV_MANIFEST" --host mac --id "$INKLING_MANIFEST_ID" --verify-sha256 \
     >/dev/null 2>"$LOGDIR/inkling-mac-prov.err"
@@ -393,9 +393,9 @@ inkling_prov_ok(){
   n=$((n+1))
   [ "$n" -eq 2 ] || { PROV_REASON="$n of 2 inkling-mac files checked"; return 1; }
 }
-# One engine at a time: the pid of the first `inkling` engine process that is not this slot's server,
-# or nothing. Matches the executable (the first word of the command line ends in /inkling), so it spares
-# this script, an editor with the path open and the erisinky checkout; a CLI run or a bench does match.
+# One engine at a time: the pid of the first `phlegethon` engine process that is not this slot's server,
+# or nothing. Matches the executable (the first word of the command line ends in /phlegethon), so it spares
+# this script, an editor with the path open and the phlegethon checkout; a CLI run or a bench does match.
 inkling_other_engine(){
   local all ours p
   all=$(pgrep -f "$INKLING_ENGINE_PAT" 2>/dev/null) || return 0
@@ -451,7 +451,7 @@ start_inkling(){
       if [ -x "$INKLING_EXE" ] && [ -f "$INKLING_GGUF" ] && inkling_exe_shape_ok; then
         log "PROVENANCE BYPASS (QWEN_PROVENANCE_ENFORCE=0): $PROV_REASON — launching inkling-mac anyway"
       else
-        inkling_refuse gate "$PROV_REASON (QWEN_PROVENANCE_ENFORCE=0 cannot launch what is not there, or a server INKLING_PAT could not see or reap; with an unreadable manifest it also needs INKLING_BIN set to a $INKLING_RUNTIMES_DIR/erisinky-<hex>/inkling path)"; return 0
+        inkling_refuse gate "$PROV_REASON (QWEN_PROVENANCE_ENFORCE=0 cannot launch what is not there, or a server INKLING_PAT could not see or reap; with an unreadable manifest it also needs INKLING_BIN set to a $INKLING_RUNTIMES_DIR/phlegethon-<hex>/phlegethon path)"; return 0
       fi
     else
       inkling_refuse gate "$PROV_REASON (fix the manifest: /qwen-stack:provenance; or QWEN_PROVENANCE_ENFORCE=0 to bypass, logged)"; return 0
@@ -459,10 +459,10 @@ start_inkling(){
   fi
   other=$(inkling_other_engine)
   if [ -n "$other" ]; then
-    inkling_refuse engine "another inkling engine is running (pid $other)"; return 0
+    inkling_refuse engine "another phlegethon engine is running (pid $other)"; return 0
   fi
   # A binary path that was killed as TCC-blocked is not spawned again until an hour has passed or the path changes
-  # (a new erisinky-<hex> install dir): respawning it would hang the same way and stall vision-mac behind it.
+  # (a new phlegethon-<hex> install dir): respawning it would hang the same way and stall vision-mac behind it.
   if [ "$INKLING_TCC_EXE" = "$INKLING_EXE" ] && [ $((SECONDS - INKLING_TCC_T)) -lt "$INKLING_TCC_BACKOFF_S" ]; then
     inkling_refuse tcc "$INKLING_EXE was killed for not opening the GGUF within ${INKLING_FIRST_OPEN_S}s (a macOS TCC block): grant Full Disk Access to that binary; it is tried again after $((INKLING_TCC_BACKOFF_S / 60)) min, or at once under a new install path"; return 0
   fi
@@ -485,9 +485,9 @@ start_inkling(){
   return 0
 }
 # --- TCC fail-fast (RDR-017 close-critique S6) -------------------------------------------------------------------------
-# A new unsigned erisinky binary path needs macOS Full Disk Access before its first launchd spawn. Without it the
+# A new unsigned phlegethon binary path needs macOS Full Disk Access before its first launchd spawn. Without it the
 # engine hangs silently before it reads the GGUF on /Volumes/SanHell (47 min on 2026-11-29, ~20 min on
-# runtimes/erisinky-aacedf738229/inkling), and vision-mac, which reads the same volume, stalls behind it. The load
+# runtimes/erisinky-aacedf738229/inkling, before the rename to phlegethon), and vision-mac, which reads the same volume, stalls behind it. The load
 # budget (900 s) cannot tell that from a slow load; the first-open window can: an engine that is reading the model has
 # the GGUF open (an fd, or the mapping gguf.rs keeps after it closes the fd) within seconds of the spawn.
 # inkling_has_gguf_open <pid>: 0 = open, 1 = not open, 2 = unknown (lsof gave nothing for the pid, or timed out).
@@ -553,7 +553,7 @@ inkling_tcc_watch(){
        INKLING_PID=0; INKLING_DEADLINE=0; INKLING_FIRST_OPEN_BY=0; return 0 ;;
   esac
   log "ALERT inkling-mac: pid $pid ($INKLING_SPAWN_EXE) has not opened $INKLING_GGUF ${INKLING_FIRST_OPEN_S}s after the spawn and is not listening — a macOS TCC block. Killed that pid. Grant Full Disk Access to $INKLING_SPAWN_EXE (System Settings > Privacy & Security > Full Disk Access); it is tried again after $((INKLING_TCC_BACKOFF_S / 60)) min or under a new path. vision-mac reads the same volume and stalls while this hangs"
-  notify_sam inkling_tcc "inkling-mac was killed: grant Full Disk Access to the new erisinky binary (see the keepalive log)"
+  notify_sam inkling_tcc "inkling-mac was killed: grant Full Disk Access to the new phlegethon binary (see the keepalive log)"
   INKLING_TCC_EXE="$INKLING_SPAWN_EXE"; INKLING_TCC_T=$SECONDS
   INKLING_PID=0; INKLING_DEADLINE=0; INKLING_FIRST_OPEN_BY=0
 }
@@ -565,7 +565,7 @@ inkling_health_code(){
 # replace the gate's inputs, so each one that differs from the shipped default is named at start.
 inkling_log_overrides(){
   [ "$PROV_MANIFEST" = "$REPO_ROOT/models/MANIFEST.json" ] || log "override: PROV_MANIFEST=$PROV_MANIFEST (the inkling-mac gate reads this manifest, not the repo's)"
-  [ "$INKLING_MANIFEST_ID" = "erisinky@unset" ] || log "override: INKLING_MANIFEST_ID=$INKLING_MANIFEST_ID"
+  [ "$INKLING_MANIFEST_ID" = "phlegethon@unset" ] || log "override: INKLING_MANIFEST_ID=$INKLING_MANIFEST_ID"
   [ -z "$INKLING_BIN" ] || log "override: INKLING_BIN=$INKLING_BIN (not derived from the manifest)"
 }
 # inkling_realpath: the directory part resolved with pwd -P, the file name kept (the gate refuses a symlinked binary).
@@ -574,7 +574,7 @@ inkling_realpath(){
   d=$(cd "$(dirname "$1")" 2>/dev/null && pwd -P) || return 1
   printf '%s/%s' "$d" "$(basename "$1")"
 }
-# inkling_argv_ok <command line>: does the engine's own parser (erisinky src/main.rs parse_from) read this
+# inkling_argv_ok <command line>: does the engine's own parser (phlegethon src/main.rs parse_from) read this
 # command line as the manifested server? Sets PROV_REASON. The parser takes -m and --model as aliases, the last
 # one wins, and a flag always takes the next word as its value, so the line is tokenised on spaces (a path with a
 # space is refused) and accepted only if it holds nothing but this slot's own flags: exactly one model flag whose

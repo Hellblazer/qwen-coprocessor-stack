@@ -564,7 +564,7 @@ class RunRow:
     verify_stdout: str | None = None
     # Wall-clock window of the dispatch, epoch milliseconds (RDR-017 P3, bead
     # gj36.4.2). The serve-openai request log has no session id; its lines carry
-    # `ts`, and scripts/erisinky/battery_metrics.py ties a line to the row whose
+    # `ts`, and scripts/phlegethon/battery_metrics.py ties a line to the row whose
     # window holds it. Verify time is outside the window. None only for a row built
     # by hand.
     started_at_ms: int | None = None

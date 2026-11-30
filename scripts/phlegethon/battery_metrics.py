@@ -3,7 +3,7 @@
 """Per-dispatch metrics for the RDR-017 P3 battery (bead gj36.4.1).
 
 Joins a battery result JSON (``extensions/qwen-toolkit/battery/run_battery.py``)
-with the ``inkling serve-openai`` stderr log, and summarizes the two effort arms
+with the ``phlegethon serve-openai`` stderr log, and summarizes the two effort arms
 for the gates G3a, G3b, G3c and the pooling rule. Stdlib only.
 
     battery_metrics.py extract BATTERY.json SERVE.log --arm A --effort 0.9 [--out A.metrics.json]
@@ -69,10 +69,10 @@ excerpt) is an error; a late request must never join the wrong dispatch.
 ``server_runs`` lists the runs that served the arm and the ``effort`` each
 ``listening`` line states.
 
-## Log format (erisinky ``src/openai/reqlog.rs``, Hellblazer/erisinky 2349384)
+## Log format (phlegethon ``src/openai/reqlog.rs``, as Hellblazer/erisinky 2349384)
 
-One line per request on stderr, ``[inkling] <line>``, 19 or more ``key=value``
-fields; the build served since P3 (erisinky 9792189fa312) writes 19, in this
+One line per request on stderr, ``[phlegethon] <line>``, 19 or more ``key=value``
+fields; the build served since P3 (erisinky 9792189fa312, now Hellblazer/phlegethon) writes 19, in this
 order::
 
     ts req outcome status prompt_tokens prefilled_tokens committed lcp rollback
@@ -130,7 +130,7 @@ REQUEST_KEYS = (
 SERVED_OUTCOMES = frozenset({"ok", "cancelled", "error"})
 EARLY_OUTCOMES = frozenset({"cancelled", "skipped"})
 EVENT_KINDS = frozenset({"park", "swap", "evict", "park_skip"})
-LINE_PREFIX = "[inkling] "
+LINE_PREFIX = "[phlegethon] "  # the engine's stderr tag since the 2026-11 rename (it was `[inkling] `)
 LISTENING_MARK = "serve-openai listening"
 _EFFORT_RE = re.compile(r"\beffort\s+([0-9]*\.?[0-9]+)")
 

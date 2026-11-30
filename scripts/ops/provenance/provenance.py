@@ -442,9 +442,48 @@ def check_allowlist(owner: str, allowlist: dict[str, Any], allow_packager: bool)
 # Self-built runtimes (RDR-017 item 2, bead gj36.3.2). Identity strings, kept apart on purpose
 # (dogv S6): the manifest id and `build_info` name the COMMIT (commit12); the install directory
 # names the BINARY (binsha12). Neither is ever derived from the other.
-SELF_BUILT_NAME = "erisinky"
-SELF_BUILT_BINARY = "inkling"  # the install file name; P4 (inkling-ikv) will need its own
-SELF_BUILT_DIR_PREFIX = f"{SELF_BUILT_NAME}-"  # install dirs, and the path namespace only self-built entries may use
+class SelfBuiltProfile(NamedTuple):
+    """What differs between the source repos a self-built runtime may be built from.
+
+    The engine repo was renamed erisinky -> phlegethon (binary `inkling` -> `phlegethon`) in 2026-11. New
+    builds use the phlegethon profile; the published `erisinky@` entries keep verifying under a legacy
+    profile (the LEGACY-ERISINKY block below). The profile is chosen by the entry's `build.repo`, never by
+    its id, so an id cannot select a looser recipe.
+    """
+
+    name: str  # manifest id prefix (`<name>@<commit12>`), build_info prefix and install-dir prefix
+    binary: str  # the install file name
+    commit_env: str  # the env var the build bakes the commit in with (build_env's only key)
+    facts_key: str  # that value's key in build-facts.sh output
+    target_dir: str  # the pinned cargo --target-dir
+    worktree_remap: str  # the pinned --remap-path-prefix target for the worktree
+
+
+_PHLEGETHON_REPO = "Hellblazer/phlegethon"
+SELF_BUILT_PROFILES: dict[str, SelfBuiltProfile] = {
+    _PHLEGETHON_REPO: SelfBuiltProfile(
+        "phlegethon", "phlegethon", "PHLEGETHON_COMMIT", "phlegethon_commit", "/tmp/phlegethon-build/target", "/build/phlegethon"
+    ),
+}
+# LEGACY-ERISINKY (1 of 4 places in this file; grep LEGACY-ERISINKY, and see the commit that retires the
+# erisinky@ entries): the profile the published erisinky@ entries are checked against. Deleting this
+# statement removes the erisinky namespace, recipe and binary name from every check below at once.
+SELF_BUILT_PROFILES["Hellblazer/erisinky"] = SelfBuiltProfile(
+    "erisinky", "inkling", "ERISINKY_COMMIT", "erisinky_commit", "/tmp/erisinky-build/target", "/build/erisinky"
+)
+# Install dirs, and the path namespaces only self-built entries may use (every profile's name is reserved).
+SELF_BUILT_DIR_PREFIXES = tuple(f"{p.name}-" for p in SELF_BUILT_PROFILES.values())
+_CARGO_REMAP_TARGET = "/cargo"
+
+
+def self_built_profile(repo: Any) -> SelfBuiltProfile:
+    """The profile of `repo`. An unknown repo gets the phlegethon one; both callers refuse it first (allowlist)."""
+    return SELF_BUILT_PROFILES.get(repo) if isinstance(repo, str) and repo in SELF_BUILT_PROFILES else SELF_BUILT_PROFILES[_PHLEGETHON_REPO]
+
+
+def _entry_profile(entry: dict[str, Any]) -> SelfBuiltProfile:
+    build = entry.get("build")
+    return self_built_profile(build.get("repo") if isinstance(build, dict) else None)
 
 # The only keys a self-built entry may carry. Anything else is a pass-through field that another
 # code path (check-path's local_path match, overlay, lineage) could read as a vouching for something else.
@@ -454,11 +493,10 @@ _SB_ENTRY_KEYS = {
 # The pinned build recipe. These are decisions of RDR-017 Item 2, not defaults: a build that does
 # not match them is a different build and is refused, never recorded.
 SOURCE_BUILD_RUSTC = "1.95.0"
-SOURCE_BUILD_TARGET_DIR = "/tmp/erisinky-build/target"
-# RUSTFLAGS must carry exactly these remap targets (worktree, CARGO_HOME) and exactly this link arg:
-# a third remap or another link arg is refused, not recorded. Which host path each target replaced
-# (the FROM side) is not compared (dogv).
-SOURCE_BUILD_REQUIRED_REMAP_TARGETS = ("/build/erisinky", "/cargo")
+# (The pinned target dir and worktree remap target are per profile: SELF_BUILT_PROFILES.)
+# RUSTFLAGS must carry exactly two remap targets (the profile's worktree target, and CARGO_HOME's /cargo) and
+# exactly this link arg: a third remap or another link arg is refused, not recorded. Which host path each
+# target replaced (the FROM side) is not compared (dogv).
 SOURCE_BUILD_REQUIRED_LINK_ARG = "-Wl,-S"
 _SB_SOURCE_KEYS = {"host", "repo", "revision"}
 _SB_FILE_KEYS = {"path", "sha256", "size"}
@@ -481,13 +519,13 @@ def rustc_vV_versions(text: Any) -> tuple[Any, Any]:
 
 
 def self_built_build_info(entry: dict[str, Any]) -> str:
-    """`/props` build_info and the backend's expected_build: `erisinky-<commit12>`."""
-    return f"{SELF_BUILT_NAME}-{entry['build']['commit12']}"
+    """`/props` build_info and the backend's expected_build: `<name>-<commit12>` (erisinky- or phlegethon-)."""
+    return f"{_entry_profile(entry).name}-{entry['build']['commit12']}"
 
 
 def self_built_install_dir_name(entry: dict[str, Any]) -> str:
-    """Directory under ~/.qwen-coprocessor-stack/runtimes/: `erisinky-<binsha12>` (the binary's hash)."""
-    return f"{SELF_BUILT_DIR_PREFIX}{entry['files'][0]['sha256'][:12].lower()}"
+    """Directory under ~/.qwen-coprocessor-stack/runtimes/: `<name>-<binsha12>` (the binary's hash)."""
+    return f"{_entry_profile(entry).name}-{entry['files'][0]['sha256'][:12].lower()}"
 
 
 def check_self_built_entry(entry: dict[str, Any], allowlist: dict[str, Any]) -> None:
@@ -539,9 +577,21 @@ def check_self_built_entry(entry: dict[str, Any], allowlist: dict[str, Any]) -> 
             f"verified_on is {verified_on!r}; a self-built runtime is verified on mac only",
             "record verified_on as [\"mac\"]",
         )
+    repo = build.get("repo")
+    allowed = allowlist.get("source_repos")
+    if not isinstance(allowed, list) or not isinstance(repo, str) or repo not in allowed:
+        raise refuse(
+            f"build.repo {repo!r} is not in the allowlist source_repos {allowed!r}",
+            "add the repo to source_repos in scripts/ops/provenance/allowlist.json after review, "
+            "or use an already-allowlisted repo",
+        )
+    if repo not in SELF_BUILT_PROFILES:
+        raise refuse(f"build.repo {repo!r} has no self-built build profile", "add a SelfBuiltProfile for it before allowlisting it")
+    prof = SELF_BUILT_PROFILES[repo]
+    required_remaps = (prof.worktree_remap, _CARGO_REMAP_TARGET)
     env = build.get("build_env")
-    if not isinstance(env, dict) or set(env) != {"ERISINKY_COMMIT"}:
-        raise refuse("build_env must hold ERISINKY_COMMIT and nothing else", "record only the pinned commit")
+    if not isinstance(env, dict) or set(env) != {prof.commit_env}:
+        raise refuse(f"build_env must hold {prof.commit_env} and nothing else", "record only the pinned commit")
 
     # The pinned recipe, so a hand-edited entry cannot weaken what add-source-build refused to record.
     if build.get("link_args") != [SOURCE_BUILD_REQUIRED_LINK_ARG]:
@@ -549,15 +599,15 @@ def check_self_built_entry(entry: dict[str, Any], allowlist: dict[str, Any]) -> 
             f"build.link_args is {build.get('link_args')!r}, not [{SOURCE_BUILD_REQUIRED_LINK_ARG!r}]",
             "record a build made with exactly -C link-arg=" + SOURCE_BUILD_REQUIRED_LINK_ARG,
         )
-    if build.get("remap_targets") != sorted(SOURCE_BUILD_REQUIRED_REMAP_TARGETS):
+    if build.get("remap_targets") != sorted(required_remaps):
         raise refuse(
-            f"build.remap_targets is {build.get('remap_targets')!r}, not {sorted(SOURCE_BUILD_REQUIRED_REMAP_TARGETS)!r}",
+            f"build.remap_targets is {build.get('remap_targets')!r}, not {sorted(required_remaps)!r}",
             "record a build made with exactly the two pinned --remap-path-prefix targets",
         )
-    if build.get("target_dir") != SOURCE_BUILD_TARGET_DIR:
+    if build.get("target_dir") != prof.target_dir:
         raise refuse(
-            f"build.target_dir is {build.get('target_dir')!r}, not {SOURCE_BUILD_TARGET_DIR!r}",
-            f"record a build made with --target-dir {SOURCE_BUILD_TARGET_DIR}",
+            f"build.target_dir is {build.get('target_dir')!r}, not {prof.target_dir!r}",
+            f"record a build made with --target-dir {prof.target_dir}",
         )
     banner_version, release = rustc_vV_versions(build.get("rustc_vV"))
     if banner_version != SOURCE_BUILD_RUSTC or release != SOURCE_BUILD_RUSTC:
@@ -614,15 +664,6 @@ def check_self_built_entry(entry: dict[str, Any], allowlist: dict[str, Any]) -> 
                 "reproduced_on lists each build host once; record-reproduction keeps it so",
             )
 
-    repo = build.get("repo")
-    allowed = allowlist.get("source_repos")
-    if not isinstance(allowed, list) or not isinstance(repo, str) or repo not in allowed:
-        raise refuse(
-            f"build.repo {repo!r} is not in the allowlist source_repos {allowed!r}",
-            "add the repo to source_repos in scripts/ops/provenance/allowlist.json after review, "
-            "or use an already-allowlisted repo",
-        )
-
     commit, commit12, binsha = build.get("commit"), build.get("commit12"), files[0].get("sha256")
     if not isinstance(commit, str) or not _COMMIT_RE.fullmatch(commit):
         raise refuse(f"build.commit {commit!r} is not 40 lowercase hex", "record the full commit sha")
@@ -642,21 +683,21 @@ def check_self_built_entry(entry: dict[str, Any], allowlist: dict[str, Any]) -> 
             f"build.commit12 {commit12!r} is not the first 12 characters of build.commit {commit!r}",
             "derive commit12 from the commit; never from the binary hash",
         )
-    pinned = env["ERISINKY_COMMIT"]
+    pinned = env[prof.commit_env]
     if pinned != commit:
         raise refuse(
-            f"build_env.ERISINKY_COMMIT {pinned!r} is not build.commit {commit!r}",
+            f"build_env.{prof.commit_env} {pinned!r} is not build.commit {commit!r}",
             "the commit embedded in build_info must be the commit recorded",
         )
-    want_id = f"{SELF_BUILT_NAME}@{commit12}"
+    want_id = f"{prof.name}@{commit12}"
     if eid != want_id:
-        raise refuse(f"manifest id must be {want_id!r}", "id is `erisinky@<commit12>`, the commit and not the binary hash")
+        raise refuse(f"manifest id must be {want_id!r}", f"id is `{prof.name}@<commit12>`, the commit and not the binary hash")
 
-    want_path = f"{self_built_install_dir_name(entry)}/{SELF_BUILT_BINARY}"
+    want_path = f"{self_built_install_dir_name(entry)}/{prof.binary}"
     if files[0].get("path") != want_path:
         raise refuse(
             f"files[0].path {files[0].get('path')!r} must be {want_path!r} (install dir named by the binary's sha256 prefix)",
-            "the install directory is erisinky-<binsha12>, never erisinky-<commit12>",
+            f"the install directory is {prof.name}-<binsha12>, never {prof.name}-<commit12>",
         )
 
 
@@ -677,14 +718,14 @@ def _worktree_key(p: Any) -> str:
     return str(p or "").lower().rstrip("/") or "/"
 
 
-_INSTALL_DIR_NAME_RE = re.compile(rf"^{re.escape(SELF_BUILT_DIR_PREFIX)}[0-9a-f]{{12}}$")
+_INSTALL_DIR_NAME_RE = re.compile(rf"^(?:{'|'.join(re.escape(p) for p in SELF_BUILT_DIR_PREFIXES)})[0-9a-f]{{12}}$")
 
 
 def _under_reserved_dir(p: Any) -> bool:
-    """Is `p` inside the self-built install namespace (`erisinky-*/`)?
+    """Is `p` inside the self-built install namespace (`erisinky-*/` or `phlegethon-*/`)?
 
     Every directory segment counts. The last segment counts too when it is a directory (the path
-    ends in a separator) or is spelled exactly like an install dir, `erisinky-<12 hex>`: a bare
+    ends in a separator) or is spelled exactly like an install dir, `<name>-<12 hex>`: a bare
     file of that name is still the namespace. Any other last segment is a file name and may
     contain the word (`erisinky-notes.txt`).
     """
@@ -693,7 +734,7 @@ def _under_reserved_dir(p: Any) -> bool:
     if not segments:
         return False
     directories = segments if norm.endswith("/") else segments[:-1]
-    if any(seg.startswith(SELF_BUILT_DIR_PREFIX) for seg in directories):
+    if any(seg.startswith(SELF_BUILT_DIR_PREFIXES) for seg in directories):
         return True
     return not norm.endswith("/") and bool(_INSTALL_DIR_NAME_RE.match(segments[-1]))
 
@@ -704,7 +745,7 @@ def check_self_built_manifest(artifacts: list[dict[str, Any]]) -> list[str]:
     - an id shared with a self-built entry is refused (ids shared by entries with no self-built
       entry among them are left alone: that is existing RDR-016 behaviour);
     - two self-built entries may not share commit12, `files[0].path` or the install dir;
-    - no other entry may put a file (or local_path) under an `erisinky-*/` directory: that
+    - no other entry may put a file (or local_path) under an `erisinky-*/` or `phlegethon-*/` directory: that
       namespace is the self-built install dirs, and `check-path` matches by path and basename.
     Entries are compared lowercased. Malformed self-built entries are skipped here; the per-entry
     check reports them.
@@ -751,7 +792,7 @@ def check_self_built_manifest(artifacts: list[dict[str, Any]]) -> list[str]:
             for field in ("path", "local_path"):
                 if _under_reserved_dir(f.get(field)):
                     problems.append(
-                        f"refusing: entry {a.get('id')!r} {field} {f.get(field)!r} is under {SELF_BUILT_DIR_PREFIX}*/, "
+                        f"refusing: entry {a.get('id')!r} {field} {f.get(field)!r} is under {'/ or '.join(p + '*' for p in SELF_BUILT_DIR_PREFIXES)}/, "
                         "which is reserved for self-built install dirs. Sanctioned next step: use another directory name."
                     )
     return problems
@@ -2232,8 +2273,8 @@ GH_META_TIMEOUT_S = 60
 GH_META_BUDGET_S = 120
 SOURCE_BUILD_TOOLCHAIN_FILE = "rust-toolchain.toml"
 
-# What build-facts.sh emits (scripts/erisinky/build-facts.sh); `rustflags`, `target_dir` and
-# `erisinky_commit` may be null there and are checked on their own.
+# What build-facts.sh emits (scripts/phlegethon/build-facts.sh); `rustflags`, `target_dir`,
+# `phlegethon_commit` (and the legacy `erisinky_commit`) may be null or, in older facts files, absent; checked on their own.
 _FACTS_STR_KEYS = ("host", "commit", "rustc_vV", "cargo_V", "cargo_lock_sha256", "macos_sdk", "ld_v", "clt_pkg_version")
 # `worktree` (the realpath build-facts.sh ran in) is checked on its own; facts without it are refused.
 
@@ -2373,7 +2414,7 @@ def _load_build_facts(path: str | Path) -> dict[str, Any]:
     def bad(why: str) -> ProvenanceError:
         return ProvenanceError(
             f"refusing: facts file {path}: {why}. "
-            "Sanctioned next step: re-run scripts/erisinky/build-facts.sh in the build worktree."
+            "Sanctioned next step: re-run scripts/phlegethon/build-facts.sh in the build worktree."
         )
 
     try:
@@ -2394,7 +2435,7 @@ def _load_build_facts(path: str | Path) -> dict[str, Any]:
         raise bad("field 'worktree' contains a NUL character")
     if facts.get("clean") is not True:
         raise bad("`clean` is not true: the build was made from a tree with uncommitted changes")
-    for key in ("rustflags", "target_dir", "erisinky_commit"):
+    for key in ("rustflags", "target_dir", "erisinky_commit", "phlegethon_commit"):  # LEGACY-ERISINKY (2 of 4): drop "erisinky_commit"
         if facts.get(key) is not None and not isinstance(facts[key], str):
             raise bad(f"field {key!r} is neither a string nor null")
     binary = facts.get("binary")
@@ -2524,6 +2565,13 @@ def cmd_add_source_build(args: argparse.Namespace) -> int:
     if not _COMMIT_RE.fullmatch(commit):
         raise refuse(f"commit {commit!r} is not 40 lowercase hex", "pass the full commit sha")
     allowlist = load_allowlist(args.allowlist)
+    allowed_repos = allowlist.get("source_repos")
+    if not isinstance(allowed_repos, list) or repo not in allowed_repos or repo not in SELF_BUILT_PROFILES:
+        raise refuse(
+            f"repo {repo!r} is not in the allowlist source_repos {allowed_repos!r} (or has no build profile)",
+            "add the repo to source_repos in scripts/ops/provenance/allowlist.json after review, "
+            "or use an already-allowlisted repo",
+        )
 
     # The binary: a regular file, not a link whose target could change between hashing and install.
     binary_path = Path(args.binary)
@@ -2574,18 +2622,20 @@ def cmd_add_source_build(args: argparse.Namespace) -> int:
     if facts["rustflags"] is None:
         raise refuse("facts rustflags is null (RUSTFLAGS was unset)", "build with the pinned RUSTFLAGS")
     norm = normalize_rustflags(facts["rustflags"])
-    for target in SOURCE_BUILD_REQUIRED_REMAP_TARGETS:
+    prof = self_built_profile(repo)
+    required_remaps = (prof.worktree_remap, _CARGO_REMAP_TARGET)
+    for target in required_remaps:
         if target not in norm.remap_targets:
             raise refuse(
                 f"rustflags have no --remap-path-prefix whose target is {target} (targets: {list(norm.remap_targets)})",
-                "build with --remap-path-prefix for the worktree (=/build/erisinky) and for CARGO_HOME (=/cargo)",
+                f"build with --remap-path-prefix for the worktree (={prof.worktree_remap}) and for CARGO_HOME (=/cargo)",
             )
     if SOURCE_BUILD_REQUIRED_LINK_ARG not in norm.link_args:
         raise refuse(
             f"rustflags have no `-C link-arg={SOURCE_BUILD_REQUIRED_LINK_ARG}` (link args: {list(norm.link_args)})",
             f"build with -C link-arg={SOURCE_BUILD_REQUIRED_LINK_ARG}",
         )
-    extra_targets = sorted(set(norm.remap_targets) - set(SOURCE_BUILD_REQUIRED_REMAP_TARGETS))
+    extra_targets = sorted(set(norm.remap_targets) - set(required_remaps))
     if extra_targets:
         raise refuse(
             f"rustflags have remap targets beyond the pinned ones: {extra_targets}",
@@ -2602,22 +2652,23 @@ def cmd_add_source_build(args: argparse.Namespace) -> int:
             f"rustflags carry flags the entry cannot record: {list(norm.other)}",
             "build with only the remaps and the link arg, or extend the build schema and this check first",
         )
-    if facts["target_dir"] != SOURCE_BUILD_TARGET_DIR:
+    if facts["target_dir"] != prof.target_dir:
         raise refuse(
-            f"facts target_dir is {facts['target_dir']!r}, not {SOURCE_BUILD_TARGET_DIR}",
-            f"build with --target-dir {SOURCE_BUILD_TARGET_DIR}",
+            f"facts target_dir is {facts['target_dir']!r}, not {prof.target_dir}",
+            f"build with --target-dir {prof.target_dir}",
         )
-    if facts["erisinky_commit"] != commit:
+    baked_in = facts.get(prof.facts_key)
+    if baked_in != commit:
         raise refuse(
-            f"facts erisinky_commit {facts['erisinky_commit']!r} (the ERISINKY_COMMIT the build baked in) is not {commit}",
-            "build with ERISINKY_COMMIT set to the commit",
+            f"facts {prof.facts_key} {baked_in!r} (the {prof.commit_env} the build baked in) is not {commit}",
+            f"build with {prof.commit_env} set to the commit",
         )
 
     # The binary is the one the facts describe.
     sha, size = _require_binary_is_facts(binary_path, facts, refuse)
 
     entry: dict[str, Any] = {
-        "id": f"{SELF_BUILT_NAME}@{commit[:12]}",
+        "id": f"{prof.name}@{commit[:12]}",
         "kind": "runtime",
         "status": "verified",
         "source": {"host": "local", "repo": repo, "revision": commit},
@@ -2634,7 +2685,7 @@ def cmd_add_source_build(args: argparse.Namespace) -> int:
             "link_args": sorted(set(norm.link_args)),
             "target_dir": facts["target_dir"],
             "build_command": build_command,
-            "build_env": {"ERISINKY_COMMIT": facts["erisinky_commit"]},
+            "build_env": {prof.commit_env: baked_in},
             "macos_sdk": facts["macos_sdk"],
             "ld_v": facts["ld_v"],
             "clt_pkg_version": facts["clt_pkg_version"],
@@ -2645,7 +2696,7 @@ def cmd_add_source_build(args: argparse.Namespace) -> int:
         "verified_on": [args.host],
         "verified_at": utc_now_iso(),
     }
-    entry["files"][0]["path"] = f"{self_built_install_dir_name(entry)}/{SELF_BUILT_BINARY}"
+    entry["files"][0]["path"] = f"{self_built_install_dir_name(entry)}/{prof.binary}"
     if note is not None:
         entry["build"]["builds"][0]["note"] = note
     if args.notes:
@@ -2740,7 +2791,9 @@ def _repro_input_differences(entry_build: dict[str, Any], facts: dict[str, Any])
             diffs.append(f"{name} (entry {entry_value!r}, facts {facts_value!r})")
 
     cmp("commit", entry_build["commit"], facts["commit"])
-    cmp("erisinky_commit", entry_build["build_env"]["ERISINKY_COMMIT"], facts["erisinky_commit"])
+    commit_env = next(iter(entry_build["build_env"]))
+    facts_key = commit_env.lower()  # ERISINKY_COMMIT -> erisinky_commit, PHLEGETHON_COMMIT -> phlegethon_commit
+    cmp(facts_key, entry_build["build_env"][commit_env], facts.get(facts_key))
     cmp("rustc_vV", entry_build["rustc_vV"], facts["rustc_vV"])
     cmp("cargo_V", entry_build["cargo_V"], facts["cargo_V"])
     cmp("cargo_lock_sha256", entry_build["cargo_lock_sha256"], facts["cargo_lock_sha256"])
@@ -2774,7 +2827,7 @@ def cmd_record_reproduction(args: argparse.Namespace) -> int:
     if not matches:
         raise refuse(
             f"no manifest entry with id {args.id!r}",
-            "pass the id add-source-build printed (erisinky@<commit12>)",
+            "pass the id add-source-build printed (erisinky@<commit12> or phlegethon@<commit12>)",
         )
     if len(matches) > 1:
         raise refuse(f"{len(matches)} manifest entries have id {args.id!r}", "remove the stale one, then re-run")
@@ -3179,7 +3232,7 @@ def _check_served_entry(entry: dict[str, Any], matched_file: dict[str, Any]) -> 
 
     The keepalive runs check-path and nothing else, so an entry nobody validated must not be able to put a
     binary into service. A self-built entry gets the schema and `check_self_built_entry`, exactly what
-    `validate` applies. An entry that is not self-built but puts a file under the `erisinky-*/` install
+    `validate` applies. An entry that is not self-built but puts a file under the `erisinky-*/` or `phlegethon-*/` install
     namespace (its path, or the local_path check-path also matches) is refused: that namespace is the
     self-built install dirs. Any other entry is served as before. Fails closed on an unreadable schema or
     allowlist.
@@ -3191,7 +3244,7 @@ def _check_served_entry(entry: dict[str, Any], matched_file: dict[str, Any]) -> 
             # last segment spelled like an install dir.
             if _under_reserved_dir(matched_file.get(key)):
                 raise ProvenanceError(
-                    f"refusing --verify-sha256: entry {eid!r} puts {matched_file.get(key)!r} in the {SELF_BUILT_DIR_PREFIX}*/ "
+                    f"refusing --verify-sha256: entry {eid!r} puts {matched_file.get(key)!r} in the {'/ or '.join(p + '*' for p in SELF_BUILT_DIR_PREFIXES)}/ "
                     f"install namespace but is not tier self-built (trust_tier {entry.get('trust_tier')!r}). "
                     "Sanctioned next step: run validate, and record the build with add-source-build."
                 )
@@ -3211,7 +3264,7 @@ def _check_served_entry(entry: dict[str, Any], matched_file: dict[str, Any]) -> 
 
 
 def cmd_install_path(args: argparse.Namespace) -> int:
-    """Print where a self-built entry's binary is installed: `erisinky-<binsha12>/inkling`.
+    """Print where a self-built entry's binary is installed: `erisinky-<binsha12>/inkling` or `phlegethon-<binsha12>/phlegethon`.
 
     The one implementation of the install-dir formula (`self_built_install_dir_name`), for callers
     that must not repeat it (bead zteb). `--runtimes-dir DIR` prefixes the directory the runtimes
@@ -3235,7 +3288,7 @@ def cmd_install_path(args: argparse.Namespace) -> int:
             f"refusing: entry {args.id!r} files[0].sha256 {sha!r} is not 64 hex. "
             "Sanctioned next step: repair the entry (`validate` names the problem)."
         )
-    rel = f"{self_built_install_dir_name(entry)}/{SELF_BUILT_BINARY}"
+    rel = f"{self_built_install_dir_name(entry)}/{_entry_profile(entry).binary}"
     runtimes = args.runtimes_dir
     print(f"{runtimes.rstrip('/')}/{rel}" if runtimes else rel)
     return 0
@@ -3769,7 +3822,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--commit", required=True, help="the built commit, 40 lowercase hex")
     sp.add_argument("--worktree", required=True, help="the build worktree: HEAD is the commit, tree clean")
     sp.add_argument("--binary", required=True, help="the built binary (a regular file)")
-    sp.add_argument("--facts", required=True, help="scripts/erisinky/build-facts.sh output (JSON)")
+    sp.add_argument("--facts", required=True, help="scripts/phlegethon/build-facts.sh output (JSON)")
     sp.add_argument("--build-command", required=True, help="the exact command the build ran (build-facts.sh cannot know it)")
     # verified_on only allows mac|box and a self-built binary is a macOS one, so mac is the only choice.
     sp.add_argument("--host", default="mac", choices=["mac"])
@@ -3787,12 +3840,12 @@ def build_parser() -> argparse.ArgumentParser:
         parents=[common, allow],
         help="record a second clean build of a source-built entry's commit when it rebuilt the same binary (RDR-017 G2a)",
     )
-    sp.add_argument("--id", required=True, help="the entry id, erisinky@<commit12>")
+    sp.add_argument("--id", required=True, help="the entry id, erisinky@<commit12> or phlegethon@<commit12>")
     sp.add_argument(
         "--worktree", required=True, help="this build's checkout: HEAD is the entry's commit, tree clean, a path not yet recorded"
     )
     sp.add_argument("--binary", required=True, help="this build's binary (a regular file)")
-    sp.add_argument("--facts", required=True, help="scripts/erisinky/build-facts.sh output for this build (JSON)")
+    sp.add_argument("--facts", required=True, help="scripts/phlegethon/build-facts.sh output for this build (JSON)")
     sp.add_argument("--host", default="mac", choices=["mac"], help="the platform; mac is the only choice, as for add-source-build")
     sp.add_argument("--schema", default=str(DEFAULT_SCHEMA_PATH))
     sp.add_argument(
@@ -3877,9 +3930,9 @@ def build_parser() -> argparse.ArgumentParser:
     sp = sub.add_parser(
         "install-path",
         parents=[common],
-        help="print a self-built entry's install path, erisinky-<binsha12>/inkling (optionally under --runtimes-dir)",
+        help="print a self-built entry's install path, <erisinky|phlegethon>-<binsha12>/<inkling|phlegethon> (optionally under --runtimes-dir)",
     )
-    sp.add_argument("--id", required=True, help="the self-built entry, erisinky@<commit12>")
+    sp.add_argument("--id", required=True, help="the self-built entry, erisinky@<commit12> or phlegethon@<commit12>")
     sp.add_argument("--runtimes-dir", help="the directory the runtimes live in; prefixed to the path")
     sp.set_defaults(func=cmd_install_path)
 

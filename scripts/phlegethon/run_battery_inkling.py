@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: MIT
 """Run one effort arm of the RDR-017 P3 battery against inkling-mac (bead gj36.4.2).
 
-    scripts/erisinky/run-battery-inkling.sh --arm A --expected-build erisinky-<sha12> [--dry-run]
+    scripts/phlegethon/run-battery-inkling.sh --arm A --expected-build phlegethon-<sha12> [--dry-run]
 
 Arm A is the slot served at ``--effort 0.9``, arm B at ``0.1`` (Decision 5, with
 Sam's 2026-11-29 answer on bead z33i: both arms run three repeats; the faster
@@ -145,7 +145,7 @@ def check_preconditions(
     props: dict | None = None
 
     if not expected_build.strip():
-        problems.append("--expected-build is empty: every build would match; pass the erisinky-<sha12> that /props reports")
+        problems.append("--expected-build is empty: every build would match; pass the phlegethon-<sha12> that /props reports")
 
     if coder_mac_probe(coder_mac_port):
         problems.append(f"something answers on localhost:{coder_mac_port}: coder-mac is still serving (the off file stops it within 20 s; wait and retry)")
@@ -232,7 +232,7 @@ def main(
 ) -> int:
     parser = argparse.ArgumentParser(description="Run one effort arm of the RDR-017 P3 battery against inkling-mac")
     parser.add_argument("--arm", required=True, choices=sorted(ARM_EFFORT), help="A = effort 0.9, B = effort 0.1")
-    parser.add_argument("--expected-build", required=True, help="erisinky-<sha12>: the build /props must report")
+    parser.add_argument("--expected-build", required=True, help="phlegethon-<sha12>: the build /props must report")
     parser.add_argument("--repeats", type=int, default=DEFAULT_REPEATS, help="default 3 for both arms (bead z33i)")
     parser.add_argument("--dry-run", action="store_true", help="check, print the environment and command, dispatch nothing")
     parser.add_argument("--out", type=Path, default=None)

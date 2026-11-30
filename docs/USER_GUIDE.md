@@ -844,32 +844,32 @@ tools directly from your own application.
 
 `scripts/ops/keepalive-mac.sh` can hold a fourth Mac server next to vision-mac,
 reason-mac and coder-mac: `inkling-mac` on `:8086`, Inkling-2-Mini Q4_K_M served
-by the self-built erisinky engine (`inkling serve-openai`, RDR-017). It is **off
+by the self-built phlegethon engine (`phlegethon serve-openai`, RDR-017). It is **off
 by default**: with `INKLING_ENABLED` unset or `0` the keepalive never probes
-`:8086`, never looks for an inkling process and never reaps one. Nothing about
+`:8086`, never looks for an engine process and never reaps one. Nothing about
 it changes the other slots.
 
 Turn it on only when all of these hold:
 
-1. `models/MANIFEST.json` has a verified `erisinky@<commit12>` entry (from
+1. `models/MANIFEST.json` has a verified `phlegethon@<commit12>` entry (from
    `provenance.py add-source-build`), and the binary sits at its install path,
-   `~/.qwen-coprocessor-stack/runtimes/erisinky-<binsha12>/inkling` (the first 12
+   `~/.qwen-coprocessor-stack/runtimes/phlegethon-<binsha12>/phlegethon` (the first 12
    hex of the binary's own sha256, not the commit).
 2. `INKLING_MANIFEST_ID` in the plist's `EnvironmentVariables` names that entry.
-   The default, `erisinky@unset`, matches nothing: an enabled slot with no entry
+   The default, `phlegethon@unset`, matches nothing: an enabled slot with no entry
    logs `REFUSING to launch inkling-mac` once and spawns nothing.
 3. `INKLING_ENABLED=1` is set in the same dictionary, and the keepalive is
    reloaded through `launchctl` (never by running the script by hand: it reaps
    MLX servers at start).
 
 **New binary path: grant Full Disk Access first.** Every new
-`runtimes/erisinky-<binsha12>/inkling` is a new unsigned binary to macOS, and
+`runtimes/phlegethon-<binsha12>/phlegethon` is a new unsigned binary to macOS, and
 launchd cannot start it against `/Volumes/SanHell` until it has Full Disk Access
 (System Settings > Privacy & Security > Full Disk Access, add the binary). Do
 this before the keepalive's first spawn of the new path, that is before the
 reload that points `INKLING_MANIFEST_ID` at it. Without it the engine hangs
 silently before it opens the GGUF (47 min on 2026-11-29; about 20 min on
-`erisinky-aacedf738229`), and vision-mac, which reads the same volume, stalls
+`erisinky-aacedf738229`, before the rename), and vision-mac, which reads the same volume, stalls
 behind it. The keepalive now catches this: if the engine has not opened the
 GGUF, and is not listening, `INKLING_FIRST_OPEN_S` seconds (default 90; 0
 disables the check) after a spawn, it kills that one pid, logs
@@ -891,15 +891,15 @@ What the slot does:
   A missing file, a wrong size, a changed byte or an unknown id logs `REFUSING`
   and leaves the slot down. `QWEN_PROVENANCE_ENFORCE=0` logs `PROVENANCE BYPASS`
   and launches anyway, but not when there is no binary or GGUF to run, or the
-  binary is outside an `erisinky-<hex>/` directory under `~/.qwen-coprocessor-stack/runtimes`
+  binary is outside a `phlegethon-<hex>/` directory under `~/.qwen-coprocessor-stack/runtimes`
   (the pattern could not see it).
   If the manifest cannot be read, the install path cannot be derived, so the
   bypass launches nothing unless `INKLING_BIN` is set too.
-- **One engine at a time.** While any other `inkling` engine process runs (a CLI
+- **One engine at a time.** While any other `phlegethon` engine process runs (a CLI
   run, a bench out of a build tree) the slot refuses with `REFUSING ... another
-  inkling engine is running (pid N)`.
+  phlegethon engine is running (pid N)`.
 - **Reap and adopt by one pattern.** The slot's processes are found by
-  `.*/erisinky-[0-9a-f]+/inkling serve-openai .*--port 8086( |$)`: any install
+  `.*/phlegethon-[0-9a-f]+/phlegethon serve-openai .*--port 8086( |$)`: any install
   directory, port 8086 only. A server that outlived the previous keepalive is
   adopted, serving or still loading (`/health` 200 or 503), when the pattern
   recognises its process **and the adopt gate passes**. The command line is read
@@ -976,7 +976,7 @@ What the slot does:
 Settings: `INKLING_ENABLED` (0), `INKLING_MANIFEST_ID`, `INKLING_EFFORT` (0.9),
 `INKLING_MIN_FREE_GB` (27), `INKLING_BIN` (the install path of the manifest
 entry, which `provenance.py install-path` prints; an override must still sit in an
-`erisinky-<hex>/` directory under `~/.qwen-coprocessor-stack/runtimes`),
+`phlegethon-<hex>/` directory under `~/.qwen-coprocessor-stack/runtimes`),
 `PROV_MANIFEST` (the manifest the gate reads, default `models/MANIFEST.json`) and
 `QWEN_PROV_PY_TIMEOUT` (seconds per gate call, default 20; 0 or a non-number
 means 20). When `PROV_MANIFEST`, `INKLING_MANIFEST_ID` or `INKLING_BIN` is set,
@@ -993,13 +993,16 @@ The example entry has `id: inkling-mac`, `url: http://localhost:8086/v1`, tier
 automatic selection, and it has no `roles`, so a role does not select it
 either. It is reached only by `opts.backend: "inkling-mac"` (or a dispatch
 provider that pins it). `expected_build` must contain the commit12 of the
-manifested build (`erisinky-9792189fa312` for the P3 build); change it in the
+manifested build (`phlegethon-<commit12>`; the example holds a placeholder, and the P3 build was `erisinky-9792189fa312`, from before the repo was renamed); change it in the
 live `~/.qwen-coprocessor-stack/config.json` whenever `INKLING_MANIFEST_ID`
 changes, or the health probe reports the backend unhealthy.
 
-The slot is Inkling 2 Mini on the `Hellblazer/erisinky` fork, one engine at a
-time, on the laptop only (not hellmini). The P3 build is manifest entry
-`erisinky@9792189fa312`; the plist's `INKLING_MANIFEST_ID` names it.
+The slot is Inkling 2 Mini on the `Hellblazer/phlegethon` fork (renamed from
+`Hellblazer/erisinky`), one engine at a time, on the laptop only (not hellmini).
+The P3 build is the published manifest entry `erisinky@9792189fa312` (built before the
+rename); new builds are `phlegethon@<commit12>` entries, and the plist's
+`INKLING_MANIFEST_ID` names the one to serve. The keepalive serves only the
+`phlegethon-<binsha12>/phlegethon` install form.
 
 ### Turning it on and off
 
@@ -1021,12 +1024,12 @@ time, on the laptop only (not hellmini). The P3 build is manifest entry
   reload hung for 47 minutes: the engine never opened the GGUF on
   `/Volumes/SanHell` and the gate's interpreter lookup timed out, until access
   was granted. It recurred on 2026-11-29 for the P3 binary
-  `runtimes/erisinky-aacedf738229/inkling`: the first spawn stalled about 20
+  `runtimes/erisinky-aacedf738229/inkling` (the pre-rename path): the first spawn stalled about 20
   minutes and vision-mac stalled with it, until a grant cleared it (bead gj36.4.4
   note). Observed: both new install directories stalled at their first spawn
   until a grant was made. Whether the grant attaches to the path, the hash or
   the job was not separated, so grant Full Disk Access to each new
-  `runtimes/erisinky-<binsha12>/inkling` path before the first spawn. While the engine is blocked, other
+  `runtimes/phlegethon-<binsha12>/phlegethon` path before the first spawn. While the engine is blocked, other
   keepalive children that read the same volume stall too (vision-mac sat
   at 0% CPU and was respawned every 900 s).
 

@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: MIT
 """Offline tests for battery_metrics.py (RDR-017 P3, bead gj36.4.1).
 
-Run: python3 -m unittest scripts/erisinky/test_battery_metrics.py
+Run: python3 -m unittest scripts/phlegethon/test_battery_metrics.py
 
-No network, no model, no erisinky binary: the battery JSON and the serve-openai
+No network, no model, no phlegethon binary: the battery JSON and the serve-openai
 stderr log are synthetic, built from the documented line format.
 """
 
@@ -44,7 +44,7 @@ def req_line(
     peak_ctx: str = "1010",
     finish: str = "stop",
     swapped: str = "no",
-    prefix: str = "[inkling] ",
+    prefix: str = "[phlegethon] ",
 ) -> str:
     return (
         f"{prefix}ts={ts} req={req} outcome={outcome} status={status} prompt_tokens={prompt_tokens} "
@@ -56,7 +56,7 @@ def req_line(
 
 def refused_line(ts: int) -> str:
     return (
-        f"[inkling] ts={ts} req=- outcome=refused status=400 prompt_tokens=500 prefilled_tokens=- committed=- lcp=- "
+        f"[phlegethon] ts={ts} req=- outcome=refused status=400 prompt_tokens=500 prefilled_tokens=- committed=- lcp=- "
         "rollback=- restore=- full_reprefill=- prompt_s=- decode_tokens=- decode_s=- decode_tok_s=- peak_ctx=- "
         "finish_reason=refused swapped=-"
     )
@@ -93,11 +93,11 @@ D1 = row("t1", 1, T0, T0 + 60_000, 58_000, 7)
 D2 = row("t2", 1, T0 + 100_000, T0 + 190_000, 88_000, 11)
 
 LOG = [
-    "[inkling] loading /some/model/path",
+    "[phlegethon] loading /some/model/path",
     "something that is not an inkling line at all",
-    "[inkling] serve-openai listening on http://127.0.0.1:8086 (port 8086, model inkling-2-mini, effort 0.9)",
+    "[phlegethon] serve-openai listening on http://127.0.0.1:8086 (port 8086, model inkling-2-mini, effort 0.9)",
     # --- D1 ---
-    "[inkling] park_skip req=2 tokens=16 bytes=345336848 cap=4294967296 reason=short",
+    "[phlegethon] park_skip req=2 tokens=16 bytes=345336848 cap=4294967296 reason=short",
     req_line(T0 + 10_000, "1", prompt_s="2.000", decode_tokens="100", decode_s="2.000", tok_s="50.00", peak_ctx="1100"),
     req_line(
         T0 + 30_000, "2", committed="1100", lcp="460", rollback="640", prefilled="40", prompt_s="1.500",
@@ -106,13 +106,13 @@ LOG = [
     # --- gap: belongs to neither dispatch ---
     req_line(T0 + 80_000, "3", prompt_s="9.000", decode_tokens="999", decode_s="9.000", peak_ctx="9999"),
     # --- D2 ---
-    "[inkling] park req=4 tokens=4115 bytes=479669276 total_bytes=479669276 entries=1 ms=114",
+    "[phlegethon] park req=4 tokens=4115 bytes=479669276 total_bytes=479669276 entries=1 ms=114",
     req_line(
         T0 + 145_000, "4", full="yes", committed="2000", lcp="14", prefilled="5000", prompt_s="40.000",
         decode_tokens="200", decode_s="4.000", tok_s="50.00", peak_ctx="5000",
     ),
-    "[inkling] evict req=5 tokens=102291 bytes=3697093148 total_bytes=480586892 entries=1",
-    "[inkling] swap req=5 tokens=4115 lcp=52 prefill=0 bytes=479669276 total_bytes=3697093148 entries=1 ms=6885",
+    "[phlegethon] evict req=5 tokens=102291 bytes=3697093148 total_bytes=480586892 entries=1",
+    "[phlegethon] swap req=5 tokens=4115 lcp=52 prefill=0 bytes=479669276 total_bytes=3697093148 entries=1 ms=6885",
     req_line(
         T0 + 150_000, "5", restore="exact", prefilled="0", committed="5100", lcp="5000", prompt_s="0.010",
         decode_tokens="50", decode_s="2.000", tok_s="25.00", peak_ctx="5100", swapped="yes",
@@ -165,7 +165,7 @@ class ExtractTests(unittest.TestCase):
         self.assertEqual(self.d1["peak_ctx"], 2000)  # the 9999 of request 3 did not leak in
 
     def test_an_event_whose_request_line_is_in_no_window_is_counted_unattributed(self) -> None:
-        lines = LOG + ["[inkling] park req=77 tokens=4115 bytes=1 total_bytes=1 entries=1 ms=1"]
+        lines = LOG + ["[phlegethon] park req=77 tokens=4115 bytes=1 total_bytes=1 entries=1 ms=1"]
         doc = bm.extract(battery([D1, D2]), lines)
         self.assertEqual(doc["unattributed"]["events"], 1)
         self.assertEqual(self.doc["unattributed"]["events"], 0)
@@ -190,7 +190,7 @@ class WindowAndLogEdgeTests(unittest.TestCase):
         self.assertEqual(d["n_requests"], 2)
 
     def test_a_window_with_no_requests_gives_none_metrics_and_a_flag_not_a_crash(self) -> None:
-        doc = bm.extract(battery([D1]), ["[inkling] nothing here"])
+        doc = bm.extract(battery([D1]), ["[phlegethon] nothing here"])
         d = doc["dispatches"][0]
         self.assertEqual(d["n_requests"], 0)
         self.assertIsNone(d["decode_tok_s"])
@@ -217,7 +217,7 @@ class WindowAndLogEdgeTests(unittest.TestCase):
         d = bm.extract(battery([D1]), [line])["dispatches"][0]
         self.assertEqual(d["n_requests"], 1)
 
-    def test_the_log_may_omit_the_inkling_prefix(self) -> None:
+    def test_the_log_may_omit_the_phlegethon_prefix(self) -> None:
         d = bm.extract(battery([D1]), [req_line(T0 + 5, "1", prefix="")])["dispatches"][0]
         self.assertEqual(d["n_requests"], 1)
 
@@ -237,10 +237,10 @@ class WindowAndLogEdgeTests(unittest.TestCase):
 
     def test_request_numbers_restart_with_the_server_so_events_join_within_their_own_run(self) -> None:
         lines = [
-            "[inkling] serve-openai listening on http://127.0.0.1:8086 (port 8086, model m, effort 0.9)",
-            "[inkling] park req=1 tokens=4115 bytes=1 total_bytes=1 entries=1 ms=1",
+            "[phlegethon] serve-openai listening on http://127.0.0.1:8086 (port 8086, model m, effort 0.9)",
+            "[phlegethon] park req=1 tokens=4115 bytes=1 total_bytes=1 entries=1 ms=1",
             req_line(T0 + 5, "1"),
-            "[inkling] serve-openai listening on http://127.0.0.1:8086 (port 8086, model m, effort 0.9)",
+            "[phlegethon] serve-openai listening on http://127.0.0.1:8086 (port 8086, model m, effort 0.9)",
             req_line(T0 + 100_000 + 5, "1"),  # same req number, new server, no park here
         ]
         d1, d2 = bm.extract(battery([D1, D2]), lines)["dispatches"]
@@ -301,7 +301,7 @@ def arm_doc(label, effort, walls, *, passed=None, backend="inkling-mac", listeni
     rows, log = [], []
     if listening_effort is not None:
         e = effort if listening_effort == "same" else listening_effort
-        log.append(f"[inkling] serve-openai listening on http://127.0.0.1:8086 (port 8086, model m, effort {e})")
+        log.append(f"[phlegethon] serve-openai listening on http://127.0.0.1:8086 (port 8086, model m, effort {e})")
     for i, w in enumerate(walls):
         start = T0 + i * 1_000_000
         rows.append(row(f"t{i % 3}", i // 3 + 1, start, start + 60_000, round(w * 1000), 5, passed=(i < passed_n), backend=backend))
@@ -612,7 +612,7 @@ class StraddlingTests(unittest.TestCase):
         w = row("w", 1, T0, T0 + 60_000, 50_000, 1)
         old = req_line(T0 - 5_000_000, "1")
         later = req_line(T0 + 9_000_000, "2")
-        old_event = "[inkling] park req=1 tokens=4115 bytes=1 total_bytes=1 entries=1 ms=1"
+        old_event = "[phlegethon] park req=1 tokens=4115 bytes=1 total_bytes=1 entries=1 ms=1"
         doc = bm.extract(battery([w]), [old_event, old, later])
         self.assertEqual(doc["unattributed"]["outside_run"], 2)
         self.assertEqual(doc["unattributed"]["requests"], 0)
@@ -686,7 +686,7 @@ class MalformedLineTests(unittest.TestCase):
 
 
 class ServerRunTests(unittest.TestCase):
-    LISTEN = "[inkling] serve-openai listening on http://127.0.0.1:8086 (port 8086, model m, effort {e})"
+    LISTEN = "[phlegethon] serve-openai listening on http://127.0.0.1:8086 (port 8086, model m, effort {e})"
 
     def test_the_server_runs_that_served_the_arm_are_recorded_with_their_effort(self) -> None:
         lines = [
@@ -700,7 +700,7 @@ class ServerRunTests(unittest.TestCase):
         self.assertEqual(doc["server_runs"], [{"run": 1, "effort": 0.9}, {"run": 2, "effort": 0.1}])
 
     def test_a_listening_line_without_an_effort_records_none(self) -> None:
-        lines = ["[inkling] serve-openai listening on http://127.0.0.1:8086", req_line(T0 + 5_000, "1")]
+        lines = ["[phlegethon] serve-openai listening on http://127.0.0.1:8086", req_line(T0 + 5_000, "1")]
         self.assertEqual(bm.extract(battery([D1]), lines)["server_runs"], [{"run": 1, "effort": None}])
 
     def test_requests_before_any_listening_line_are_run_zero_with_unknown_effort(self) -> None:

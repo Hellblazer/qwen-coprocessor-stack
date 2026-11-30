@@ -4863,10 +4863,95 @@ class SelfBuiltSchemaTests(ProvenanceTestCase):
 
     # -- allowlist: source_repos -------------------------------------------
 
-    def test_real_allowlist_source_repos_is_exactly_erisinky(self) -> None:
-        # inkling-ikv enters at P4 entry (RDR-017 Deferred), not before.
+    def test_real_allowlist_source_repos_is_erisinky_and_phlegethon(self) -> None:
+        # erisinky stays for the published entries; phlegethon is the renamed engine repo. The cartridge tool
+        # (inkling-ikv, now lethe) enters at P4 entry (RDR-017 Deferred), not before.
         data = json.loads(Path(REAL_ALLOWLIST).read_text())
-        self.assertEqual(data["source_repos"], ["Hellblazer/erisinky"])
+        self.assertEqual(data["source_repos"], ["Hellblazer/erisinky", "Hellblazer/phlegethon"])
+
+    def test_every_allowlisted_source_repo_has_a_build_profile(self) -> None:
+        # Kills: allowlisting a repo whose entries would be checked against another repo's recipe.
+        data = json.loads(Path(REAL_ALLOWLIST).read_text())
+        self.assertEqual(sorted(data["source_repos"]), sorted(prov.SELF_BUILT_PROFILES))
+
+    # -- the phlegethon profile (engine repo renamed from erisinky, binary inkling -> phlegethon) --
+
+    def phlegethon_entry(self, **overrides) -> dict:
+        build = self.build_object(
+            repo="Hellblazer/phlegethon",
+            remap_targets=["/build/phlegethon", "/cargo"],
+            target_dir="/tmp/phlegethon-build/target",
+            build_command="cargo build --release --locked --offline --target-dir /tmp/phlegethon-build/target",
+            build_env={"PHLEGETHON_COMMIT": self.COMMIT},
+        )
+        base = self.self_built_entry(
+            id=f"phlegethon@{self.commit12()}",
+            source={"host": "local", "repo": "Hellblazer/phlegethon", "revision": self.COMMIT},
+            build=build,
+            files=[{"path": f"phlegethon-{self.binsha()[:12]}/phlegethon", "sha256": self.binsha(), "size": len(self.BINARY)}],
+        )
+        base.update(overrides)
+        return base
+
+    def test_phlegethon_entry_validates(self) -> None:
+        rc, text = self.validate(self.phlegethon_entry())
+        self.assertEqual(rc, 0, text)
+
+    def test_phlegethon_and_erisinky_entries_validate_together(self) -> None:
+        other = self.phlegethon_entry()
+        other["build"].update(commit="b" * 40, commit12="b" * 12, build_env={"PHLEGETHON_COMMIT": "b" * 40})
+        other["source"]["revision"] = "b" * 40
+        other["id"] = "phlegethon@" + "b" * 12
+        other["files"] = [{"path": "phlegethon-" + "d" * 12 + "/phlegethon", "sha256": "d" * 64, "size": 10}]
+        rc, text = self.validate(self.self_built_entry(), other)
+        self.assertEqual(rc, 0, text)
+
+    def test_phlegethon_build_info_and_install_path(self) -> None:
+        entry = self.phlegethon_entry()
+        self.assertEqual(prov.self_built_build_info(entry), f"phlegethon-{self.commit12()}")
+        self.assertEqual(prov.self_built_install_dir_name(entry), f"phlegethon-{self.binsha()[:12]}")
+
+    def test_phlegethon_entry_with_the_old_install_name_refused(self) -> None:
+        entry = self.phlegethon_entry(
+            files=[{"path": f"erisinky-{self.binsha()[:12]}/inkling", "sha256": self.binsha(), "size": len(self.BINARY)}]
+        )
+        self.assertRefused(entry, "files[0].path")
+
+    def test_phlegethon_repo_with_an_erisinky_id_refused(self) -> None:
+        # Kills: choosing the recipe from the id. The repo picks the profile; an id that disagrees is refused.
+        self.assertRefused(self.phlegethon_entry(id=f"erisinky@{self.commit12()}"), f"manifest id must be 'phlegethon@{self.commit12()}'")
+
+    def test_phlegethon_repo_with_the_erisinky_commit_env_refused(self) -> None:
+        build = self.phlegethon_entry()["build"]
+        build["build_env"] = {"ERISINKY_COMMIT": self.COMMIT}
+        self.assertRefused(self.phlegethon_entry(build=build), "PHLEGETHON_COMMIT")
+
+    def test_phlegethon_repo_with_the_erisinky_recipe_paths_refused(self) -> None:
+        # Kills: one shared pinned recipe. Each profile pins its own worktree remap and target dir.
+        entry = self.phlegethon_entry()
+        entry["build"]["remap_targets"] = ["/build/erisinky", "/cargo"]
+        self.assertRefused(entry, "build.remap_targets")
+        entry = self.phlegethon_entry()
+        entry["build"]["target_dir"] = "/tmp/erisinky-build/target"
+        self.assertRefused(entry, "build.target_dir")
+
+    def test_erisinky_repo_with_the_phlegethon_commit_env_refused(self) -> None:
+        build = self.build_object(build_env={"PHLEGETHON_COMMIT": self.COMMIT})
+        self.assertRefused(self.self_built_entry(build=build), "ERISINKY_COMMIT")
+
+    def test_build_env_with_neither_key_or_both_refused_by_the_schema(self) -> None:
+        for env in ({}, {"ERISINKY_COMMIT": self.COMMIT, "PHLEGETHON_COMMIT": self.COMMIT}, {"OTHER": self.COMMIT}):
+            with self.subTest(env=env):
+                self.assertRefused(self.self_built_entry(build=self.build_object(build_env=env)), "build_env")
+
+    def test_other_entry_under_a_phlegethon_install_dir_is_reserved(self) -> None:
+        other = {
+            "id": "somemodel@1", "kind": "model", "status": "verified", "format": "gguf",
+            "source": {"host": "huggingface", "repo": "unsloth/x", "revision": "a" * 40},
+            "trust_tier": "packager", "verified_on": ["mac"],
+            "files": [{"path": f"phlegethon-{'e' * 12}/phlegethon", "sha256": "e" * 64, "size": 1}],
+        }
+        self.assertManifestRefused([self.phlegethon_entry(), other], "reserved for self-built")
 
     def test_inkling_ikv_refused_until_p4(self) -> None:
         entry = self.self_built_entry(
@@ -6096,6 +6181,45 @@ class SourceBuildTests(SourceBuildFixture, ProvenanceTestCase):
         self.assertEqual(prov.check_self_built_manifest(manifest["artifacts"]), [])
         self.assertEqual(self.run_main(["validate", "--manifest", self.manifest, "--allowlist", REAL_ALLOWLIST]), 0)
         self.assertEqual(sorted(os.listdir(self.out)), ["MANIFEST.json"], "no temp file may be left behind")
+
+    def test_phlegethon_build_is_recorded_under_its_own_profile(self) -> None:
+        repo = "Hellblazer/phlegethon"
+        self.register_commit(self.commit, repo=repo)
+        flags = (
+            "--remap-path-prefix=/Users/fixture/wt=/build/phlegethon "
+            "--remap-path-prefix=/Users/fixture/.cargo=/cargo -C link-arg=-Wl,-S"
+        )
+        facts = self.facts(
+            rustflags=flags,
+            target_dir="/tmp/phlegethon-build/target",
+            erisinky_commit=None,
+            phlegethon_commit=self.commit,
+        )
+        facts["binary"]["path"] = "/tmp/phlegethon-build/target/release/phlegethon"
+        manifest = self.run_ok(repo=repo, facts=facts)
+        entry = manifest["artifacts"][0]
+        binsha = hashlib.sha256(self.BINARY).hexdigest()
+        self.assertEqual(entry["id"], f"phlegethon@{self.commit[:12]}")
+        self.assertEqual(entry["files"][0]["path"], f"phlegethon-{binsha[:12]}/phlegethon")
+        self.assertEqual(entry["build"]["build_env"], {"PHLEGETHON_COMMIT": self.commit})
+        self.assertEqual(entry["build"]["remap_targets"], ["/build/phlegethon", "/cargo"])
+        self.assertEqual(entry["build"]["target_dir"], "/tmp/phlegethon-build/target")
+        self.assertEqual(self.run_main(["validate", "--manifest", self.manifest, "--allowlist", REAL_ALLOWLIST]), 0)
+        # install-path prints the new namespace and binary name.
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            rc = self.run_main(["install-path", "--manifest", self.manifest, "--id", entry["id"], "--runtimes-dir", "/r"])
+        self.assertEqual((rc, out.getvalue().strip()), (0, f"/r/phlegethon-{binsha[:12]}/phlegethon"))
+
+    def test_phlegethon_repo_with_only_the_erisinky_commit_baked_in_is_refused(self) -> None:
+        repo = "Hellblazer/phlegethon"
+        self.register_commit(self.commit, repo=repo)
+        flags = (
+            "--remap-path-prefix=/Users/fixture/wt=/build/phlegethon "
+            "--remap-path-prefix=/Users/fixture/.cargo=/cargo -C link-arg=-Wl,-S"
+        )
+        facts = self.facts(rustflags=flags, target_dir="/tmp/phlegethon-build/target")  # carries erisinky_commit only
+        self.assertRefuses("PHLEGETHON_COMMIT", repo=repo, facts=facts)
 
     def test_build_host_paths_that_differ_record_the_same_targets(self) -> None:
         other = (

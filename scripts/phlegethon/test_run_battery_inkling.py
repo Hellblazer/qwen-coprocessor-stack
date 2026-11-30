@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
 """Offline tests for run_battery_inkling.py and run-battery-inkling.sh (RDR-017 P3, bead gj36.4.2).
 
-Run: python3 -m unittest scripts/erisinky/test_run_battery_inkling.py
+Run: python3 -m unittest scripts/phlegethon/test_run_battery_inkling.py
 
 The server is a fake /props on port 0, the dispatch layer is a fake, the log is
 synthetic. No Node, no model, no inkling-mac, and ~/.qwen-coprocessor-stack is never
@@ -35,7 +35,7 @@ import run_battery as rb  # noqa: E402
 import run_battery_inkling as rbi  # noqa: E402
 import test_battery_metrics as tbm  # noqa: E402  (log-line builders)
 
-BUILD = "erisinky-0123456789ab"  # differs from the pool example's build on purpose
+BUILD = "phlegethon-0123456789ab"  # differs from the pool example's build on purpose
 
 
 class FakeProps:
@@ -194,7 +194,7 @@ class RefusalTests(Case):
         self.refused(self.argv(), "coder-mac.off")
 
     def test_refuses_on_the_wrong_build(self) -> None:
-        self.props.body["build_info"] = "erisinky-ffffffffffff"
+        self.props.body["build_info"] = "phlegethon-ffffffffffff"
         self.refused(self.argv(), "build_info")
 
     def test_a_build_that_contains_the_expected_string_is_accepted(self) -> None:
