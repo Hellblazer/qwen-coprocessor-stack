@@ -35,6 +35,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -42,6 +43,7 @@ import urllib.request
 import tarfile
 import unicodedata
 import zipfile
+import zlib
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 from typing import Any, Callable, Iterable, Iterator, NamedTuple
@@ -833,13 +835,49 @@ def _urlopen_retry(req: urllib.request.Request, timeout: float | None = None, de
     raise AssertionError("unreachable")
 
 
+def _within_deadline(fn: Callable[[], Any], deadline: float | None, what: str) -> Any:
+    """Run `fn` and give up when the monotonic `deadline` passes (bead 3nje).
+
+    urlopen's `timeout` is per socket operation: a body that trickles a byte at a time, or a DNS
+    lookup that blocks, never trips it. With a deadline `fn` runs in a daemon thread and the caller
+    waits at most what is left; on expiry DeadlineExceeded is raised and the thread is abandoned (its
+    own socket timeouts, capped at the time left when it started, end it; it holds no lock and writes
+    nothing). `fn`'s own exception is re-raised unchanged. No deadline: `fn` runs inline.
+    """
+    if deadline is None:
+        return fn()
+    remaining = deadline - _monotonic()
+    if remaining <= 0:
+        raise DeadlineExceeded("the time budget is spent")
+    box: dict[str, Any] = {}
+
+    def run() -> None:
+        try:
+            box["value"] = fn()
+        except BaseException as exc:  # handed to the caller below
+            box["error"] = exc
+
+    worker = threading.Thread(target=run, name="provenance-http", daemon=True)
+    worker.start()
+    worker.join(remaining)
+    if worker.is_alive():
+        raise DeadlineExceeded(f"{what} did not finish before the time budget ran out")
+    if "error" in box:
+        raise box["error"]
+    return box["value"]
+
+
 def _http_get_json(
     url: str, headers: dict[str, str], timeout: float | None = None, deadline: float | None = None
 ) -> Any:
     req = urllib.request.Request(url, headers=headers)
-    try:
+
+    def fetch() -> Any:
         with _urlopen_retry(req, timeout, deadline) as resp:
             return json.loads(resp.read())
+
+    try:
+        return _within_deadline(fetch, deadline, f"GET {url}")
     except urllib.error.HTTPError as exc:
         raise HttpStatusError(
             f"GET {url} failed: {exc}. Sanctioned next step: verify repo id / revision / network.", exc.code
@@ -1019,8 +1057,23 @@ def _require_gguf_magic(path: Path) -> None:
         )
 
 
+def _read_some(resp: Any, n: int, deadline: float | None) -> bytes:
+    """One body read of at most n bytes. With a deadline it is read1, which returns what one socket read
+    delivered: `read(n)` waits for all n bytes, so a body that trickles would not return to the caller's
+    deadline check until it ended (bead 3nje). Without a deadline it is `read(n)`, as it always was."""
+    if deadline is not None and hasattr(resp, "read1"):
+        return resp.read1(n)
+    return resp.read(n)
+
+
 def download_to_path(
-    url: str, dest_path: Path, headers: dict[str, str], chunk_size: int = 1 << 20, resume: bool = False
+    url: str,
+    dest_path: Path,
+    headers: dict[str, str],
+    chunk_size: int = 1 << 20,
+    resume: bool = False,
+    timeout: float | None = None,
+    deadline: float | None = None,
 ) -> tuple[str, int]:
     """Stream url to dest_path via a `.part` temp file. Returns (sha256, size).
 
@@ -1037,6 +1090,10 @@ def download_to_path(
     other offset, or a 416 restarts the file from zero. The exception is a 416
     that reports a total equal to the `.part` length: the file was complete
     when the earlier run died before its rename, so nothing is downloaded.
+
+    `timeout` (seconds, per socket operation, so it also bounds each body read) and `deadline` (a
+    `_monotonic()` value for the whole transfer, checked between chunks) are off by default; with
+    a deadline DeadlineExceeded ends the download and the partial file is removed as on any error.
     """
     dest_path.parent.mkdir(parents=True, exist_ok=True)
     part_path = dest_path.with_name(dest_path.name + ".part")
@@ -1055,7 +1112,12 @@ def download_to_path(
         complete = False
         if size:
             try:
-                resp = _urlopen_retry(urllib.request.Request(url, headers={**headers, "Range": f"bytes={size}-"}))
+                resp = _within_deadline(
+                    lambda: _urlopen_retry(
+                        urllib.request.Request(url, headers={**headers, "Range": f"bytes={size}-"}), timeout, deadline
+                    ),
+                    deadline, f"GET {_redact_url_query(url)}",
+                )
             except urllib.error.HTTPError as exc:
                 if exc.code != 416:
                     raise
@@ -1079,12 +1141,19 @@ def download_to_path(
                     h, size = hashlib.sha256(), 0
         if not complete:
             if resp is None:
-                resp = _urlopen_retry(urllib.request.Request(url, headers=headers))
+                resp = _within_deadline(
+                    lambda: _urlopen_retry(urllib.request.Request(url, headers=headers), timeout, deadline),
+                    deadline, f"GET {_redact_url_query(url)}",
+                )
             with resp:
                 total = _expected_total(resp, size)
                 with open(part_path, "ab" if size else "wb") as f:
                     while True:
-                        chunk = resp.read(chunk_size)
+                        if deadline is not None and _monotonic() >= deadline:
+                            raise DeadlineExceeded(
+                                f"the download of {_redact_url_query(url)} did not finish within the time budget"
+                            )
+                        chunk = _read_some(resp, chunk_size, deadline)
                         if not chunk:
                             break
                         f.write(chunk)
@@ -1131,7 +1200,13 @@ def _redact_url_query(url: str) -> str:
 
 
 def download_gh_artifact_zip(
-    url: str, dest_path: Path, headers: dict[str, str], *, allow_http_redirect: bool = False
+    url: str,
+    dest_path: Path,
+    headers: dict[str, str],
+    *,
+    allow_http_redirect: bool = False,
+    timeout: float | None = None,
+    deadline: float | None = None,
 ) -> tuple[str, int]:
     """Download a GitHub Actions artifact zip (the `archive_download_url`
     from the run-artifacts API).
@@ -1155,16 +1230,30 @@ def download_gh_artifact_zip(
     works; a real GitHub redirect is always https). Falls back to treating
     a non-redirect 2xx response as the artifact body directly (the shape a
     test double serves; the real API always redirects).
+
+    `timeout` is the per-socket-operation timeout for the body read after the redirect (a stalled
+    storage host is an error, not a hang); `deadline` (a `_monotonic()` value) is a wall-clock cap
+    on the whole body, checked between chunks. Both default to none (bead 3nje). Every refusal
+    here starts with "refusing:".
     """
     opener = urllib.request.build_opener(_NoRedirectHandler)
     req = urllib.request.Request(url, headers=headers)
     try:
-        resp = opener.open(req, timeout=30)
+        # Under the deadline too: a blocking DNS lookup or connect is not a socket read, so no timeout covers it.
+        try:
+            resp = _within_deadline(lambda: opener.open(req, timeout=30), deadline, f"GET {_redact_url_query(url)}")
+        except DeadlineExceeded:
+            raise DeadlineExceeded(
+                f"refusing: the request for the artifact at {_redact_url_query(url)} did not finish within the "
+                "time budget. Sanctioned next step: check the network, then re-run."
+            ) from None
     except urllib.error.HTTPError as exc:
         if exc.code in (301, 302, 303, 307, 308):
             location = exc.headers.get("Location")
             if not location:
-                raise ProvenanceError(f"GET {_redact_url_query(url)} redirected ({exc.code}) with no Location header")
+                raise ProvenanceError(
+                    f"refusing: GET {_redact_url_query(url)} redirected ({exc.code}) with no Location header"
+                )
             scheme = urllib.parse.urlsplit(location).scheme
             if scheme != "https" and not allow_http_redirect:
                 raise ProvenanceError(
@@ -1174,16 +1263,21 @@ def download_gh_artifact_zip(
                     "server; a real GitHub redirect is always https."
                 )
             try:
-                return download_to_path(location, dest_path, {})
+                return download_to_path(location, dest_path, {}, timeout=timeout, deadline=deadline)
+            except DeadlineExceeded:
+                raise DeadlineExceeded(
+                    f"refusing: the artifact download from redirect target {_redact_url_query(location)} "
+                    "did not finish within the time budget. Sanctioned next step: check the network, then re-run."
+                )
             except ProvenanceError:
                 # Re-raise WITHOUT download_to_path's own message, which embeds the
                 # full (SAS-token-bearing) URL verbatim.
                 raise ProvenanceError(
-                    f"artifact download failed from redirect target {_redact_url_query(location)}"
+                    f"refusing: artifact download failed from redirect target {_redact_url_query(location)}"
                 )
-        raise ProvenanceError(f"GET {_redact_url_query(url)} failed: {exc}")
+        raise ProvenanceError(f"refusing: GET {_redact_url_query(url)} failed: {exc}")
     except urllib.error.URLError as exc:
-        raise ProvenanceError(f"GET {_redact_url_query(url)} failed: {exc}")
+        raise ProvenanceError(f"refusing: GET {_redact_url_query(url)} failed: {exc}")
 
     dest_path.parent.mkdir(parents=True, exist_ok=True)
     part_path = dest_path.with_name(dest_path.name + ".part")
@@ -1191,14 +1285,23 @@ def download_gh_artifact_zip(
     size = 0
     try:
         with resp:
+            total = _expected_total(resp, 0)
             with open(part_path, "wb") as f:
                 while True:
-                    chunk = resp.read(1 << 20)
+                    if deadline is not None and _monotonic() >= deadline:
+                        raise DeadlineExceeded(
+                            f"refusing: the artifact download from {_redact_url_query(url)} did not finish "
+                            "within the time budget. Sanctioned next step: check the network, then re-run."
+                        )
+                    chunk = _read_some(resp, 1 << 20, deadline)
                     if not chunk:
                         break
                     f.write(chunk)
                     h.update(chunk)
                     size += len(chunk)
+        if total is not None and size != total:
+            # A connection that closes early reads as end-of-body (read1 does not raise IncompleteRead).
+            raise ProvenanceError(f"refusing: short read: {_redact_url_query(url)}: got {size} of {total} bytes")
     except BaseException:
         part_path.unlink(missing_ok=True)
         dest_path.unlink(missing_ok=True)
@@ -1570,14 +1673,26 @@ def build_gh_headers() -> dict[str, str]:
     return headers
 
 
-def fetch_gh_run_meta(gh_api_base: str, repo: str, run_id: int, headers: dict[str, str]) -> dict[str, Any]:
-    return _http_get_json(f"{gh_api_base}/repos/{repo}/actions/runs/{run_id}", headers)
+def fetch_gh_run_meta(
+    gh_api_base: str,
+    repo: str,
+    run_id: int,
+    headers: dict[str, str],
+    timeout: float | None = None,
+    deadline: float | None = None,
+) -> dict[str, Any]:
+    return _http_get_json(f"{gh_api_base}/repos/{repo}/actions/runs/{run_id}", headers, timeout, deadline)
 
 
 def fetch_gh_commit(
-    gh_api_base: str, repo: str, sha: str, headers: dict[str, str], timeout: float | None = None
+    gh_api_base: str,
+    repo: str,
+    sha: str,
+    headers: dict[str, str],
+    timeout: float | None = None,
+    deadline: float | None = None,
 ) -> dict[str, Any]:
-    return _http_get_json(f"{gh_api_base}/repos/{repo}/commits/{sha}", headers, timeout)
+    return _http_get_json(f"{gh_api_base}/repos/{repo}/commits/{sha}", headers, timeout, deadline)
 
 
 # GitHub answers /commits/{sha} for any commit in the repo's fork network, so a commit pushed only
@@ -1669,8 +1784,15 @@ def not_on_a_ref_message(repo: str, sha: str) -> str:
     )
 
 
-def fetch_gh_run_artifacts(gh_api_base: str, repo: str, run_id: int, headers: dict[str, str]) -> dict[str, Any]:
-    return _http_get_json(f"{gh_api_base}/repos/{repo}/actions/runs/{run_id}/artifacts", headers)
+def fetch_gh_run_artifacts(
+    gh_api_base: str,
+    repo: str,
+    run_id: int,
+    headers: dict[str, str],
+    timeout: float | None = None,
+    deadline: float | None = None,
+) -> dict[str, Any]:
+    return _http_get_json(f"{gh_api_base}/repos/{repo}/actions/runs/{run_id}/artifacts", headers, timeout, deadline)
 
 
 def parse_patched_build_txt(text: str) -> dict[str, str]:
@@ -1824,7 +1946,26 @@ def _apply_overlay(
 
     if not args.offline:
         headers = build_gh_headers()
-        meta = fetch_gh_run_meta(args.gh_api_base, args.overlay_repo, overlay_run_id, headers)
+        # The run-metadata and artifact-list calls are small JSON documents: a read timeout per request
+        # (GH_META_TIMEOUT_S) and one wall-clock deadline for each (GH_META_BUDGET_S, retry waits
+        # included). The artifact zip (~45 MB) is not timed this way. ProvenanceError: an HTTP error, an
+        # unreachable host or DeadlineExceeded; OSError a read that timed out or a reset, ValueError a
+        # 200 that is not JSON, HTTPException a malformed response.
+        lookup_errors = (ProvenanceError, OSError, ValueError, http.client.HTTPException)
+        try:
+            meta = fetch_gh_run_meta(
+                args.gh_api_base, args.overlay_repo, overlay_run_id, headers,
+                timeout=GH_META_TIMEOUT_S, deadline=_monotonic() + GH_META_BUDGET_S,
+            )
+        except lookup_errors as exc:
+            raise ProvenanceError(
+                f"refusing: could not read the metadata of run {args.overlay_repo}#{overlay_run_id}: {exc}. "
+                "Sanctioned next step: check the network or GitHub's status, then re-run."
+            ) from exc
+        if not isinstance(meta, dict):
+            raise ProvenanceError(
+                f"refusing: the metadata of run {args.overlay_repo}#{overlay_run_id} is not a JSON object."
+            )
         if meta.get("conclusion") != "success":
             raise ProvenanceError(
                 f"refusing: workflow run {args.overlay_repo}#{overlay_run_id} "
@@ -1847,11 +1988,11 @@ def _apply_overlay(
                 "unverifiable base commit."
             )
         # Both lookups are timed (GH_COMMIT_TIMEOUT_S a request, GH_REF_CHECK_BUDGET_S for the ref check).
-        # ProvenanceError: an HTTP error or an unreachable host. OSError covers a read that timed out or a
-        # reset, ValueError a 200 that is not JSON, HTTPException a malformed response.
-        lookup_errors = (ProvenanceError, OSError, ValueError, http.client.HTTPException)
         try:
-            fetch_gh_commit(args.gh_api_base, args.overlay_repo, head_sha, headers, timeout=GH_COMMIT_TIMEOUT_S)
+            fetch_gh_commit(
+                args.gh_api_base, args.overlay_repo, head_sha, headers,
+                timeout=GH_COMMIT_TIMEOUT_S, deadline=_monotonic() + GH_COMMIT_BUDGET_S,
+            )
         except lookup_errors as exc:
             raise ProvenanceError(
                 f"refusing: run {args.overlay_repo}#{overlay_run_id} head_sha "
@@ -1876,9 +2017,24 @@ def _apply_overlay(
         # to "some successful run of the right repo/workflow" -- list the
         # run's artifacts, require the named one present and unexpired, then
         # download and hash its contents against the local files.
-        artifacts_meta = fetch_gh_run_artifacts(args.gh_api_base, args.overlay_repo, overlay_run_id, headers)
+        try:
+            artifacts_meta = fetch_gh_run_artifacts(
+                args.gh_api_base, args.overlay_repo, overlay_run_id, headers,
+                timeout=GH_META_TIMEOUT_S, deadline=_monotonic() + GH_META_BUDGET_S,
+            )
+        except lookup_errors as exc:
+            raise ProvenanceError(
+                f"refusing: could not list the artifacts of run {args.overlay_repo}#{overlay_run_id}: {exc}. "
+                "Sanctioned next step: check the network or GitHub's status, then re-run."
+            ) from exc
+        if not isinstance(artifacts_meta, dict) or not isinstance(artifacts_meta.get("artifacts", []), list):
+            raise ProvenanceError(
+                f"refusing: the artifact list of run {args.overlay_repo}#{overlay_run_id} is not the expected "
+                "JSON object with an `artifacts` list."
+            )
         artifact = next(
-            (a for a in artifacts_meta.get("artifacts", []) if a.get("name") == artifact_name), None
+            (a for a in artifacts_meta.get("artifacts", []) if isinstance(a, dict) and a.get("name") == artifact_name),
+            None,
         )
         if artifact is None:
             raise ProvenanceError(
@@ -1908,23 +2064,40 @@ def _apply_overlay(
         allow_http_redirect = gh_api_host in ("127.0.0.1", "localhost", "::1")
         with tempfile.TemporaryDirectory() as td:
             artifact_zip = Path(td) / "artifact.zip"
-            download_gh_artifact_zip(download_url, artifact_zip, headers, allow_http_redirect=allow_http_redirect)
-            with zipfile.ZipFile(artifact_zip) as zf:
-                names = zf.namelist()
-                remote_dll_name = next((n for n in names if Path(n).name == replacement_path.name), None)
-                if remote_dll_name is None:
-                    raise ProvenanceError(
-                        f"refusing: artifact {artifact_name!r} does not contain "
-                        f"{replacement_path.name!r}."
-                    )
-                remote_dll_bytes = zf.read(remote_dll_name)
-                remote_txt_name = next((n for n in names if Path(n).name == "PATCHED-BUILD.txt"), None)
-                if remote_txt_name is None:
-                    raise ProvenanceError(
-                        f"refusing: artifact {artifact_name!r} does not contain "
-                        "PATCHED-BUILD.txt."
-                    )
-                remote_txt_bytes = zf.read(remote_txt_name)
+            try:
+                download_gh_artifact_zip(
+                    download_url, artifact_zip, headers, allow_http_redirect=allow_http_redirect,
+                    timeout=GH_ZIP_TIMEOUT_S, deadline=_monotonic() + GH_ZIP_BUDGET_S,
+                )
+            except (OSError, http.client.HTTPException) as exc:  # a reset, a read that timed out, a bad response
+                raise ProvenanceError(
+                    f"refusing: the artifact zip of run {args.overlay_repo}#{overlay_run_id} could not be "
+                    f"downloaded: {type(exc).__name__}: {exc}. Sanctioned next step: re-run."
+                ) from exc
+            # A 200 that is not a zip (an HTML error page), a truncated or corrupt one, an unsupported
+            # compression method or an encrypted member is a refusal, not a traceback.
+            try:
+                with zipfile.ZipFile(artifact_zip) as zf:
+                    names = zf.namelist()
+                    remote_dll_name = next((n for n in names if Path(n).name == replacement_path.name), None)
+                    if remote_dll_name is None:
+                        raise ProvenanceError(
+                            f"refusing: artifact {artifact_name!r} does not contain "
+                            f"{replacement_path.name!r}."
+                        )
+                    remote_dll_bytes = zf.read(remote_dll_name)
+                    remote_txt_name = next((n for n in names if Path(n).name == "PATCHED-BUILD.txt"), None)
+                    if remote_txt_name is None:
+                        raise ProvenanceError(
+                            f"refusing: artifact {artifact_name!r} does not contain "
+                            "PATCHED-BUILD.txt."
+                        )
+                    remote_txt_bytes = zf.read(remote_txt_name)
+            except (zipfile.BadZipFile, EOFError, zlib.error, NotImplementedError, RuntimeError) as exc:
+                raise ProvenanceError(
+                    f"refusing: the artifact zip of run {args.overlay_repo}#{overlay_run_id} is not a readable "
+                    f"zip: {type(exc).__name__}: {exc}. Sanctioned next step: re-run, or check the run's artifact."
+                ) from exc
 
         remote_dll_sha = hashlib.sha256(remote_dll_bytes).hexdigest()
         if remote_dll_sha.lower() != actual_sha256.lower() or len(remote_dll_bytes) != actual_size:
@@ -2046,7 +2219,17 @@ def cmd_add_runtime(args: argparse.Namespace) -> int:
 # add-source-build (RDR-017 item 2, bead gj36.3.4)
 # --------------------------------------------------------------------------
 
-GH_COMMIT_TIMEOUT_S = 30  # the GitHub commit lookup gives up after this long (add-runtime's calls are untimed)
+GH_COMMIT_TIMEOUT_S = 30  # the GitHub commit lookup gives up after this long, a request at a time
+GH_COMMIT_BUDGET_S = 120  # and after this long in all (retry waits, a trickling body or a blocking lookup included)
+# The artifact zip (~45 MB): a stalled read is an error after GH_ZIP_TIMEOUT_S, and the whole body must arrive within
+# GH_ZIP_BUDGET_S (30 minutes: ~45 MB at 25 KB/s) (bead 3nje).
+GH_ZIP_TIMEOUT_S = 120
+GH_ZIP_BUDGET_S = 1800
+# add-runtime's run-metadata and artifact-list reads (bead 3nje): a request gives up after
+# GH_META_TIMEOUT_S, and each call (retry waits included) is cut off GH_META_BUDGET_S after it starts,
+# which also covers a body that trickles and a DNS lookup that blocks.
+GH_META_TIMEOUT_S = 60
+GH_META_BUDGET_S = 120
 SOURCE_BUILD_TOOLCHAIN_FILE = "rust-toolchain.toml"
 
 # What build-facts.sh emits (scripts/erisinky/build-facts.sh); `rustflags`, `target_dir` and
@@ -2496,7 +2679,10 @@ def cmd_add_source_build(args: argparse.Namespace) -> int:
     # or a reset, ValueError a 200 that is not JSON, HTTPException a malformed response.
     gh_headers = build_gh_headers()
     try:
-        gh_commit = fetch_gh_commit(args.gh_api_base, repo, commit, gh_headers, timeout=GH_COMMIT_TIMEOUT_S)
+        gh_commit = fetch_gh_commit(
+            args.gh_api_base, repo, commit, gh_headers,
+            timeout=GH_COMMIT_TIMEOUT_S, deadline=_monotonic() + GH_COMMIT_BUDGET_S,
+        )
     except (ProvenanceError, OSError, ValueError, http.client.HTTPException) as exc:
         raise refuse(
             f"GitHub has no usable answer for commit {commit} in {repo} ({exc})",
@@ -3171,12 +3357,19 @@ def cmd_verify(args: argparse.Namespace) -> int:
     # head; never applies to a MISMATCH.
     allow_missing = list(getattr(args, "allow_missing", None) or [])
     overall_bad = False
+    n_verified = n_skipped = 0
     for entry in entries:
         entry_bad = False
         allowed_gaps: list[str] = []
         if entry.get("trust_tier") == "self-built" and host != "mac":
             # A self-built runtime is a laptop binary: validate refuses any verified_on but ["mac"], so
             # appending another host would write a manifest that fails its own validation (bead jdzm).
+            if select_all and not entry_id:
+                # --all on another host: self-built entries are laptop-only (RDR-017), so they are not part of
+                # that host's set. Noted per entry; not counted toward the exit code (bead 3nje).
+                print(f"skipped: self-built, host mac only: {entry['id']}")
+                n_skipped += 1
+                continue
             print(f"REFUSED {entry['id']}: a self-built runtime is verified on mac only, not on {host!r}")
             overall_bad = True
             continue
@@ -3207,6 +3400,7 @@ def cmd_verify(args: argparse.Namespace) -> int:
         if entry_bad:
             overall_bad = True
         else:
+            n_verified += 1
             vo = entry.setdefault("verified_on", [])
             if host not in vo:
                 vo.append(host)
@@ -3220,6 +3414,12 @@ def cmd_verify(args: argparse.Namespace) -> int:
                 entry.pop("missing_on_host", None)
 
     save_manifest(args.manifest, manifest)
+    if n_skipped:
+        print(f"verified {n_verified}, skipped {n_skipped}")
+        if n_verified == 0 and not overall_bad:
+            # Exit 0 is the decision (the skipped entries are not part of this host's set), but a run that
+            # verified nothing must not read as a pass of something.
+            print(f"nothing was verified on host {host!r}: all {n_skipped} selected entries were skipped")
     return 2 if overall_bad else 0
 
 
