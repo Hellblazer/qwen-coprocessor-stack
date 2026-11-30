@@ -862,6 +862,24 @@ Turn it on only when all of these hold:
    reloaded through `launchctl` (never by running the script by hand: it reaps
    MLX servers at start).
 
+**New binary path: grant Full Disk Access first.** Every new
+`runtimes/erisinky-<binsha12>/inkling` is a new unsigned binary to macOS, and
+launchd cannot start it against `/Volumes/SanHell` until it has Full Disk Access
+(System Settings > Privacy & Security > Full Disk Access, add the binary). Do
+this before the keepalive's first spawn of the new path, that is before the
+reload that points `INKLING_MANIFEST_ID` at it. Without it the engine hangs
+silently before it opens the GGUF (47 min on 2026-11-29; about 20 min on
+`erisinky-aacedf738229`), and vision-mac, which reads the same volume, stalls
+behind it. The keepalive now catches this: if the engine has not opened the
+GGUF, and is not listening, `INKLING_FIRST_OPEN_S` seconds (default 90; 0
+disables the check) after a spawn, it kills that one pid, logs
+`ALERT inkling-mac: pid N (<binary>) has not opened <GGUF> ... a macOS TCC
+block` naming the binary, posts a macOS notification (`QWEN_KEEPALIVE_NOTIFY=0`
+mutes it) and refuses that path with `REFUSING to launch inkling-mac` for an
+hour. A different path is spawned at once; the same path is tried once more
+after the hour. An engine that is reading the model is never touched: the
+existing 900 s load budget still applies to it.
+
 What the slot does:
 
 - **Gate before every spawn.** The binary is hashed against the manifest

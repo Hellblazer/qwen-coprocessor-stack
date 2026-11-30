@@ -61,6 +61,8 @@ INKLING_GGUF="$HF_HOME/provenance/lmstudio-community__Inkling-2-Mini-GGUF/23c938
 INKLING_CTX=131072
 INKLING_RETRY_FIRST=60    # s to the first retry of a refused adopt gate
 INKLING_RETRY_EVERY=300   # s between later retries
+INKLING_FIRST_OPEN_S="${INKLING_FIRST_OPEN_S:-90}"   # s after a spawn within which the engine must have the GGUF open (or be listening), else it is treated as a macOS TCC block (RDR-017 close-critique S6); 0 disables the check
+INKLING_TCC_BACKOFF_S=3600  # s a binary path that was killed as TCC-blocked is not spawned again (a new path is spawned at once)
 INKLING_REGATE_EVERY=3600 # s a pass is reused for its pid; then re-gated. A refusal alerts again after the same time
 INKLING_RUNTIMES_RE=$(printf '%s' "$INKLING_RUNTIMES_DIR" | sed 's/[][\.*^$+?(){}|]/\\&/g')   # the runtimes dir as a literal in an ERE (a dot in $HOME must not match any character)
 INKLING_PAT="^${INKLING_RUNTIMES_RE}/erisinky-[0-9a-f]+/inkling serve-openai .*--port 8086( |\$)"  # an install dir (hex) directly under the runtimes dir, argv0 first, port 8086 only, end-anchored: spares :80861, :8085, a build tree's or a checkout's binary and an erisinky-<hex> dir elsewhere (dogv S6, bead 41t3)
@@ -83,10 +85,22 @@ INKLING_GATE_PID=0; INKLING_GATE_STATE=""; INKLING_GATE_T=0; INKLING_GATE_RETRY_
 INKLING_GATE_ALERT=""; INKLING_GATE_ALERT_T=0
 INKLING_FOREIGN_PID=0; INKLING_FOREIGN_T=0   # the foreign :8086 listener last alerted about, and when
 INKLING_READY=0; INKLING_STARTS=0; INKLING_NEXT_START=0
+INKLING_FIRST_OPEN_BY=0; INKLING_SPAWN_EXE=""; INKLING_TCC_EXE=""; INKLING_TCC_T=0   # TCC watch: the first-open deadline of the last spawn (0 = not armed), the binary it ran, the binary path last killed as TCC-blocked and when
 up()  { curl -s --max-time 5 "http://localhost:$1/v1/models" 2>/dev/null | grep -q '"object"'; }
 uph() { curl -sf --max-time 5 "http://localhost:$1/health" 2>/dev/null | grep -q 'ok'; }  # llama.cpp embed/rerank expose /health, not a model list
 log() { echo "$(date '+%H:%M:%S') $*"; }
 kpid(){ [ "${1:-0}" -gt 0 ] 2>/dev/null && kill "$1" 2>/dev/null; }
+# A macOS notification Sam sees, at most one per hour per kind. QWEN_KEEPALIVE_NOTIFY=0 mutes it (the same switch as
+# keepalive-coprocessor.sh). Never breaks the loop: backgrounded, every failure swallowed. Messages are fixed text.
+notify_sam(){
+  local kind=$1 msg=$2 last
+  [ "${QWEN_KEEPALIVE_NOTIFY:-1}" = 0 ] && return 0
+  eval "last=\${NOTIFY_T_$kind:-}"
+  if [ -n "$last" ] && [ $((SECONDS - last)) -lt 3600 ]; then return 0; fi
+  eval "NOTIFY_T_$kind=\$SECONDS"
+  { osascript -e "display notification \"$msg\" with title \"qwen keepalive\"" </dev/null >/dev/null 2>&1 || true; } &
+  return 0
+}
 # Only signal a pid the pidfile still legitimately owns. A pidfile outlives its process, the
 # OS recycles the number, and an unvalidated `kill` then lands on a stranger: the rerank
 # pidfile held 1464, which by then was a WebKit networking process (jh3).
@@ -447,6 +461,11 @@ start_inkling(){
   if [ -n "$other" ]; then
     inkling_refuse engine "another inkling engine is running (pid $other)"; return 0
   fi
+  # A binary path that was killed as TCC-blocked is not spawned again until an hour has passed or the path changes
+  # (a new erisinky-<hex> install dir): respawning it would hang the same way and stall vision-mac behind it.
+  if [ "$INKLING_TCC_EXE" = "$INKLING_EXE" ] && [ $((SECONDS - INKLING_TCC_T)) -lt "$INKLING_TCC_BACKOFF_S" ]; then
+    inkling_refuse tcc "$INKLING_EXE was killed for not opening the GGUF within ${INKLING_FIRST_OPEN_S}s (a macOS TCC block): grant Full Disk Access to that binary; it is tried again after $((INKLING_TCC_BACKOFF_S / 60)) min, or at once under a new install path"; return 0
+  fi
   INKLING_REFUSED=""
   # Spawn backoff, 20 s doubling to 10 min, as for coder-mac: a server that dies at load must not
   # reread 17 GB every tick. inkling_up clears it on the first good completion.
@@ -460,6 +479,63 @@ start_inkling(){
     >> "$LOGDIR/inkling-mac.log" 2>&1 & INKLING_PID=$!   # append: a load crash's output must survive the respawn
   INKLING_DEADLINE=$(( $(date +%s) + LOAD_BUDGET ))
   log "inkling-mac spawned (pid $INKLING_PID); load budget ${LOAD_BUDGET}s"
+  INKLING_SPAWN_EXE="$INKLING_EXE"; INKLING_FIRST_OPEN_BY=0
+  case "$INKLING_FIRST_OPEN_S" in ''|*[!0-9]*) INKLING_FIRST_OPEN_S=90 ;; esac
+  [ "$INKLING_FIRST_OPEN_S" -gt 0 ] && INKLING_FIRST_OPEN_BY=$(( $(date +%s) + INKLING_FIRST_OPEN_S ))
+  return 0
+}
+# --- TCC fail-fast (RDR-017 close-critique S6) -------------------------------------------------------------------------
+# A new unsigned erisinky binary path needs macOS Full Disk Access before its first launchd spawn. Without it the
+# engine hangs silently before it reads the GGUF on /Volumes/SanHell (47 min on 2026-11-29, ~20 min on
+# runtimes/erisinky-aacedf738229/inkling), and vision-mac, which reads the same volume, stalls behind it. The load
+# budget (900 s) cannot tell that from a slow load; the first-open window can: an engine that is reading the model has
+# the GGUF open (an fd, or the mapping gguf.rs keeps after it closes the fd) within seconds of the spawn.
+# inkling_has_gguf_open <pid>: 0 = open, 1 = not open, 2 = unknown (lsof gave nothing for the pid, or timed out).
+# lsof is bounded and called by path, so a process stuck in the kernel cannot hang the loop.
+inkling_has_gguf_open(){
+  local out real
+  out=$(/usr/bin/perl -e 'alarm shift; exec @ARGV; exit 127' 15 lsof -nP -p "$1" -Fn 2>/dev/null)
+  [ -n "$out" ] || return 2
+  real=$(inkling_realpath "$INKLING_GGUF")
+  printf '%s\n' "$out" | grep -qxF -e "n$INKLING_GGUF" -e "n$real" && return 0
+  return 1
+}
+# inkling_kill_engine <pid>: TERM, then KILL after 5 s, that one pid only (kpid refuses a pid that is not a positive number).
+inkling_kill_engine(){
+  local pid="$1" i
+  [ "${pid:-0}" -gt 0 ] 2>/dev/null || return 0   # never kill 0 / kill -0 0: that addresses the whole process group
+  kpid "$pid"
+  for i in $(seq 1 25); do
+    kill -0 "$pid" 2>/dev/null || return 0
+    sleep 0.2
+  done
+  [ "${pid:-0}" -gt 0 ] 2>/dev/null && kill -9 "$pid" 2>/dev/null
+  return 0
+}
+# inkling_tcc_watch: one tick of the first-open check, armed by start_inkling. It disarms when the engine has the GGUF
+# open, is listening, or is gone. Past the deadline with none of those it kills the pid (only that one), logs an ALERT
+# naming the binary and the fix, posts the notification, and start_inkling then refuses that path for an hour.
+inkling_tcc_watch(){
+  local pid="$INKLING_PID" cmd rc
+  [ "$INKLING_FIRST_OPEN_BY" -gt 0 ] 2>/dev/null || return 0
+  if ! { [ "$pid" -gt 0 ] 2>/dev/null && kill -0 "$pid" 2>/dev/null; }; then INKLING_FIRST_OPEN_BY=0; return 0; fi
+  # the recorded pid must still be the engine this slot spawned (a reused pid is a stranger)
+  cmd=$(ps -o command= -p "$pid" 2>/dev/null | head -n 1)
+  case "$cmd" in *"$INKLING_SPAWN_EXE"*) ;; *) INKLING_FIRST_OPEN_BY=0; return 0 ;; esac
+  if [ "$(lsof -tiTCP:8086 -sTCP:LISTEN 2>/dev/null | head -1)" = "$pid" ]; then INKLING_FIRST_OPEN_BY=0; return 0; fi
+  inkling_has_gguf_open "$pid"; rc=$?
+  if [ "$rc" -eq 0 ]; then
+    INKLING_FIRST_OPEN_BY=0
+    [ "$INKLING_TCC_EXE" = "$INKLING_SPAWN_EXE" ] && INKLING_TCC_EXE=""   # this path reads the model: the block is lifted
+    return 0
+  fi
+  [ "$rc" -eq 1 ] || return 0   # unknown is never counted as blocked
+  [ "$(date +%s)" -ge "$INKLING_FIRST_OPEN_BY" ] || return 0
+  log "ALERT inkling-mac: pid $pid ($INKLING_SPAWN_EXE) has not opened $INKLING_GGUF ${INKLING_FIRST_OPEN_S}s after the spawn and is not listening — a macOS TCC block. Killed that pid. Grant Full Disk Access to $INKLING_SPAWN_EXE (System Settings > Privacy & Security > Full Disk Access); it is tried again after $((INKLING_TCC_BACKOFF_S / 60)) min or under a new path. vision-mac reads the same volume and stalls while this hangs"
+  inkling_kill_engine "$pid"
+  notify_sam inkling_tcc "inkling-mac was killed: grant Full Disk Access to the new erisinky binary (see the keepalive log)"
+  INKLING_TCC_EXE="$INKLING_SPAWN_EXE"; INKLING_TCC_T=$SECONDS
+  INKLING_PID=0; INKLING_DEADLINE=0; INKLING_FIRST_OPEN_BY=0
 }
 # inkling_health_code: the HTTP status of /health (200 serving, 503 loading), 000 when nothing answers.
 inkling_health_code(){
@@ -606,7 +682,7 @@ inkling_tick(){
   if [ -e "$INKLING_OFF_FILE" ]; then
     if pgrep -f "$INKLING_PAT" >/dev/null 2>&1; then
       log "inkling-mac switched off ($INKLING_OFF_FILE present) — stopping"
-      reap_pat "$INKLING_PAT" inkling-mac; INKLING_PID=0; INKLING_DEADLINE=0
+      reap_pat "$INKLING_PAT" inkling-mac; INKLING_PID=0; INKLING_DEADLINE=0; INKLING_FIRST_OPEN_BY=0
     fi
   else
     listener=$(lsof -tiTCP:8086 -sTCP:LISTEN 2>/dev/null | head -1)
@@ -624,6 +700,7 @@ inkling_tick(){
       esac
     fi
     guard_single "$INKLING_PAT" 8086 inkling-mac
+    inkling_tcc_watch
     ensure_mlx 8086 inkling-mac INKLING_PID INKLING_DEADLINE start_inkling "$INKLING_MIN_FREE_GB" inkling_up
   fi
 }
