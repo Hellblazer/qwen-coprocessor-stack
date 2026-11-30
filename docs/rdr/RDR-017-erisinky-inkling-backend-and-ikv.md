@@ -672,6 +672,8 @@ pinning 1.95.0; capture three real qwen-code request bodies by pointing one
 sends (tools, stream, `max_tokens`, reasoning fields) before the renderer is
 written. Exit: the captures are committed to the fork as test fixtures.
 
+P0 result (bead z7dk, closed 2026-11-28; T2 `017-p0-request-log`): the qwen-code 0.15.6 request log, three captured runs, 22 POSTs, went through the `classify_requests.py` classifier (15 unit tests, commit e6942b3): 0 side requests and 0 prefix breaks. The runs were too short to exercise compression or forked-agent side requests.
+
 #### Phase 1 (CLOSED, 2026-11-29): Endpoint (fork, item 1)
 
 Closed on erisinky `132edf5`, bead gj36.2; results are under each gate and in
@@ -764,7 +766,9 @@ engine trait, then the real engine. Gates:
   to the single-token kernel, which does not read the batch layout, and gave
   wrong logits that varied run to run (KL 0.06 to 16 upstream). Prefix reuse can
   send a one-token suffix after a restore, so the fork was exposed. G1a to G1c were
-  re-run on c563ff7, the tree after PR #9, and are recorded on beads eza3 and und7:
+  re-run on c563ff7, the tree of PR #9, which is identical to the served `9792189fa312`
+  (`git diff --stat c563ff7 9792189` is empty; `9792189` is the merge of PR #9 onto PR #8),
+  and are recorded on beads eza3 and und7:
   `inkling binv` identical at every split including the 41,476-token head; G1a
   126/126 and 24/24; G1c every arm including the pin (live and swapped, 64/64 at
   KL 0, with failing controls); G1b decode 61/61 at worst KL 0.002639 and 25/25
