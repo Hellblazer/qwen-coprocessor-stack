@@ -11,16 +11,17 @@ Mac keepalive (the script that starts and watches the Mac's model servers) has a
 for it. The fourth, reusing `.ikv` files (precomputed attention state for a block of
 text, so the engine need not read that text again) on our request path, is not
 delivered. It stopped at the design because the one measurement we could afford offline
-said the gain was close to zero. That measurement used mini-swe-agent traffic. We did not
+said the gain was close to zero. That measurement used mini-swe-agent traffic (mini-swe-agent is the agent harness behind our SWE-bench runs; SWE-bench is a set of real GitHub bug-fix tasks). We did not
 measure qwen-code traffic at the content level, so the question is not settled.
 
 The slot ships off and is not pooled (never picked by automatic routing, only by name).
 
 ## What shipped
 
-Speed on the M4 Max, same quantization (Q4_K_M), from bead `ijzg`: decode 79-80 tok/s at
-2.4K tokens of context and 53.7 at 28.5K, against 20 tok/s for the llama.cpp fork that
-bead `gajx` served.
+Speed on the M4 Max, from bead `ijzg`: decode (generating tokens) 79-80 tok/s (tokens
+per second) at 2.4K tokens of context and 53.7 at 28.5K, for Q4_K_M on erisinky, against
+20 tok/s for UD-Q8_K_XL with a draft model on llama.cpp (bead `gajx`). They differ in
+runtime and in quantization.
 
 - **P0** (`gj36.1`, `z7dk`): `rust-toolchain.toml` pinned to 1.95.0; three real qwen-code
   request logs captured and classified (22 requests, 0 side requests, 0 prefix breaks).
@@ -36,10 +37,13 @@ bead `gajx` served.
   #179-#181; the manifest entry is #181; example config #183) and parked contexts in
   erisinky (PR #7). G2a reproducible build met on the laptop (two clean builds, same sha256),
   G2b refusal met, G2d supervisor met with no supervisor change, G2e interleaving met on
-  main-loop requests, G2f coexistence recorded. G2c falsified; see D2.
+  main-loop requests, G2f coexistence recorded. G2c falsified; see D2. G2b, G2d (on
+  `234938483af0`) and G2e ran on earlier builds and were not re-run on the served
+  `9792189fa312`; G2e's swap plan changed when the pinned head arrived (a second
+  session's first request now prefills from the pinned head, not in full).
 - **P3** (`gj36.4`): battery on build `erisinky@9792189fa312`. Arm A (effort 0.9) 9/9 at
   53.1 s median; arm B (effort 0.1, the counting arm) 9/9 at 31.57 s against the 134 s
-  baseline. G3a, G3b met; G3c triggered the SWE-bench rerun: 15/25 resolved, the same count as
+  baseline (a different runtime, prefix cache and effort, so the comparison is loose). G3a, G3b met; G3c triggered the SWE-bench rerun: 15/25 resolved, the same count as
   `gajx`, in 3.36 h against 16.2 h. One run per arm and four things changed at once, so
   the difference is not attributable.
 - **P4** (`gj36.5`, `gj36.5.1`): stopped at the design; nothing built.
@@ -53,7 +57,7 @@ erisinky PRs: `jktv` #10 (command-buffer abort tests), `h75z` #11 (empty-name fi
 contexts), `ri8y` #20 (cancellable prefill), `rdm2` #22 (upstream PR #3, pair-layout
 prefill), `gj36` #24 (chat-template guard). This repo: `3nje` #195 (bounded reads in
 provenance), `mnz4` #196 (coder-mac and inkling-mac mutual exclusion), `gj36` #199
-(keepalive first-open fail-fast). Not ported: upstream PR #4, because the M4 Max does not
+(keepalive first-open fail-fast; merged, live only after a keepalive reload Sam approves). Not ported: upstream PR #4, because the M4 Max does not
 show the bug it fixes.
 
 The served build predates all of these. erisinky main (`270ac8b`) is ahead of the manifested
@@ -93,13 +97,13 @@ own.
 missing failure mode.* TCC is macOS's per-program permission system; Full Disk Access
 (FDA) is the grant that lets a program read an external volume. Expected: Full Disk Access on `/bin/bash` covers the
 engine it starts. Happened: each new install path, `runtimes/erisinky-<binsha12>/inkling`,
-hung silently at its first spawn under launchd until someone granted access: 47 minutes
+hung silently at its first spawn under launchd (macOS's service manager, which runs the keepalive) until someone granted access: 47 minutes
 on 2026-11-29, about 20 minutes for the P3 binary. There was no error and no log line. We did not separate
 whether the grant attaches to the path, the binary hash or the keepalive job. The hang also
-stalled vision-mac, which reads the same volume, for as long as it lasted (it
+stalled vision-mac (the Mac's vision model server, started by the same keepalive), which reads the same volume, for as long as it lasted (it
 recovered 42 s after the engine stopped). Bead `gj36.3.14` was closed "PASS" because a later
 clean reload served in 35 s, though the gate's own falsifier (a silent hang) had fired; the
-close critique caught it (S1, S6) and the RDR now says falsified. The fix is PR #199: the
+close critique caught it (S1, S6) and the RDR now says falsified. The fix is PR #199 (merged, but live only after a keepalive reload Sam approves): the
 keepalive kills an engine that has not opened the model file within 90 s, alerts naming the
 binary to grant, and refuses that path for an hour. Its checks are offline; a real TCC block was
 not exercised. Next time: any new unsigned binary on this Mac needs a grant before its first
@@ -164,12 +168,18 @@ critique caught it (S5). Since erisinky PR #24 (`270ac8b`), `serve-openai` refus
 whose template sha256 is not the pinned `53a9035f...`, before binding the port. `run` and
 `chat` are not guarded; they never read the template.
 
-**D9. Gate records were missing for nine beads.** *Missing Day 2 operation.* When the three
-phase rollups ran (2026-11-30), nine beads had no gate record and were re-checked
-first (gj36.2.8, .2.17, .3.3, .3.5, .3.6, .3.8, .3.9, .4.3, .4.6); all came back justified,
-gj36.4.6 once its result record was written. Records are now archived with pointers
-`gate-records-rdr-017-phase-{1,2,3}`. Next time: run the rollup at each phase close, not at
-the RDR's.
+**D9. Closing gate records did not count for nine beads.** *Missing Day 2 operation.* When
+the three phase rollups ran (2026-11-30), nine beads (gj36.2.8, .2.17, .3.3, .3.5, .3.6,
+.3.8, .3.9, .4.3, .4.6) did have gate records, but the rollup read them as open. Their newest
+record was partial or not-justified (`.2.17` and `.4.6` had one partial critique; `.3.3`, `.3.5`,
+`.3.6`, `.3.8` and `.4.3` ended partial or not-justified), or the closing confirmation was
+tagged to another bead (the confirm for `.2.8` carried only `bead:gj36.2.7`), or it sorted
+older than a round-numbered critique (`.3.9`: a title without `-rN` sorts as round 0). Each was
+re-checked and all came back justified (`.4.6` after its battery RESULT record was written).
+Records are now archived with pointers `gate-records-rdr-017-phase-{1,2,3}`. Next time: after
+fixing review findings, write a justified confirmation; tag a confirmation with every bead it
+closes; give every record a round number; run the rollup at each phase close, not at the
+RDR's.
 
 **D10. Fork hygiene and tests.** *Missing cross-cutting concern.* Four critiques of our
 fork commits (2026-11-30) found review-round commits and back-merges on the forks' `main`, two
@@ -187,8 +197,8 @@ main.
 | Category | Count | Items | Preventable? |
 |---|---|---|---|
 | Unvalidated assumption | 3 | D3, D5, D6 | Yes, spike (D3, D6); D5 needed content-level logs |
-| Missing failure mode | 2 (plus D2) | D7, D8 | D8 yes; D7 inherited from upstream |
-| Missing Day 2 operation | 2 | D2, D9 | Yes, spike (D2: one spawn of a fresh binary under launchd) |
+| Missing failure mode | 2 (plus D2) | D7, D8 | D8 yes; D7 was a pre-existing bug |
+| Missing Day 2 operation | 2 | D2, D9 | Yes: D2 by one watched spawn of a fresh binary under launchd; D9 by a rollup at each phase close |
 | Missing cross-cutting concern | 2 | D1, D10 | Yes, ask early |
 | Deferred critical constraint | 1 | D4 | Yes, decide at the gate |
 
@@ -217,6 +227,7 @@ main.
 ## Loose ends
 
 - `q40r` and children: fork cleanup, open.
+- PR #199 (first-open fail-fast) is merged but not live: it needs a keepalive reload Sam approves. `mnz4` is already live.
 - A new manifested build is a future decision; nothing from the follow-up list is served.
 - `Hellblazer/inkling-ikv` is kept as a fork and is not allowlisted.
 - Sparse `Kv256kPool` and `.ikv` as a dispatch `agentKind` stay out of scope.
