@@ -1001,7 +1001,7 @@ time, on the laptop only (not hellmini). The P3 build is manifest entry
   `/Volumes/SanHell` and the gate's interpreter lookup timed out, until access
   was granted. It recurred on 2026-11-29 for the P3 binary
   `runtimes/erisinky-aacedf738229/inkling`: the first spawn stalled about 20
-  minutes and vision-mac stalled with it, until a grant cleared it (bead gj36.4
+  minutes and vision-mac stalled with it, until a grant cleared it (bead gj36.4.4
   note). Observed: both new install directories stalled at their first spawn
   until a grant was made. Whether the grant attaches to the path, the hash or
   the job was not separated, so grant Full Disk Access to each new
@@ -1037,7 +1037,9 @@ resolved, the same count as `gajx` (15/25), in 3.36 h against 16.2 h, with one
 context overflow (sphinx-9229). One run per arm; runtime, quant, effort and
 prefix cache all differ from `gajx`, so the difference is not attributable.
 
-Pooling (Sam, 2026-11-29, "keep it off, close 4.7"): not pooled. inkling-mac
+Pooling (Sam, 2026-11-29, "keep it off, close 4.7"): not pooled. His reason,
+recorded on bead gj36.4.7 on 2026-11-30, is coexistence with coder-mac (the two
+are mutually exclusive, see above). inkling-mac
 stays `pin_only` and was turned off after P3 with `inkling-mac.off`;
 `INKLING_EFFORT` is reset to 0.9 in the plist. To use it, `rm` the off-file and
 pin `opts.backend`; to measure at 0.1 again, set `INKLING_EFFORT=0.1` and

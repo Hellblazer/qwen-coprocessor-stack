@@ -29,7 +29,7 @@ accelerators, so the engine falls back to its slower prefill path; upstream's
 2,200 tok/s is an M5 Pro figure (`erisinky/README.md:55`, `:148`). When the RDR
 was written nothing was built. Sam's decisions on the open questions are recorded
 under Decisions (2026-11-28); the RDR passed the gate and was accepted that day.
-P1 closed on 2026-11-29 (see Phase 1). P2 closed the same day (see Phase 2): items 2 to 4 are merged, G2a to G2e passed, and G2f is a recorded measurement. P3 closed the same day (see Phase 3): G3a and G3b met, G3c triggered, the SWE-bench rerun resolved 15/25, and Sam decided not to pool inkling-mac. On 2026-11-28, after gate round 1, Sam deferred P4 (`.ikv` reuse) within this RDR; see Decision 10 and the Deferred section. P4's entry conditions were met on 2026-11-30, Exp 0 (offline, bead gj36.5.1) fired the stop rule, and Sam stopped P4 at the design the same day; nothing for P4 was built (see Deferred).
+P1 closed on 2026-11-29 (see Phase 1). P2 closed the same day (see Phase 2): items 2 to 4 are merged, G2a to G2e met (G2c after a manual Full Disk Access grant), and G2f is a recorded measurement. P3 closed the same day (see Phase 3): G3a and G3b met, G3c triggered, the SWE-bench rerun resolved 15/25, and Sam decided not to pool inkling-mac. On 2026-11-28, after gate round 1, Sam deferred P4 (`.ikv` reuse) within this RDR; see Decision 10 and the Deferred section. P4's entry conditions were met on 2026-11-30, Exp 0 (offline, bead gj36.5.1) fired the stop rule, and Sam stopped P4 at the design the same day; nothing for P4 was built (see Deferred).
 
 ## Problem Statement
 
@@ -299,7 +299,8 @@ reuse (P4).
      nothing. A request that diverges before both checkpoints is a full
      re-prefill, counted apart from rollbacks. Each request writes one log line
      of 19 `key=value` fields in fixed order on the served build `9792189fa312`
-     (18 at `132edf5`; `src/openai/reqlog.rs`): `ts`
+     (17 at `132edf5`, 18 from `2349384`, erisinky PR #7, which added `swapped`, and 19 from
+     `9792189fa312`, PR #8, which added `pinned`; `src/openai/reqlog.rs`): `ts`
      (epoch ms), `req`, `outcome`, `status`, `prompt_tokens`,
      `prefilled_tokens`, `committed`, `lcp`, `rollback` (the depth, or `none`),
      `restore` (`exact` or `none`), `full_reprefill`, `prompt_s`,
@@ -526,12 +527,18 @@ reuse (P4).
      24.3 of 25.6 GB). It is a floor for inkling's own footprint and not the control
      for that case; the next bullet is.
    - Mutual exclusion with coder-mac (bead mnz4, PR #196, merged 2026-11-30; live only
-     after a keepalive reload Sam approves). The keepalive does not spawn or adopt the
-     inkling slot while coder-mac is up (its :8085 server, or its slot enabled and not
-     off-filed), and does not start coder-mac while inkling serves. A running
-     inkling may restart itself. It never kills the other server, and logs a
-     `REFUSING`-style line once per state change. Until that reload, nothing enforces
-     the exclusion; the off-files are the only switch.
+     after a keepalive reload Sam approves). The keepalive never spawns or adopts the
+     inkling slot while coder-mac's server is up (running, loading, or anything
+     listening on :8085); that is the one rule that refuses an adoption. A tick that
+     finds both servers up leaves both alone. Separately, a new inkling launch (not
+     an adoption) is also refused while coder-mac's slot is enabled and
+     `coder-mac.off` is absent, because coder-mac would start on its own tick and take
+     the memory. In the other direction, coder-mac is not started while inkling serves.
+     An inkling server already running stays managed when coder-mac's slot is enabled
+     but its server is down, and a wedged one is restarted in place. The keepalive
+     never kills the other server, and logs one `REFUSING` line per state change.
+     Until that reload, nothing enforces the exclusion; the off-files are the only
+     switch. The rules are set out in `docs/USER_GUIDE.md`.
    - Backend entry: `id inkling-mac`, `url http://localhost:8086/v1`,
      `tier remote`, `capacity heavy`, `weight 1`, `ctx_size 131072`,
      `modality text`, `pin_only true`, `expected_build erisinky-<commit12>`,
@@ -672,7 +679,7 @@ pinning 1.95.0; capture three real qwen-code request bodies by pointing one
 sends (tools, stream, `max_tokens`, reasoning fields) before the renderer is
 written. Exit: the captures are committed to the fork as test fixtures.
 
-P0 result (bead z7dk, closed 2026-11-28; T2 `017-p0-request-log`): the qwen-code 0.15.6 request log, three captured runs, 22 POSTs, went through the `classify_requests.py` classifier (15 unit tests, commit e6942b3): 0 side requests and 0 prefix breaks. The runs were too short to exercise compression or forked-agent side requests.
+P0 result (bead z7dk, closed 2026-11-28; T2 `017-p0-request-log`): the qwen-code 0.15.6 request log, three captured runs, 22 POSTs (8, 10 and 4), went through `scripts/erisinky/classify_requests.py`, the review-fixed version (commit b44aece, 29 tests; it lives on branch `feature/qwen-coprocessor-stack-z7dk-classify-requests`, not on main): 0 side requests and 0 prefix breaks. The runs were too short to exercise compression or forked-agent side requests, so the zero is not evidence for G2e or parked contexts.
 
 #### Phase 1 (CLOSED, 2026-11-29): Endpoint (fork, item 1)
 
@@ -781,7 +788,7 @@ engine trait, then the real engine. Gates:
 #### Phase 2 (CLOSED, 2026-11-29): Provenance and keepalive (this repo, items 2-4)
 
 Closed on 2026-11-29, bead gj36.3. Code reviewed and merged the same day: items 2 and 3 as PRs #171 to #177 and #179 to #181 in this
-repo (the manifest entry is #181), the example config as #183, item 4 as erisinky PR #7. Results are under each gate. G2a to G2e passed; G2f is a measurement.
+repo (the manifest entry is #181), the example config as #183, item 4 as erisinky PR #7. Results are under each gate. G2a to G2e met (G2c after a manual Full Disk Access grant); G2f is a measurement.
 G2a was repeated for the P3 binary (below). G2b to G2e were not re-run on
 `9792189fa312`: they ran on earlier builds, G2d on `234938483af0`, and G2e's swap plan
 changed when the pin arrived (a second session's first request now prefills its suffix
@@ -870,7 +877,7 @@ Gates:
   that means the binary, or the keepalive job that starts it, needs Full Disk
   Access or a TCC consent before it can read the GGUF on `/Volumes/SanHell`, and
   a missing grant shows no error. It recurred for the P3 binary,
-  `runtimes/erisinky-aacedf738229/inkling` (bead gj36.4 note, recorded in
+  `runtimes/erisinky-aacedf738229/inkling` (bead gj36.4.4 note, recorded in
   `docs/USER_GUIDE.md`): its first spawn stalled about 20 minutes, vision-mac stalled
   with it, and a grant cleared it. Observed, then: each of the two new install
   directories stalled at its first launchd spawn until a grant was made, and a
@@ -980,9 +987,10 @@ context and rollbacks. Gates:
 - Pooling follows Decision 6: `pin_only` stays unless 9/9 at a counting-arm median
   within 1.5x of Coder-Next MLX (about 47 s), then pooled with `roles: ["code"]`.
   The rule's numbers were met (arm B 9/9 at 31.57 s), and Sam chose not to pool on
-  2026-11-29 ("keep it off, close 4.7"). His reason, stated on 2026-11-30:
-  coexistence with coder-mac (G2f: with coder-mac loaded beside inkling, `free_gb`
-  read 49 while swap stood at 24.3 of 25.6 GB). See Phase 3 results below.
+  2026-11-29 ("keep it off, close 4.7"). His reason, recorded on bead gj36.4.7 on
+  2026-11-30: "coexistence with coder-mac". The measured basis is G2f: with coder-mac
+  loaded beside inkling, `free_gb` read 49 while swap stood at 24.3 of 25.6 GB.
+  See Phase 3 results below.
 
 Closed on 2026-11-29, bead gj36.4 (children gj36.4.4 to gj36.4.9). Results:
 
@@ -1005,13 +1013,13 @@ Closed on 2026-11-29, bead gj36.4 (children gj36.4.4 to gj36.4.9). Results:
   `qwen-coprocessor-stack/inkling-erisinky-swebench-v25-RESULT-2026-11-29`).
 - Pooling (bead gj36.4.7, Decision 6): the battery met the rule's numbers, and Sam
   decided on 2026-11-29, "keep it off, close 4.7", and gave the reason on 2026-11-30:
-  coexistence with coder-mac (G2f: `free_gb` 49 with swap at 24.3 of 25.6 GB while both
-  were loaded). inkling-mac is not pooled; it
+  "coexistence with coder-mac". The measured basis is G2f (`free_gb` 49 with swap at
+  24.3 of 25.6 GB while both were loaded). inkling-mac is not pooled; it
   stays `pin_only`, was turned off after P3 with `inkling-mac.off`, and
   `INKLING_EFFORT` was reset to 0.9 (Decision 5 and the P3 paragraph say the same).
 - Documentation (bead gj36.4.9): `docs/USER_GUIDE.md` has the slot, the off-file,
   the plist settings and the Full Disk Access note. The CLAUDE.md runbook
-  paragraph is proposed to Sam and not applied.
+  paragraph was approved by Sam on 2026-11-30 and applied (PR #197).
 
 **P4 (`.ikv` segment cache): deferred by Sam on 2026-11-28 (gate round 1, finding S7). Entry conditions were met on 2026-11-30; Exp 0 fired its stop rule and P4 stopped at the design (Sam, 2026-11-30). Nothing was built and gates G4a to G4e were not run. Entry conditions, gates and the Exp 0 result are in the Deferred section.**
 
@@ -1368,8 +1376,8 @@ recommendation the draft carried; his choice is recorded as given (Decisions 11 
    then pooled with `roles: ["code"]`, and coexistence with coder-mac is decided
    at that point. The rule was met at P3 (arm B 9/9 at 31.57 s) and Sam chose not
    to pool on 2026-11-29 ("keep it off, close 4.7"). Reason (Sam, 2026-11-30):
-   coexistence with coder-mac; G2f showed `free_gb` reading 49 while swap stood at
-   24.3 of 25.6 GB with both loaded. See Phase 3 for the outcome.
+   "coexistence with coder-mac". The measured basis is G2f: `free_gb` read 49 while
+   swap stood at 24.3 of 25.6 GB with both loaded. See Phase 3 for the outcome.
 7. **SWE-bench trigger:** a counting-arm median (Decision 5) at or below 67 s at
    9/9.
 8. **Baseline:** 134 s from bead `ssea`; 153 s (`gajx`) kept for reference.
@@ -1423,4 +1431,4 @@ recommendation the draft carried; his choice is recorded as given (Decisions 11 
 - 2026-11-29: Amended (Sam's answers of 2026-11-29; standing grant 3 for the wording). Bead z33i (FC2, "Faster passing arm"): both P3 arms run three repeats, the faster passing arm is the counting arm for G3b, G3c and the pooling rule, and the slot is served at its `--effort`. Sections changed: Approach P3 (paragraph, G3a, G3b, G3c, pooling), Decisions 5, 6, 7. Bead gj36.5: P4 is designed now and built only after G3a and G3b pass (Deferred, Decision 10; gates unchanged). Bead gj36.4: inkling-mac stays serving after P3 (Consequences).
 - 2026-11-29: Amended (P3 closed; Sam's standing grant 3 for the wording, and his decision "keep it off, close 4.7"). Sections changed: Status, Decision item 3 (`INKLING_ENABLED` default wording), Approach P3 (heading, results of the battery, critique, SWE-bench and pooling), Consequences (inkling-mac off after P3, replacing "left serving"), Approach P3 paragraph and Decision 5 ("served at the counting arm's `--effort` after P3" replaced by off, not pooled, `INKLING_EFFORT` back at 0.9; arm B's 0.1 was the counting arm's effort for the gates only). Beads gj36.4 and gj36.4.4 to gj36.4.9.
 - 2026-11-30: Amended (wording to match the P3 close and the P4 stop; Sam's standing grant 3; PR #193 critique, bead nvhg). Consequences: the P2-state plist bullet is dated and records the P3 build `erisinky@9792189fa312`, and "`pin_only` stays until P3" no longer reads as an expiry; the gate text (Approach P3) and Decision 6 record that the pooling rule was met (arm B 9/9 at 31.57 s) and Sam chose not to pool on 2026-11-29. P4: entry conditions met 2026-11-30, Exp 0 stop rule fired (h*s*(1-0.025) = 0.0021 on V25, 0.0049 on `gajx`), P4 stopped at the design by Sam on 2026-11-30, nothing built or allowlisted, G4a to G4e not run. Sections changed: Status, Approach (P3 gate text, P4 line, P4 gates), Consequences, Deferred, Decisions 6 and 10, Revision History. Bead gj36.5.1, nvhg.
-- 2026-11-30: Amended (close critique 1dc1cdc, findings S1 to S5 and observations; wording to match reviewed code and recorded results, Sam's standing grant 3; the CLAUDE.md paragraph approved by Sam). Sections changed: title, Problem Statement (bullet 4), Decision, items 1, 3, 4 and 6, Bright line, Approach P1 (G1b bound, after-P1 note), P2 (G2a for the served build, G2b to G2e not re-run, G2c, G2f), P3 (pooling reason), Research Findings (F3), Consequences, Decision 6.
+- 2026-11-30: Amended (close critique 1dc1cdc, findings S1 to S5 and observations; wording to match reviewed code and recorded results, Sam's standing grant 3; the CLAUDE.md paragraph approved by Sam). Sections changed: title, Problem Statement (bullet 4), Decision, items 1, 3, 4 and 6, Bright line, Approach P0 (result, bead z7dk), P1 (G1b bound, after-P1 note), P2 (G2a for the served build, G2b to G2e not re-run, G2c, G2f), P3 (pooling reason), Research Findings (F3), Consequences, Decision 6.
