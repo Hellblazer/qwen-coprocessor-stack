@@ -235,7 +235,9 @@ reuse (P4).
      busy, its heartbeat age, the committed length, the prefix counters and the
      parked-context counters (`parks`, `swaps`, `evictions`, `park_skips`,
      `parked_bytes`, `parked_entries`; item 4), and from `9792189fa312` the pinned-head
-     counters `pin_restores` and `pin_bytes` (item 4).
+     counters `pin_restores` and `pin_bytes` (item 4). erisinky main after P3 adds
+     `malformed_tool_calls` (PR #14) and `cancelled_prefills` (PR #20); neither is in the
+     served build.
    - Threading as in `webui.rs`: accept thread, a thread per connection for
      HTTP parsing, one engine thread that owns `Engine` and the session, a FIFO
      job queue. The `Tokenizer` is not on the engine thread: it is one
@@ -319,7 +321,8 @@ reuse (P4).
      fails after a stream has opened, the stream ends with an error frame. A
      client that disconnects, in a stream or in a plain reply, stops generation
      at the next token; a job whose client left while it was queued is skipped.
-     Prefill itself is not cancelled (bead ri8y).
+     Prefill itself is not cancelled on the served build `9792189fa312`; on erisinky
+     main it is, between chunks (erisinky PR #20, bead ri8y; item 4, Cancelled prefill).
    - Context `-c 131072` (what `gajx` ran), dense FP16 KV. No `--kv8`, no
      `--kv-disk`, no sparse pool in this cycle; `serve-openai` refuses those
      flags and the run-only sampling flags. `--ctx` is capped at 262080, the
@@ -526,8 +529,8 @@ reuse (P4).
      coder-mac beside inkling puts on the Mac (G2f: `free_gb` 49 while swap stood at
      24.3 of 25.6 GB). It is a floor for inkling's own footprint and not the control
      for that case; the next bullet is.
-   - Mutual exclusion with coder-mac (bead mnz4, PR #196, merged 2026-11-30; live only
-     after a keepalive reload Sam approves). The keepalive never spawns or adopts the
+   - Mutual exclusion with coder-mac (bead mnz4, PR #196, merged 2026-11-30; live since
+     the keepalive reload Sam chose that day, ask mnz4-reload, bead note 03:38). The keepalive never spawns or adopts the
      inkling slot while coder-mac's server is up (running, loading, or anything
      listening on :8085); that is the one rule that refuses an adoption. A tick that
      finds both servers up leaves both alone. Separately, a new inkling launch (not
@@ -537,8 +540,8 @@ reuse (P4).
      An inkling server already running stays managed when coder-mac's slot is enabled
      but its server is down, and a wedged one is restarted in place. The keepalive
      never kills the other server, and logs one `REFUSING` line per state change.
-     Until that reload, nothing enforces the exclusion; the off-files are the only
-     switch. The rules are set out in `docs/USER_GUIDE.md`.
+     Before that reload (2026-11-30 03:38) nothing enforced the exclusion; the
+     off-files were the only switch. The rules are set out in `docs/USER_GUIDE.md`.
    - Backend entry: `id inkling-mac`, `url http://localhost:8086/v1`,
      `tier remote`, `capacity heavy`, `weight 1`, `ctx_size 131072`,
      `modality text`, `pin_only true`, `expected_build erisinky-<commit12>`,
@@ -551,7 +554,8 @@ reuse (P4).
    qwen-code sessions alternating on the server would each re-prefill their
    whole history on every switch (28K tokens at 762 tok/s is 37 s). The engine
    thread keeps a byte-capped LRU of parked contexts (`src/openai/parked.rs`,
-   `src/openai/prefix.rs`; erisinky PR #7, bead gj36.3.1). `--park-bytes` sets the
+   `src/openai/prefix.rs`; erisinky PR #7, bead gj36.3.1; on erisinky main, weak
+   entries go first, see Weak and strong below). `--park-bytes` sets the
    cap: the default is 4 GiB, and 0 turns parking off.
    - An entry holds the context's token list, a host copy of its full-attention
      KV for those positions, and up to three snapshots (conv state, window ring
@@ -580,14 +584,16 @@ reuse (P4).
      will re-prefill in full (a new conversation). A rollback or an append is the
      same conversation going on and parks nothing. A context under
      `MIN_PARK_TOKENS`, 2,048 tokens, is not parked, nor is one whose entry is
-     larger than the cap. The oldest entries are evicted to make room before a
+     larger than the cap. The oldest entries are evicted (on erisinky main, weak
+     entries first, see Weak and strong below) to make room before a
      copy is made. The length guard runs first, so a refused request parks and
      swaps nothing.
    - Each park, swap, evict and park_skip writes one log line to stderr, with the
      tokens, the entry's bytes and the store's total bytes and entries after the
      action; a swap line also gives `lcp` and `prefill`, and a park_skip line the
      cap and a reason (`short`, `too_big`, `no_logits`, `snapshot_failed` or
-     `export_failed`). The request line gains the `swapped` key (item 1), and
+     `export_failed`; from erisinky PR #17 also `would_evict`, and `park` and
+     `evict` lines end in `weak=0|1`; see Weak and strong below). The request line gains the `swapped` key (item 1), and
      `/health` reports `parks`, `swaps`, `evictions`, `park_skips`,
      `parked_bytes` and `parked_entries`.
    - Size. A 32K context is 1.0 GiB of KV and 0.48 GiB of snapshots, 1.48 GiB, so
@@ -599,11 +605,79 @@ reuse (P4).
    - Side requests. The z7dk classifier found none in its three captured runs
      (22 POSTs; the runs were too short to trigger compression or forked agents),
      and a context under 2,048 tokens is not parked, so short ones cost nothing.
-     A side request over 2,048 tokens re-prefills in full on the live main,
-     which parks the main; with two 45K mains the store has about 0.22 GiB spare,
+     On the served build, a side request over 2,048 tokens re-prefills in full on the
+     live main, which parks the main; with two 45K mains the store has about 0.22 GiB spare,
      so such a request can evict the other main. A client that rewrites its early
      history parks a context that never matches again and can push out a live
-     one. Neither is handled yet (bead 2k83).
+     one. Bead 2k83 handles both (erisinky PR #17, merged 2026-11-30, after the served
+     build; next bullet).
+   - Weak and strong (erisinky PR #17, bead 2k83; rules in the `src/openai/prefix.rs`
+     module doc). A parked entry is weak or strong, decided when it is set aside, by
+     the first rule that applies: (1) served once: weak, a side request (compression
+     call, forked agent, recap). (2) Stale: weak. It shares more than
+     `STALE_SHARE_TOKENS` (1,024) tokens beyond the pinned head with a request that
+     replaces it (a full re-prefill or the pinned head's tail; a request served by a
+     swap belongs to the swapped-in conversation and is never a rewrite of the live
+     one), which is what the dead pre-rewrite copy of the request's own conversation
+     looks like, even when that conversation had alternated. Stale is checked before
+     resumed (the confirmation round found a main that alternated and then rewrote
+     its history parked strong when resumed came first; Sam approved a third review
+     round, which fixed it: 5c45c14, PR head d34f938). (3) Else swapped
+     in from the store at least once: strong. (4) Else strong only if it starts with
+     the pinned head; a multi-turn side agent with tools of its own that never
+     alternated is weak. So a strong entry has been served twice or more, is not
+     stale-looking, and has either alternated or starts with the pinned head. Room is
+     made weak entries first, oldest first; a strong context then evicts the oldest
+     strong one as before. A weak incoming context may evict weak entries only: when
+     they cannot make its room, it is not parked (`park_skip ... reason=would_evict`,
+     asked before the tip snapshot is taken) and the live main stays. It is a
+     priority, not a drop: a weak context is still parked when there is room.
+   - Why a threshold on what is shared past the head, not a fraction of the prefix:
+     two qwen-code sessions share 92% of a 45K prompt (the tool declaration), so a
+     fraction rule would drop the live main whenever a second session starts. Measured
+     on the captured sessions (`tests/openai_tokenize.rs`): two sessions in different
+     directories share 449 tokens past the 41,476-token tool declaration, two in one
+     directory 3,663 (the same-directory figure is emulated by rewriting run-2's
+     directory to run-1's, `tests/openai_tokenize.rs`). The measured limits, from the `prefix.rs` doc: (a) strong
+     entries never age, so an abandoned main keeps its bytes until a strong context
+     needs them and a weak one can never take them; (b) rule 2 cannot tell a rewritten
+     history from a new third session in the same directory (the prompts are the same
+     through the system and setup messages), so a main replaced by a new same-directory
+     session is parked weak, evicted before a strong entry, and parked strong from
+     then on if it is swapped back in; (c) a forked agent that shares the main's tool
+     declaration is indistinguishable from a main by rule 4 until it alternates, and a
+     multi-turn one that does can be parked strong; (d) a new main conversation set
+     aside after its first request only is weak, so it cannot evict an established
+     one, and if it comes back that is one full prefill; (e) with `--no-pin-head` rule
+     4 never holds, and an unproven main is weak until it has alternated once; (f) a
+     main A that a side request parked strong and that later returns with a rewritten
+     history leaves its pre-rewrite context parked strong, until the LRU among strong
+     entries evicts it (normally the oldest).
+   - Evidence for the weak and strong rules (bead 2k83, PR #17 at d34f938, the
+     author's laptop, one engine, alone): G1c `--swap` on the final code, append arm
+     64/64 argmax, KL 0, MET; rollback arm 64/64, KL 0, MET. Tests (FakeContext): two
+     mains plus one injected 5,000-token side request, where the earlier code evicts
+     the second main; weak-first eviction; a rewrite parks the stale context weak; a
+     stale context does not evict a main to get in; two sessions that share the head
+     and the opening of the system message are not stale. Turning the weak rule or
+     stale detection off fails them.
+   - Cancelled prefill (erisinky PR #20, bead ri8y, merged 2026-11-30, after the served
+     build). A prefill is made in the engine's 4,096-token chunks and the cancel check
+     is asked between them, with one chunk in flight, so a client that leaves costs at
+     most the chunk in flight, not the whole prefill (a 54,000-token prompt takes about
+     130 s). The context is left at the last completed chunk: no logits, no snapshot (a
+     checkpoint is a prompt's end), and the next request that starts with those tokens
+     is an append from there. A prefill cancelled before the head's end takes no pin. A
+     cancelled prefill is not a served turn: it moves no request or plan counter and
+     not the conversation's turn count, and counts in `/health` `cancelled_prefills`;
+     the request log line has `outcome=cancelled` with the partial `prefilled_tokens`.
+     Measured: a 119,019-token prompt with the client closing at 15 s stopped at
+     `prefilled_tokens=16384` at 19.98 s (the whole prefill is about 145 s); a
+     real-engine test cancelled after two chunks, `prefilled_tokens=8192`, and the
+     retry's greedy reply equalled a cold prefill's. A cold 47K prefill did not
+     regress (`inkling run` 487.1 against 478.2 tok/s, `serve-openai` 98.0 against
+     96.6 s); those numbers cannot tell one chunk in flight from a wait per chunk, so
+     the CPU-encode and GPU overlap is verified by reading the loop, not measured.
    - A context is parked whole, so a new conversation that shares only the
      system prompt and the tools with a parked one still pays a full prefill (the
      90 to 98 s of G1d). Bead eza3 answered it (closed; merged as erisinky PR #8,
@@ -731,6 +805,57 @@ engine trait, then the real engine. Gates:
   the precision it was published in, two significant figures measured on an M5
   Pro, so the bound is below 0.00265 (Decision 12); the M4 Max measured
   0.002639.
+  Amendment, 2026-11-30 (bead rdm2, erisinky PR #22; `ref/g1b/RESULT-2026-11-30.txt`
+  in erisinky; T2 `erisinky-rdm2-pair-kernel-RESULT-2026-11-30`): a multi-prompt G1b
+  for the port of upstream PR #3. The single-prompt bound above (25/25 after the
+  2,379-token prefill, worst KL 0.0069) is unchanged and the port misses it: on
+  `g1b-long` the pair path scores 25/25 argmax and worst KL 0.011567, against 0.005547
+  for the fallback (`INK_NO_HGEMM=1`). The debugger found no pair-kernel defect: the
+  layouts are verified at load, the Apple7-9 `matmul2d` accumulates in f32 (tests
+  `fp16_gemm_accumulates_in_f32` and `attn_bias_tensor_op_is_f32` fail under a
+  half-precision mutation), and a stage bisection only moved the worst position
+  while the summed KL stayed. It read the single-prompt miss as a draw between two
+  f16 implementations. Sam decided on 2026-11-30 to judge the PR #3 port by a
+  multi-prompt G1b (a change to the criteria for this decision, bead rdm2 note).
+  Rule, fixed before any run: PASS iff, on every prompt, the pair path's argmax
+  agreement is at least the fallback's, and the pair path's summed KL over all five
+  prompts is at most the fallback's. The five prompts, fixed before the run, each
+  against llama.cpp b12649 reference logits (batch 1, 24 generated tokens, 25
+  counted positions): `g1b-long` (`ref/long_prompt.txt`, the existing G1b prompt);
+  `readme` (the first 7,000 bytes of erisinky's `README.md` at 84f1f55); `agentic`
+  (the G1a fixture `p0-run1-req08` rendered by the server path, cut to the longest
+  suffix that starts at a `<|message_` control token and is at most 2,500 tokens);
+  `source` (`src/tokenizer.rs` from the top, raw text, cut at the last line end with
+  at most 2,500 tokens); `prose` (one user message "Summarize the following text in
+  plain language." plus erisinky's LICENSE from the top, cut at the last paragraph
+  end so the rendered chat is at most 2,500 tokens). Result (erisinky `208b0d5`,
+  again after the rebase and on `2373fcc` with identical logit hashes; M4 Max,
+  `inkling-2-mini-gguf@23c938b0`; `tools/g1b_multi.sh`): PASS.
+
+  | prompt | prefill tokens | pair: argmax, worst KL, summed KL | fallback: argmax, worst KL, summed KL |
+  |---|---|---|---|
+  | g1b-long | 2,379 | 25/25, 0.011567, 0.021921 | 25/25, 0.005547, 0.013906 |
+  | readme | 2,497 | 24/25, 0.006104, 0.042388 | 24/25, 0.006695, 0.046883 |
+  | agentic | 2,450 | 25/25, 0.011098, 0.038245 | 25/25, 0.019613, 0.057378 |
+  | source | 2,477 | 25/25, 0.056372, 0.130918 | 25/25, 0.043029, 0.117032 |
+  | prose | 2,457 | 24/25, 0.026762, 0.153430 | 24/25, 0.072630, 0.252532 |
+  | all five | | summed KL 0.386902 | summed KL 0.487731 |
+
+  Argmax pair >= fallback on all five prompts and 0.386902 <= 0.487731. Non-vacuity on
+  every run: 25 counted positions, no layout fallback on the default run, and the
+  two logit hashes differ. A long prompt, fixed before its run and reported apart
+  from the five: `long28k` (erisinky's `src/engine.rs` head, raw text, a
+  27,982-token prefill that crosses the 4,096-token chunks and the 1,024-token
+  sliding window; `-c 32768`; reference logits for the last 25 positions only): pair
+  25/25, worst KL 0.042724, summed 0.108308, against fallback 24/25, 0.071289,
+  0.219249: PASS under the same rule. The pair path met the rule and the
+  single-prompt bound stays missed: the multi-prompt rule is how the port was
+  judged, not a pass of the 0.0069 bound. Prefill on a quiet laptop (adjacent runs):
+  +23% at 2.4K (1,325.7 and 1,326.3 against 1,074.3 and 1,073.5 tok/s) and +40 to 45%
+  at 28.5K (1,116.8 and 1,159.7 against 800.4 tok/s); decode is unchanged (the decode
+  kernels are shared). The pair kernels are guarded on the quad-only paths (batch,
+  256K, offload, multistream; persona refuses on the pair layout). The port is
+  merged (erisinky PR #22, 2026-11-30) and is not in the served build.
 - G1c, prefix reuse. On a captured 10-turn conversation, decoding after
   incremental prefill (including one forced rollback) and after full re-prefill
   agree on argmax at 63 of 64 positions or better, worst KL at most 0.01. The two
@@ -783,7 +908,8 @@ engine trait, then the real engine. Gates:
   re-run, and its rollback rate is not comparable to the build under it: a same-conversation
   early edit now counts as a pin restore, where it was a rollback. The one-token
   fix and the pin are on the laptop only (the fp16 prefill kernels of upstream PR #3
-  are not merged, bead rdm2).
+  were not merged when P1 closed; they merged on 2026-11-30 as erisinky PR #22, bead
+  rdm2, judged by the multi-prompt G1b under G1b above, and are not in the served build).
 
 #### Phase 2 (CLOSED, 2026-11-29): Provenance and keepalive (this repo, items 2-4)
 
@@ -961,7 +1087,7 @@ Gates:
   and the floor override were restored. For Decision 6: `free_gb` does not see
   the pressure that mapped weights put on swap, so the backstop cannot be
   counted on to defer when coder-mac is loaded. The keepalive's mutual exclusion
-  (item 3, bead mnz4) is the answer to this finding; it is live after an approved reload.
+  (item 3, bead mnz4) is the answer to this finding; it is live since Sam's reload on 2026-11-30.
 
 #### Phase 3 (CLOSED, 2026-11-29): Battery (item 5)
 
@@ -1022,6 +1148,78 @@ Closed on 2026-11-29, bead gj36.4 (children gj36.4.4 to gj36.4.9). Results:
   paragraph was approved by Sam on 2026-11-30 and applied (PR #197).
 
 **P4 (`.ikv` segment cache): deferred by Sam on 2026-11-28 (gate round 1, finding S7). Entry conditions were met on 2026-11-30; Exp 0 fired its stop rule and P4 stopped at the design (Sam, 2026-11-30). Nothing was built and gates G4a to G4e were not run. Entry conditions, gates and the Exp 0 result are in the Deferred section.**
+
+#### Follow-ups after P3 (2026-11-30)
+
+Work done after P3 closed on beads that follow from RDR-017, each merged by a PR. PR
+numbers are erisinky's unless marked as this repo's.
+
+- `jktv`, #10: subprocess tests for the command-buffer abort path; the three abort tests
+  each fail on the swallowed-failure mutation.
+- `h75z`, #11: G1a fixtures for empty-string names and tool-call ids; a real-vocabulary
+  test for control literals in names and declaration keys, which fails on mutation.
+- `4mrc`, #12: `binv` skips out-of-range `INK_SPLITS` with a note, `--ref` is a prefix as
+  in `check`, the usage text names `binv`, and `INK_OLD_MIXB` is honoured only with
+  hgemm off. Item 5 merged as #23 (2026-11-30) after rdm2 (#22): `Engine::load_opts`
+  turns the fp16 tensor prefill off in-process, `binv` checks every split on both the
+  fp16 tensor and the fallback prefill (identical at every split on the M4), and the
+  one-token test has a fallback arm. #23 also refuses a persona off the M5 quad fp16
+  prefill, because the fallback prefill applies none of a persona's LoRA while decode
+  applies all of it, so personas no longer run on the M4.
+- `v1fg`, #18, #19 and #21: `top_k 0` is off on every path with tests, a stable counting
+  sort with no full sort when off (52.8 to 56.5 tok/s), `queue_depth` drops departed
+  clients, one `/health` snapshot, `-c` reports the typed value, `make_g1a_fixtures`
+  exits 0.
+- `qa5c`, #14: malformed tool-call blocks counted in `/health` and the request line (the
+  20th key). Measured rate 0 of 957 tool calls (P3 battery and V25), so, under the
+  bead's condition, no grammar mask was built.
+- `pyt4`, #15: the G1c swap arm poisons the K/V before the swap, so it gates
+  `exchange_kv` and not only the restore; the control reproduces a half-written swap
+  and `--swap` is MET 64/64, KL 0.
+- `51cj`, #16: chunked weight buffers match one buffer token for token at 1, 5 and 13
+  buffers on the M4. PR #16's test ran on the M4 only; the split build `a9e6d84`
+  loaded on the 24 GB M5 (2 buffers, 13.08 + 3.18 GiB, limit 13.32 GiB) in hellmini
+  window 2 (2026-11-28), before the test PR.
+- `2k83`, #17: weak and strong parked contexts (item 4).
+- `ri8y`, #20: prefill cancellable between chunks (item 4).
+- `rdm2`, #22: upstream PR #3, the pair accumulator layout, judged by the multi-prompt
+  G1b (Approach P1, G1b).
+- In this repo: `3nje`, #195, bounded overlay, commit and zip reads in provenance
+  (timeouts and wall-clock deadlines; an unreadable zip and a short read refuse;
+  `verify --all` skips self-built entries on the box with a summary); `mnz4`, #196,
+  the coder-mac and inkling-mac mutual exclusion (item 3), live since Sam's reload on
+  2026-11-30 (`coder-mac.off` and `inkling-mac.off` stayed, so neither started).
+- Not ported: upstream Eriskii/erisinky PR #4 (the `last_tg()` reduction split for
+  Apple7). The M4 Max probe ran 9 `gpu_reduce_tests`, including the three
+  always-fused `#[ignore]` probes, 21 of 21 runs clean, so the M4 does not show the
+  bug and the PR as written would cost the M4 the fused path (T2
+  `erisinky-upstream-pr4-m4-probe-2026-11-30`).
+
+Served build. erisinky main is at `f3f16fe` (the merge of PR #23), past the served
+`erisinky@9792189fa312`. None of the follow-ups above is in a manifested binary: the
+served build predates all of them. inkling-mac is off (`inkling-mac.off`). Building
+and manifesting a new build is a future decision and is not done here. The manifest
+entry the slot would still serve (`models/MANIFEST.json`): `id` `erisinky@9792189fa312`,
+`kind` `runtime`, `status` `verified`, `trust_tier` `self-built`, `source`
+`Hellblazer/erisinky` at revision `9792189fa312c8e6bf0acea2bbdb367c6fce1275`, `build`
+rustc 1.95.0, cargo 1.95.0, `macos_sdk` 27.2, `link_args` `["-Wl,-S"]`, `target_dir`
+`/tmp/erisinky-build/target`, two builds on the laptop; `files[0]` path
+`erisinky-aacedf738229/inkling`, sha256
+`aacedf738229572392bdad0bdf31c31aab4d5a4babf25cdbc61e0eef2446e00c`, size 3,003,752;
+`verified_on` `["mac"]`, `verified_at` `2026-11-29T20:37:44Z`.
+
+Gate records. The RDR-017 gate records of P1, P2 and P3 were rolled up on 2026-11-30
+(about 11:47Z), after nine beads were re-checked. The pointers are T3 notes, not T2:
+`gate-records-rdr-017-phase-1`, `gate-records-rdr-017-phase-2` and
+`gate-records-rdr-017-phase-3`, in the knowledge subject `nexus-rdr-research`
+(collection `knowledge__nexus-rdr-research__voyage-context-3__v1`, tags `gate-pointer`
+and `rdr:017`), listing 8, 22 and 6 records. Each record's full text is archived there
+as `<project>/<title>` (category `gate_record`), and the T2 copies now carry a 30-day
+ttl. The nine re-checked beads' new records are the `confirm-*-2026-11-30-*` records for
+gj36.2.8, gj36.2.17, gj36.3.3, gj36.3.5, gj36.3.6, gj36.3.8, gj36.3.9, gj36.4.3 and
+gj36.4.6 (gj36.4.6 also has an `-r2`, written after T2
+`inkling-erisinky-battery-RESULT-2026-11-29`). The dry-run counts are T2
+`gate-rollup-count-rdr-017-phase-1` to `-3`, taken at `6eb195b`.
 
 **Options considered for where the server lives.**
 
@@ -1219,7 +1417,7 @@ whether the model ever emits `<|content_invoke_tool_text|>`.
 - erisinky and coder-mac do not run together: with both loaded (G2f) swap stood at
   24.3 of 25.6 GB while `free_gb` read 49, so the free-memory backstop cannot see
   the pressure. The keepalive refuses to run them together (item 3, bead mnz4,
-  PR #196; live after an approved reload). They would also share 546 GB/s of
+  PR #196; live since Sam's reload on 2026-11-30). They would also share 546 GB/s of
   bandwidth. Measurements in this RDR run with coder-mac off, except G2f
   (bead gj36.3.17).
 - A `launchctl` reload of keepalive-mac restarts every child, not only
@@ -1432,3 +1630,4 @@ recommendation the draft carried; his choice is recorded as given (Decisions 11 
 - 2026-11-29: Amended (P3 closed; Sam's standing grant 3 for the wording, and his decision "keep it off, close 4.7"). Sections changed: Status, Decision item 3 (`INKLING_ENABLED` default wording), Approach P3 (heading, results of the battery, critique, SWE-bench and pooling), Consequences (inkling-mac off after P3, replacing "left serving"), Approach P3 paragraph and Decision 5 ("served at the counting arm's `--effort` after P3" replaced by off, not pooled, `INKLING_EFFORT` back at 0.9; arm B's 0.1 was the counting arm's effort for the gates only). Beads gj36.4 and gj36.4.4 to gj36.4.9.
 - 2026-11-30: Amended (wording to match the P3 close and the P4 stop; Sam's standing grant 3; PR #193 critique, bead nvhg). Consequences: the P2-state plist bullet is dated and records the P3 build `erisinky@9792189fa312`, and "`pin_only` stays until P3" no longer reads as an expiry; the gate text (Approach P3) and Decision 6 record that the pooling rule was met (arm B 9/9 at 31.57 s) and Sam chose not to pool on 2026-11-29. P4: entry conditions met 2026-11-30, Exp 0 stop rule fired (h*s*(1-0.025) = 0.0021 on V25, 0.0049 on `gajx`), P4 stopped at the design by Sam on 2026-11-30, nothing built or allowlisted, G4a to G4e not run. Sections changed: Status, Approach (P3 gate text, P4 line, P4 gates), Consequences, Deferred, Decisions 6 and 10, Revision History. Bead gj36.5.1, nvhg.
 - 2026-11-30: Amended (close critique 1dc1cdc, findings S1 to S5 and observations; wording to match reviewed code and recorded results, Sam's standing grant 3; the CLAUDE.md paragraph approved by Sam). Sections changed: title, Problem Statement (bullet 4), Decision, items 1, 3, 4 and 6, Bright line, Approach P0 (result, bead z7dk), P1 (G1b bound, after-P1 note), P2 (G2a for the served build, G2b to G2e not re-run, G2c, G2f), P3 (pooling reason), Research Findings (F3), Consequences, Decision 6.
+- 2026-11-30: Amended (final follow-up amendments; wording to match merged, reviewed erisinky PRs and recorded results, Sam's standing grant 3). Decision item 1 and item 4: weak and strong parked contexts (erisinky PR #17, bead 2k83) with limits (a) to (f) and the `would_evict` reason, cancelled prefill (PR #20, bead ri8y); Approach P1 G1b: the multi-prompt G1b for the PR #3 port (PR #22, bead rdm2, Sam's decision of 2026-11-30; the single-prompt 0.0069 bound is still missed on g1b-long); new Follow-ups after P3 (closed beads with PRs, upstream PR #4 not ported, the served build note with its manifest entry, the gate-record rollup); mnz4 stated as live since Sam's reload (Approach P1 after-P1 note, P2 G2f finding, Consequences, Decision item 3); Follow-ups intro reworded (not every bead carries the `rdr-017` label); 51cj M5 load, weak and strong rule history and the same-directory emulation, and present-tense wording in item 4 and item 3 corrected after the fix check. CLAUDE.md: one line, mnz4 live (Sam, 2026-11-30). docs/MODEL_PROVENANCE.md: `keepalive-mac.sh` already calls `install-path` (bead zteb, `cdcb3d3`). Then: 4mrc item 5 merged as erisinky #23 (persona refused off the M5 quad fp16 prefill), served-build note at main f3f16fe, and the item 4 eviction line qualified to erisinky main.

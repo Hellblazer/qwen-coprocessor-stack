@@ -326,9 +326,10 @@ $P install-path --id erisinky@<commit12> [--runtimes-dir ~/.qwen-coprocessor-sta
 
 It refuses an id that is missing, an entry that is not self-built and a hash that is
 not 64 hex (it becomes a directory name). It prints the path and checks nothing about
-the file: `check-path --verify-sha256` does that. `keepalive-mac.sh` still spells the
-same formula out in `inkling_resolve_bin`; switching it to `install-path` is bead
-zteb's remaining keepalive work.
+the file: `check-path --verify-sha256` does that. `keepalive-mac.sh` calls it:
+`inkling_resolve_bin` asks `install-path` through `py_bounded` and refuses the launch
+on a timeout or a failure, so the formula lives in `provenance.py` only (bead zteb,
+PR #190, `cdcb3d3`).
 
 The allowlist is read only when the manifest has a self-built entry, so every
 other manifest validates as before.
