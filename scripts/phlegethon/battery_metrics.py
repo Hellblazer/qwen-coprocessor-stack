@@ -180,7 +180,9 @@ def parse_log(lines: Iterable[str]) -> Log:
             raise ValueError(
                 f"log line {number}: request line under the pre-rename tag {OLD_LINE_PREFIX.strip()!r}; this script reads "
                 f"{LINE_PREFIX.strip()!r} only. A log written before the engine was renamed phlegethon needs the "
-                "pre-rename scripts (qwen-coprocessor-stack 6b9d4ba, scripts/erisinky)"
+                "pre-rename scripts (qwen-coprocessor-stack 6b9d4ba, scripts/erisinky). The keepalive appends to "
+                "inkling-mac.log, so before the first phlegethon run move the old log aside "
+                "(mv ~/.qwen-coprocessor-stack/logs/inkling-mac.log ~/.qwen-coprocessor-stack/logs/inkling-mac.pre-rename.log)"
             )
         if line.startswith(LINE_PREFIX):
             line = line[len(LINE_PREFIX) :]

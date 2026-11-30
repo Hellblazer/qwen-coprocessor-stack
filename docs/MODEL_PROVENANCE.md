@@ -577,7 +577,11 @@ minted) is one commit that removes every site below. Every code and comment site
 3. `models/manifest.schema.json`: in `build.build_env`, the `ERISINKY_COMMIT` property and the `allOf`
    if/else; require `PHLEGETHON_COMMIT`.
 4. `models/MANIFEST.json`: the `erisinky@` entries, and the install copies
-   `~/.qwen-coprocessor-stack/runtimes/erisinky-*` on the laptop.
+   `~/.qwen-coprocessor-stack/runtimes/erisinky-*` on the laptop. Move
+   `~/.qwen-coprocessor-stack/logs/inkling-mac.log` aside to `inkling-mac.pre-rename.log`, so the
+   first phlegethon run starts a log the battery reader accepts (it refuses `[inkling]` request
+   lines). `test_install_path_of_the_shipped_manifest_entry_is_its_files_0_path` needs at least one
+   self-built entry in the shipped manifest, so the `phlegethon@` entry must be in before this step.
 5. Tests: delete `scripts/ops/provenance/tests/test_provenance_legacy_erisinky.py`; in `test_provenance.py`
    the expected `source_repos` list in `test_real_allowlist_source_repos`; in
    `scripts/ops/tests/test-keepalive-mac-inkling.sh` the `LEGACY-ERISINKY` lines (the real-manifest
