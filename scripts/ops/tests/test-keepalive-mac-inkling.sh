@@ -1027,6 +1027,17 @@ expect "pid recycled between the check and the kill: the stranger is not signall
 has "and that is logged, not reported as a TCC kill" "pid $p is no longer $XB (recycled during the check) — not signalled" "$LOGF"
 expect "no ALERT, no notification, no block recorded, watch disarmed and pid cleared" "0||0|0" "$(grep -c ALERT "$LOGF")|$NOTES$INKLING_TCC_EXE|$INKLING_FIRST_OPEN_BY|$INKLING_PID"
 tcc_cleanup
+# an engine that crashes on its own during the watch's lsof window is not a TCC block: no alert, no block, no notification
+tcc_spawn stub-hang -1; p=$INKLING_PID
+saved_has=$(declare -f inkling_has_gguf_open)
+inkling_has_gguf_open() { kill "$p" 2>/dev/null; settle "$p"; return 1; }   # the engine dies while lsof runs, and lsof saw no GGUF
+inkling_tcc_watch
+eval "$saved_has"
+expect "an engine that exited during the check: no ALERT, no notification, no block, watch disarmed, pid cleared" "0||0|0|0" "$(grep -c ALERT "$LOGF")|$NOTES$INKLING_TCC_EXE|$INKLING_TCC_T|$INKLING_FIRST_OPEN_BY|$INKLING_PID"
+has "and its exit is logged" "pid $p ($XB) exited on its own during the first-open check" "$LOGF"
+hasnt "and not reported as killed" "Killed that pid" "$LOGF"
+inkling_kill_engine "$p" "$XB"; expect "inkling_kill_engine on a pid that is already gone returns 2" 2 $?
+tcc_cleanup
 # the same between the TERM and the KILL escalation: a TERM-proof process whose identity then changes is TERMed, never KILLed
 "$tmp/stub-deaf" & dp=$!; sleep 0.5
 rm -f "$tmp/psn"; ps() { echo x >> "$tmp/psn"; if [ "$(wc -l < "$tmp/psn")" -ge 2 ]; then echo "/usr/sbin/cfprefsd --agent"; else command ps "$@"; fi; }

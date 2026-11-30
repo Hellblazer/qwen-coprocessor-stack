@@ -511,11 +511,11 @@ inkling_is_engine(){
 }
 # inkling_kill_engine <pid> <exe>: TERM, then KILL after 5 s, that one pid only, and only while it is still <exe>'s process (checked
 # again immediately before the TERM and before the KILL; the caller's earlier check does not cover the lsof that preceded it).
-# Returns 0 when the engine is gone (or was gone), 1 when the pid is no longer the engine and was not signalled.
+# Returns 0 when it signalled the engine and it is gone, 1 when the pid is no longer the engine (not signalled), 2 when the pid was already gone (it exited on its own).
 inkling_kill_engine(){
   local pid="$1" exe="$2" i
   [ "${pid:-0}" -gt 0 ] 2>/dev/null || return 0   # never kill 0 / kill -0 0: that addresses the whole process group
-  kill -0 "$pid" 2>/dev/null || return 0
+  kill -0 "$pid" 2>/dev/null || return 2
   inkling_is_engine "$pid" "$exe" || return 1
   kpid "$pid"
   for i in $(seq 1 25); do
@@ -544,10 +544,14 @@ inkling_tcc_watch(){
   fi
   [ "$rc" -eq 1 ] || return 0   # unknown is never counted as blocked
   [ "$(date +%s)" -ge "$INKLING_FIRST_OPEN_BY" ] || return 0
-  if ! inkling_kill_engine "$pid" "$INKLING_SPAWN_EXE"; then
-    log "inkling-mac: pid $pid is no longer $INKLING_SPAWN_EXE (recycled during the check) — not signalled, watch disarmed"
-    INKLING_PID=0; INKLING_DEADLINE=0; INKLING_FIRST_OPEN_BY=0; return 0
-  fi
+  inkling_kill_engine "$pid" "$INKLING_SPAWN_EXE"; rc=$?
+  case "$rc" in
+    0) ;;
+    2) log "inkling-mac: pid $pid ($INKLING_SPAWN_EXE) exited on its own during the first-open check — not a TCC kill, no block recorded, watch disarmed"
+       INKLING_PID=0; INKLING_DEADLINE=0; INKLING_FIRST_OPEN_BY=0; return 0 ;;
+    *) log "inkling-mac: pid $pid is no longer $INKLING_SPAWN_EXE (recycled during the check) — not signalled, watch disarmed"
+       INKLING_PID=0; INKLING_DEADLINE=0; INKLING_FIRST_OPEN_BY=0; return 0 ;;
+  esac
   log "ALERT inkling-mac: pid $pid ($INKLING_SPAWN_EXE) has not opened $INKLING_GGUF ${INKLING_FIRST_OPEN_S}s after the spawn and is not listening — a macOS TCC block. Killed that pid. Grant Full Disk Access to $INKLING_SPAWN_EXE (System Settings > Privacy & Security > Full Disk Access); it is tried again after $((INKLING_TCC_BACKOFF_S / 60)) min or under a new path. vision-mac reads the same volume and stalls while this hangs"
   notify_sam inkling_tcc "inkling-mac was killed: grant Full Disk Access to the new erisinky binary (see the keepalive log)"
   INKLING_TCC_EXE="$INKLING_SPAWN_EXE"; INKLING_TCC_T=$SECONDS
