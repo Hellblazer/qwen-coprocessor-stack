@@ -268,8 +268,8 @@ refused "relative CARGO_TARGET_DIR: non-zero, no stdout, says relative" "$rc" "$
 mkdir "$tmp/other"
 run --worktree "$repo" --binary "$bin" --target-dir "$tmp/other" > "$tmp/o24" 2>"$tmp/e24"; rc=$?
 refused "binary outside target_dir: non-zero, no stdout, 'not under'" "$rc" "$tmp/o24" "$tmp/e24" 'not under'
-mkdir -p "$tmp/tgt-evil/release"; cp "$bin" "$tmp/tgt-evil/release/inkling"
-run --worktree "$repo" --binary "$tmp/tgt-evil/release/inkling" > "$tmp/o25" 2>"$tmp/e25"; rc=$?
+mkdir -p "$tmp/tgt-evil/release"; cp "$bin" "$tmp/tgt-evil/release/phlegethon"
+run --worktree "$repo" --binary "$tmp/tgt-evil/release/phlegethon" > "$tmp/o25" 2>"$tmp/e25"; rc=$?
 refused "binary in a sibling dir sharing the target_dir prefix: refused" "$rc" "$tmp/o25" "$tmp/e25" 'not under'
 run --worktree "$repo" --binary "$bin" --target-dir "$tgt/release/.." > "$tmp/o26" 2>"$tmp/e26"; rc=$?
 expect "target_dir spelled with .. still contains the binary (physical compare)" 0 "$rc"
@@ -293,7 +293,6 @@ expect "leading-dash binary: sha256 and absolute path" "$(shasum -a 256 "$bin" |
 # 11. defaults and overrides
 run --worktree "$repo" > "$tmp/o8" 2>/dev/null; rc=$?
 expect "default binary is target_dir/release/phlegethon" "0|$bin" "$rc|$(jget "$tmp/o8" "j['binary']['path']")"
-cp "$bin" "$tmp/tgt-evil/release/phlegethon"
 run --worktree "$repo" --target-dir "$tmp/tgt-evil" > "$tmp/o9" 2>/dev/null
 expect "--target-dir overrides CARGO_TARGET_DIR" "$tmp/tgt-evil" "$(jget "$tmp/o9" "j['target_dir']")"
 ( unset RUSTFLAGS PHLEGETHON_COMMIT CARGO_TARGET_DIR; run --worktree "$repo" --binary "$bin" > "$tmp/o10" 2>/dev/null )

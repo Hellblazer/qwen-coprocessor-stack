@@ -277,7 +277,14 @@ The profile is chosen by `build.repo`, not by the id. An entry built from `Hellb
 published `erisinky@9792189fa312`) uses `erisinky@<commit12>`, `erisinky-<commit12>`,
 `erisinky-<binsha12>/inkling`, `ERISINKY_COMMIT`, `/build/erisinky` and `/tmp/erisinky-build/target`.
 That profile is one marked statement in `provenance.py` (`LEGACY-ERISINKY`) and goes when the erisinky
-entries are retired.
+entries are retired ("Retiring the erisinky profile", below).
+
+The `erisinky@` entries are frozen. `scripts/phlegethon/build-facts.sh` reads `PHLEGETHON_COMMIT` and
+emits `phlegethon_commit` only, so it cannot produce facts that `add-source-build` or
+`record-reproduction` accept for an erisinky-repo entry (they require `erisinky_commit`). The existing
+entries keep validating, resolving their install path and serving through `check-path --verify-sha256`;
+no new erisinky build can be recorded and no reproduction can be added to one, until the entries are
+retired.
 
 `files[]` holds exactly one entry: the binary's `sha256` and `size`.
 
@@ -553,6 +560,37 @@ sees a firmlink such as `/System/Volumes/Data<path>` as the same directory, need
 both directories to exist and answers "different" for a missing one. So a second
 build in a checkout recreated at a deleted checkout's exact path is "same
 checkout", and one at another spelling of that path is not recognised.
+
+### Retiring the erisinky profile
+
+Retiring the published `erisinky@` entries (Sam has approved it, after the first `phlegethon@` entry is
+minted) is one commit that removes every site below. Every code and comment site carries the tag
+`LEGACY-ERISINKY`: `grep -rn LEGACY-ERISINKY scripts docs models` lists them.
+
+1. `scripts/ops/provenance/provenance.py`: the statement `SELF_BUILT_PROFILES["Hellblazer/erisinky"] = ...`;
+   `"erisinky_commit"` in the key loop of `_load_build_facts`; the tagged docstrings, comments and help
+   strings (the class docstring of `SelfBuiltProfile`, `self_built_build_info`, `_under_reserved_dir`,
+   `check_self_built_manifest`, the facts comment above `_FACTS_STR_KEYS`, `_repro_input_differences`,
+   `cmd_record_reproduction`'s hint, `_check_served_entry`, `cmd_install_path`, and the `--id` help of
+   `add-source-build`/`record-reproduction`/`install-path`).
+2. `scripts/ops/provenance/allowlist.json`: the `"Hellblazer/erisinky"` line in `source_repos`.
+3. `models/manifest.schema.json`: in `build.build_env`, the `ERISINKY_COMMIT` property and the `allOf`
+   if/else; require `PHLEGETHON_COMMIT`.
+4. `models/MANIFEST.json`: the `erisinky@` entries, and the install copies
+   `~/.qwen-coprocessor-stack/runtimes/erisinky-*` on the laptop.
+5. Tests: delete `scripts/ops/provenance/tests/test_provenance_legacy_erisinky.py`; in `test_provenance.py`
+   the expected `source_repos` list in `test_real_allowlist_source_repos`; in
+   `scripts/ops/tests/test-keepalive-mac-inkling.sh` the `LEGACY-ERISINKY` lines (the real-manifest
+   `erisinky@234938483af0` block and the two "pre-rename" no-match asserts).
+6. Docs: the erisinky text in this file (the profile paragraph and "frozen" paragraph after the identity table,
+   the `source_repos` and `Hellblazer/erisinky` mentions in "Trust tiers" and the start of "Self-built
+   runtimes", the `ERISINKY_COMMIT` mention in the `build` fields paragraph, the reserved-namespace
+   sentence, and this section); `docs/USER_GUIDE.md` (the inkling-mac "pre-rename" notes, the P3 build
+   references and the `erisinky-9792189fa312` / `erisinky-aacedf738229` mentions); the pre-rename clause
+   in the inkling-mac paragraph of `CLAUDE.md`.
+
+Stays after retirement: historical statements of what the P3 build was, in `docs/rdr`, the recorded
+battery results and `battery_metrics.py`'s docstring.
 
 ### Drift and CI
 

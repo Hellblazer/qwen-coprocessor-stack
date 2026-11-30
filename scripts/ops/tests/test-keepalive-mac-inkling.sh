@@ -74,14 +74,14 @@ expect "INKLING_PAT spares port 80861 at line end"        0 "$(m "$INKLING_PAT" 
 expect "INKLING_PAT spares port 8085"                     0 "$(m "$INKLING_PAT" "$b --port 8085 --host 127.0.0.1")"
 expect "INKLING_PAT spares a build tree"                  0 "$(m "$INKLING_PAT" "/tmp/phlegethon-build/target/release/phlegethon serve-openai -m /x.gguf --port 8086 --host 127.0.0.1")"
 expect "INKLING_PAT spares the checkout's own binary"     0 "$(m "$INKLING_PAT" "/Volumes/SanHell/git/phlegethon/target/release/phlegethon serve-openai -m /x.gguf --port 8086")"
-# anchored under the runtimes directory (bead 41t3 item 3): an phlegethon-<hex> directory anywhere else holding the
+# anchored under the runtimes directory (bead 41t3 item 3): a phlegethon-<hex> directory anywhere else holding the
 # engine, as a checkout or a hand-copied build might, is not this slot's server and must not be reaped
 expect "INKLING_PAT spares phlegethon-<hex>/phlegethon outside the runtimes dir"  0 "$(m "$INKLING_PAT" "/Users/x/phlegethon-0123456789ab/phlegethon serve-openai -m /x.gguf --port 8086")"
 expect "INKLING_PAT spares a hex dir in another runtimes dir"            0 "$(m "$INKLING_PAT" "/Users/x/other/runtimes/phlegethon-0123456789ab/phlegethon serve-openai -m /x.gguf --port 8086")"
 expect "INKLING_PAT spares the runtimes dir as the tail of a longer path" 0 "$(m "$INKLING_PAT" "/mnt$INKLING_RUNTIMES_DIR/phlegethon-0123456789ab/phlegethon serve-openai -m /x.gguf --port 8086")"
 expect "INKLING_PAT spares the runtimes dir with one dot-position changed" 0 "$(m "$INKLING_PAT" "$(printf '%s' "$INKLING_RUNTIMES_DIR" | sed 's/\.qwen/Xqwen/')/phlegethon-0123456789ab/phlegethon serve-openai -m /x.gguf --port 8086")"
 expect "INKLING_PAT spares a nested hex dir below the install dir"        0 "$(m "$INKLING_PAT" "$INKLING_RUNTIMES_DIR/phlegethon-0123456789ab/x/phlegethon serve-openai -m /x.gguf --port 8086")"
-expect "INKLING_PAT does not match the pre-rename install (erisinky-<hex>/inkling): nothing old is recognised"  0 "$(m "$INKLING_PAT" "$INKLING_RUNTIMES_DIR/erisinky-0123456789ab/inkling serve-openai -m /x.gguf --port 8086")"
+expect "LEGACY-ERISINKY: INKLING_PAT does not match the pre-rename install (erisinky-<hex>/inkling): nothing old is recognised"  0 "$(m "$INKLING_PAT" "$INKLING_RUNTIMES_DIR/erisinky-0123456789ab/inkling serve-openai -m /x.gguf --port 8086")"
 expect "INKLING_PAT spares a non-hex install dir"         0 "$(m "$INKLING_PAT" "/Users/x/runtimes/phlegethon-build/phlegethon serve-openai -m /x.gguf --port 8086")"
 expect "INKLING_PAT spares another subcommand"            0 "$(m "$INKLING_PAT" "$(printf "$inst" 0123456789ab) run -m /x.gguf --port 8086")"
 coder="python /v/bin/mlx_lm.server --model /snap --host 0.0.0.0 --port 8085 --temp 0.7"
@@ -195,6 +195,7 @@ PROV_MANIFEST="$tmp/real-manifest.json"; INKLING_RUNTIMES_DIR=runtimes; INKLING_
 inkling_resolve_bin; rc=$?
 expect "the real entry erisinky@234938483af0 resolves to runtimes/erisinky-3bb579f77731/inkling" "0|runtimes/erisinky-3bb579f77731/inkling" "$rc|$INKLING_EXE"
 PROV_MANIFEST=$keepM; INKLING_RUNTIMES_DIR=$keepR; INKLING_MANIFEST_ID="phlegethon@abcdef012345"; INKLING_EXE=""
+# end LEGACY-ERISINKY
 
 # --- inkling_prov_ok -------------------------------------------------------------------------------
 inkling_prov_ok; expect "intact binary and correct-size GGUF pass" 0 $?
@@ -229,11 +230,11 @@ keep=$PROV_MANIFEST; PROV_MANIFEST="$REPO_ROOT/models/MANIFEST.json"; INKLING_MA
 inkling_prov_ok; expect "the live manifest (no phlegethon entry) refuses" 1 $?
 PROV_MANIFEST=$keep; INKLING_MANIFEST_ID="phlegethon@abcdef012345"
 
-# the binary must sit in an phlegethon-<hex>/ dir, or INKLING_PAT could not see the server
+# the binary must sit in a phlegethon-<hex>/ dir, or INKLING_PAT could not see the server
 INKLING_BIN="$tmp/elsewhere/phlegethon"; mkdir -p "$tmp/elsewhere"; cp "$tmp/stub-phlegethon" "$INKLING_BIN"
 inkling_prov_ok; expect "a binary outside phlegethon-<hex>/ refuses (the reap pattern could not see it)" 1 $?
 INKLING_BIN=""
-# an phlegethon-<hex>/ directory is not enough: it must be under the runtimes dir (bead 41t3 item 3), or the reap
+# a phlegethon-<hex>/ directory is not enough: it must be under the runtimes dir (bead 41t3 item 3), or the reap
 # pattern, which is anchored there, could not see the server
 INKLING_BIN="$tmp/elsewhere/phlegethon-0123456789ab/phlegethon"; mkdir -p "$tmp/elsewhere/phlegethon-0123456789ab"; cp "$tmp/stub-phlegethon" "$INKLING_BIN"
 inkling_prov_ok; expect "a binary in a hex dir outside the runtimes dir refuses" 1 $?
@@ -300,7 +301,7 @@ expect "the engine pattern is read from the script (not empty)" 1 "$([ -n "$eng"
 for line in "/x/target/release/phlegethon serve-openai --port 8086" "phlegethon run" "/x/phlegethon"; do
   expect "engine regex matches [$line]" 1 "$(m "$eng" "$line")"
 done
-expect "engine regex does not match the pre-rename binary [/x/inkling serve-openai]" 0 "$(m "$eng" "/x/inkling serve-openai --port 8086")"
+expect "LEGACY-ERISINKY: engine regex does not match the pre-rename binary [/x/inkling serve-openai]" 0 "$(m "$eng" "/x/inkling serve-openai --port 8086")"
 for line in "bash /Volumes/SanHell/git/qwen-coprocessor-stack/scripts/ops/keepalive-mac.sh" "vim /x/phlegethon" "/Volumes/SanHell/git/phlegethon/target/release/cargo build" "/x/inkling-ikv serve-openai" "tail -f /x/phlegethon-abc/phlegethon.log"; do
   expect "engine regex spares [$line]" 0 "$(m "$eng" "$line")"
 done

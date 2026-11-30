@@ -221,6 +221,17 @@ class WindowAndLogEdgeTests(unittest.TestCase):
         d = bm.extract(battery([D1]), [req_line(T0 + 5, "1", prefix="")])["dispatches"][0]
         self.assertEqual(d["n_requests"], 1)
 
+    def test_a_pre_rename_log_is_refused_by_name_not_read_as_empty(self) -> None:
+        old = req_line(T0 + 5, "1", prefix="[inkling] ")
+        with self.assertRaises(ValueError) as cm:
+            bm.extract(battery([D1]), [old])
+        msg = str(cm.exception)
+        for needle in ("log line 1", "[inkling]", "[phlegethon]", "6b9d4ba", "scripts/erisinky"):
+            self.assertIn(needle, msg)
+        # A mixed log (old lines, then a new run) is refused too: nothing is half-read.
+        with self.assertRaises(ValueError):
+            bm.extract(battery([D1]), [old, req_line(T0 + 6, "2")])
+
     def test_a_cancelled_request_counts_as_served_and_keeps_its_tokens(self) -> None:
         line = req_line(T0 + 10_000, "1", outcome="cancelled", status="-", decode_tokens="40", decode_s="2.000")
         d = bm.extract(battery([D1]), [line])["dispatches"][0]
