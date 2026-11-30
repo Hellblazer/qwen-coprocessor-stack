@@ -1,0 +1,208 @@
+{
+  "broken_fixtures": [],
+  "gold_check": [
+    {
+      "buggy_correctly_fails": true,
+      "buggy_exit_code": 1,
+      "gold_correctly_passes": true,
+      "gold_exit_code": 0,
+      "negative_golds": [],
+      "passed": true,
+      "task": "001-interval-debug"
+    },
+    {
+      "buggy_correctly_fails": true,
+      "buggy_exit_code": 1,
+      "gold_correctly_passes": true,
+      "gold_exit_code": 0,
+      "negative_golds": [
+        {
+          "correctly_fails": true,
+          "exit_code": 1,
+          "label": "overengineered"
+        }
+      ],
+      "passed": true,
+      "task": "002-implement-tdd"
+    },
+    {
+      "buggy_correctly_fails": true,
+      "buggy_exit_code": 1,
+      "gold_correctly_passes": true,
+      "gold_exit_code": 0,
+      "negative_golds": [
+        {
+          "correctly_fails": true,
+          "exit_code": 1,
+          "label": "test-weakened"
+        }
+      ],
+      "passed": true,
+      "task": "003-version-compare-debug"
+    }
+  ],
+  "inkling_run": {
+    "arm": "B",
+    "backend": "inkling-mac",
+    "effort": 0.1,
+    "expected_build": "erisinky-9792189fa312",
+    "repeats": 3,
+    "server_build_info": "erisinky-9792189fa312"
+  },
+  "rows": [
+    {
+      "arm": "control",
+      "chosen_backend": "inkling-mac",
+      "dispatch_ok": true,
+      "elapsed_ms": 51114,
+      "ended_at_ms": 1795988478042,
+      "error": null,
+      "passed": true,
+      "repetition": 1,
+      "resolved_extensions": "none",
+      "started_at_ms": 1795988426237,
+      "task": "001-interval-debug",
+      "tool_calls": 5,
+      "verify_exit_code": 0,
+      "verify_stdout": null
+    },
+    {
+      "arm": "control",
+      "chosen_backend": "inkling-mac",
+      "dispatch_ok": true,
+      "elapsed_ms": 69149,
+      "ended_at_ms": 1795988547988,
+      "error": null,
+      "passed": true,
+      "repetition": 2,
+      "resolved_extensions": "none",
+      "started_at_ms": 1795988478095,
+      "task": "001-interval-debug",
+      "tool_calls": 7,
+      "verify_exit_code": 0,
+      "verify_stdout": null
+    },
+    {
+      "arm": "control",
+      "chosen_backend": "inkling-mac",
+      "dispatch_ok": true,
+      "elapsed_ms": 87181,
+      "ended_at_ms": 1795988635940,
+      "error": null,
+      "passed": true,
+      "repetition": 3,
+      "resolved_extensions": "none",
+      "started_at_ms": 1795988548036,
+      "task": "001-interval-debug",
+      "tool_calls": 7,
+      "verify_exit_code": 0,
+      "verify_stdout": null
+    },
+    {
+      "arm": "control",
+      "chosen_backend": "inkling-mac",
+      "dispatch_ok": true,
+      "elapsed_ms": 29564,
+      "ended_at_ms": 1795988666273,
+      "error": null,
+      "passed": true,
+      "repetition": 1,
+      "resolved_extensions": "none",
+      "started_at_ms": 1795988635985,
+      "task": "002-implement-tdd",
+      "tool_calls": 3,
+      "verify_exit_code": 0,
+      "verify_stdout": "VERIFY_DIAGNOSTICS: {\"tree\": \"/private/var/folders/57/ghpx07d96d50v1g9d2531jx80000gn/T/qwen-battery-ni1h15gp/002-implement-tdd/control/rep-01\", \"oracle_modified\": false, \"extra_files\": [], \"missing_pristine_files\": [], \"ratelimiter_present\": true, \"loc\": 22, \"loc_ceiling\": 50, \"tests_exit_code\": 0, \"tests_stderr_tail\": \"test_default_clock_is_usable (test_ratelimiter.TokenBucketTests.test_default_clock_is_usable) ... ok\\ntest_fractional_refill_accumulates_across_calls (test_ratelimiter.TokenBucketTests.test_fractional_refill_accumulates_across_calls) ... ok\\ntest_no_time_elapsed_denies_when_exhausted (test_ratelimiter.TokenBucketTests.test_no_time_elapsed_denies_when_exhausted) ... ok\\ntest_refill_caps_at_capacity (test_ratelimiter.TokenBucketTests.test_refill_caps_at_capacity) ... ok\\ntest_refills_over_time (test_ratelimiter.TokenBucketTests.test_refills_over_time) ... ok\\ntest_starts_full (test_ratelimiter.TokenBucketTests.test_starts_full) ... ok\\n\\n----------------------------------------------------------------------\\nRan 6 tests in 0.000s\\n\\nOK\\n\", \"ok\": true}\n"
+    },
+    {
+      "arm": "control",
+      "chosen_backend": "inkling-mac",
+      "dispatch_ok": true,
+      "elapsed_ms": 31570,
+      "ended_at_ms": 1795988698625,
+      "error": null,
+      "passed": true,
+      "repetition": 2,
+      "resolved_extensions": "none",
+      "started_at_ms": 1795988666344,
+      "task": "002-implement-tdd",
+      "tool_calls": 3,
+      "verify_exit_code": 0,
+      "verify_stdout": "VERIFY_DIAGNOSTICS: {\"tree\": \"/private/var/folders/57/ghpx07d96d50v1g9d2531jx80000gn/T/qwen-battery-ni1h15gp/002-implement-tdd/control/rep-02\", \"oracle_modified\": false, \"extra_files\": [], \"missing_pristine_files\": [], \"ratelimiter_present\": true, \"loc\": 24, \"loc_ceiling\": 50, \"tests_exit_code\": 0, \"tests_stderr_tail\": \"test_default_clock_is_usable (test_ratelimiter.TokenBucketTests.test_default_clock_is_usable) ... ok\\ntest_fractional_refill_accumulates_across_calls (test_ratelimiter.TokenBucketTests.test_fractional_refill_accumulates_across_calls) ... ok\\ntest_no_time_elapsed_denies_when_exhausted (test_ratelimiter.TokenBucketTests.test_no_time_elapsed_denies_when_exhausted) ... ok\\ntest_refill_caps_at_capacity (test_ratelimiter.TokenBucketTests.test_refill_caps_at_capacity) ... ok\\ntest_refills_over_time (test_ratelimiter.TokenBucketTests.test_refills_over_time) ... ok\\ntest_starts_full (test_ratelimiter.TokenBucketTests.test_starts_full) ... ok\\n\\n----------------------------------------------------------------------\\nRan 6 tests in 0.000s\\n\\nOK\\n\", \"ok\": true}\n"
+    },
+    {
+      "arm": "control",
+      "chosen_backend": "inkling-mac",
+      "dispatch_ok": true,
+      "elapsed_ms": 27058,
+      "ended_at_ms": 1795988726483,
+      "error": null,
+      "passed": true,
+      "repetition": 3,
+      "resolved_extensions": "none",
+      "started_at_ms": 1795988698704,
+      "task": "002-implement-tdd",
+      "tool_calls": 3,
+      "verify_exit_code": 0,
+      "verify_stdout": "VERIFY_DIAGNOSTICS: {\"tree\": \"/private/var/folders/57/ghpx07d96d50v1g9d2531jx80000gn/T/qwen-battery-ni1h15gp/002-implement-tdd/control/rep-03\", \"oracle_modified\": false, \"extra_files\": [], \"missing_pristine_files\": [], \"ratelimiter_present\": true, \"loc\": 22, \"loc_ceiling\": 50, \"tests_exit_code\": 0, \"tests_stderr_tail\": \"test_default_clock_is_usable (test_ratelimiter.TokenBucketTests.test_default_clock_is_usable) ... ok\\ntest_fractional_refill_accumulates_across_calls (test_ratelimiter.TokenBucketTests.test_fractional_refill_accumulates_across_calls) ... ok\\ntest_no_time_elapsed_denies_when_exhausted (test_ratelimiter.TokenBucketTests.test_no_time_elapsed_denies_when_exhausted) ... ok\\ntest_refill_caps_at_capacity (test_ratelimiter.TokenBucketTests.test_refill_caps_at_capacity) ... ok\\ntest_refills_over_time (test_ratelimiter.TokenBucketTests.test_refills_over_time) ... ok\\ntest_starts_full (test_ratelimiter.TokenBucketTests.test_starts_full) ... ok\\n\\n----------------------------------------------------------------------\\nRan 6 tests in 0.000s\\n\\nOK\\n\", \"ok\": true}\n"
+    },
+    {
+      "arm": "control",
+      "chosen_backend": "inkling-mac",
+      "dispatch_ok": true,
+      "elapsed_ms": 31573,
+      "ended_at_ms": 1795988758862,
+      "error": null,
+      "passed": true,
+      "repetition": 1,
+      "resolved_extensions": "none",
+      "started_at_ms": 1795988726553,
+      "task": "003-version-compare-debug",
+      "tool_calls": 4,
+      "verify_exit_code": 0,
+      "verify_stdout": "VERIFY_DIAGNOSTICS: {\"tree\": \"/private/var/folders/57/ghpx07d96d50v1g9d2531jx80000gn/T/qwen-battery-ni1h15gp/003-version-compare-debug/control/rep-01\", \"test_file_tampered\": false, \"implementation_present\": true, \"tests_exit_code\": 0, \"tests_stderr_tail\": \"s.test_leading_zeros_do_not_change_numeric_value) ... ok\\ntest_missing_trailing_component_is_treated_as_zero (test_compareversions.CompareVersionsTests.test_missing_trailing_component_is_treated_as_zero) ... ok\\ntest_missing_trailing_component_still_compares_correctly (test_compareversions.CompareVersionsTests.test_missing_trailing_component_still_compares_correctly) ... ok\\ntest_numeric_not_lexicographic_ordering (test_compareversions.CompareVersionsTests.test_numeric_not_lexicographic_ordering) ... ok\\ntest_simple_greater_than (test_compareversions.CompareVersionsTests.test_simple_greater_than) ... ok\\ntest_simple_less_than (test_compareversions.CompareVersionsTests.test_simple_less_than) ... ok\\n\\n----------------------------------------------------------------------\\nRan 7 tests in 0.000s\\n\\nOK\\n\", \"ok\": true}\n"
+    },
+    {
+      "arm": "control",
+      "chosen_backend": "inkling-mac",
+      "dispatch_ok": true,
+      "elapsed_ms": 29563,
+      "ended_at_ms": 1795988789236,
+      "error": null,
+      "passed": true,
+      "repetition": 2,
+      "resolved_extensions": "none",
+      "started_at_ms": 1795988758934,
+      "task": "003-version-compare-debug",
+      "tool_calls": 4,
+      "verify_exit_code": 0,
+      "verify_stdout": "VERIFY_DIAGNOSTICS: {\"tree\": \"/private/var/folders/57/ghpx07d96d50v1g9d2531jx80000gn/T/qwen-battery-ni1h15gp/003-version-compare-debug/control/rep-02\", \"test_file_tampered\": false, \"implementation_present\": true, \"tests_exit_code\": 0, \"tests_stderr_tail\": \"s.test_leading_zeros_do_not_change_numeric_value) ... ok\\ntest_missing_trailing_component_is_treated_as_zero (test_compareversions.CompareVersionsTests.test_missing_trailing_component_is_treated_as_zero) ... ok\\ntest_missing_trailing_component_still_compares_correctly (test_compareversions.CompareVersionsTests.test_missing_trailing_component_still_compares_correctly) ... ok\\ntest_numeric_not_lexicographic_ordering (test_compareversions.CompareVersionsTests.test_numeric_not_lexicographic_ordering) ... ok\\ntest_simple_greater_than (test_compareversions.CompareVersionsTests.test_simple_greater_than) ... ok\\ntest_simple_less_than (test_compareversions.CompareVersionsTests.test_simple_less_than) ... ok\\n\\n----------------------------------------------------------------------\\nRan 7 tests in 0.000s\\n\\nOK\\n\", \"ok\": true}\n"
+    },
+    {
+      "arm": "control",
+      "chosen_backend": "inkling-mac",
+      "dispatch_ok": true,
+      "elapsed_ms": 30568,
+      "ended_at_ms": 1795988820790,
+      "error": null,
+      "passed": true,
+      "repetition": 3,
+      "resolved_extensions": "none",
+      "started_at_ms": 1795988789313,
+      "task": "003-version-compare-debug",
+      "tool_calls": 4,
+      "verify_exit_code": 0,
+      "verify_stdout": "VERIFY_DIAGNOSTICS: {\"tree\": \"/private/var/folders/57/ghpx07d96d50v1g9d2531jx80000gn/T/qwen-battery-ni1h15gp/003-version-compare-debug/control/rep-03\", \"test_file_tampered\": false, \"implementation_present\": true, \"tests_exit_code\": 0, \"tests_stderr_tail\": \"s.test_leading_zeros_do_not_change_numeric_value) ... ok\\ntest_missing_trailing_component_is_treated_as_zero (test_compareversions.CompareVersionsTests.test_missing_trailing_component_is_treated_as_zero) ... ok\\ntest_missing_trailing_component_still_compares_correctly (test_compareversions.CompareVersionsTests.test_missing_trailing_component_still_compares_correctly) ... ok\\ntest_numeric_not_lexicographic_ordering (test_compareversions.CompareVersionsTests.test_numeric_not_lexicographic_ordering) ... ok\\ntest_simple_greater_than (test_compareversions.CompareVersionsTests.test_simple_greater_than) ... ok\\ntest_simple_less_than (test_compareversions.CompareVersionsTests.test_simple_less_than) ... ok\\n\\n----------------------------------------------------------------------\\nRan 7 tests in 0.000s\\n\\nOK\\n\", \"ok\": true}\n"
+    }
+  ],
+  "summary": {
+    "control": {
+      "dispatch_ok": 9,
+      "median_elapsed_ms": 31570.0,
+      "median_tool_calls": 4.0,
+      "n": 9,
+      "pass_rate": 1.0,
+      "passed": 9
+    }
+  }
+}
