@@ -2,7 +2,8 @@
 title: "Inkling 2 Mini on erisinky — an OpenAI-compatible endpoint in the Hellblazer fork, a source-built runtime under RDR-016, a keepalive-mac slot, and content-addressed .ikv segment reuse behind the supervisor (P4 stopped at the design by Exp 0, 2026-11-30; not built)"
 id: RDR-017
 type: Design
-status: accepted
+status: closed
+closed_date: 2026-11-30
 accepted_date: 2026-11-28
 priority: medium
 author: hal
