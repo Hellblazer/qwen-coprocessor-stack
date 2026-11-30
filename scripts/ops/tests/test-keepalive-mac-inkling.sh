@@ -9,6 +9,7 @@
 # stand-in at the manifested size.
 # Usage: bash scripts/ops/tests/test-keepalive-mac-inkling.sh   (~6 s). KEEPALIVE_MAC=<file>
 # points it at a mutated copy of the script. Exits non-zero if any case is wrong.
+# Also covers the coder-mac / inkling-mac mutual exclusion (bead mnz4, RDR-017 G2f), both directions.
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
 ka="${KEEPALIVE_MAC:-$here/../keepalive-mac.sh}"
@@ -27,13 +28,19 @@ hasnt()  { if grep -qF -- "$2" "$3" 2>/dev/null; then echo "FAIL $1: [$2] found 
 : > "$tmp/fns.sh"
 for f in py_bounded inkling_prov_timeout inkling_resolve_bin inkling_exe_shape_ok inkling_prov_ok inkling_other_engine inkling_refuse \
          inkling_up start_inkling inkling_tick inkling_health_code inkling_py_timeout inkling_log_overrides inkling_realpath \
-         inkling_argv_ok inkling_stale_ok inkling_alert_foreign inkling_adopt_gate inkling_gate_listener inkling_adopt inkling_shutdown; do
+         inkling_argv_ok inkling_stale_ok inkling_alert_foreign inkling_adopt_gate inkling_gate_listener inkling_adopt inkling_shutdown \
+         coder_server_up inkling_server_up coder_blocks_inkling inkling_refuse_coder; do
   sed -n "/^$f(){\$/,/^}\$/p" "$ka" >> "$tmp/fns.sh"
   grep -q "^$f(){\$" "$tmp/fns.sh" || { echo "FAIL: $f not found in $ka"; exit 1; }
 done
+sed -n '/^start_coder() {$/,/^}$/p' "$ka" >> "$tmp/fns.sh"
+grep -q '^start_coder() {$' "$tmp/fns.sh" || { echo "FAIL: start_coder not found in $ka"; exit 1; }
+# the real server-up probes, kept apart: the main shell replaces them with switches after sourcing fns.sh
+for f in coder_server_up inkling_server_up; do sed -n "/^$f(){\$/,/^}\$/p" "$ka"; done > "$tmp/mx.sh"
+[ "$(grep -c '(){$' "$tmp/mx.sh")" -eq 2 ] || { echo "FAIL: the server-up probes not found in $ka"; exit 1; }
 sed -n '/^ensure_mlx() {$/,/^}$/p' "$ka" > "$tmp/ens.sh"
 grep -q 'PROBE_FAILS_MAX' "$tmp/ens.sh" || { echo "FAIL: ensure_mlx block not found in $ka"; exit 1; }
-grep -E '^(INKLING_[A-Z_]+|PROV_MANIFEST|PROV_PY_TIMEOUT|PROV_PY_TIMEOUT_DEFAULT|CODER_PAT|REASON_PAT|VISION_PAT)=' "$ka" \
+grep -E '^(INKLING_[A-Z_]+|CODER_ENABLED|CODER_OFF_FILE|PROV_MANIFEST|PROV_PY_TIMEOUT|PROV_PY_TIMEOUT_DEFAULT|CODER_PAT|REASON_PAT|VISION_PAT)=' "$ka" \
   | sed 's/[[:space:]]*#.*$//' > "$tmp/cfg.sh"
 grep -q '^INKLING_PAT=' "$tmp/cfg.sh" || { echo "FAIL: INKLING_PAT line not found in $ka"; exit 1; }
 
@@ -132,6 +139,11 @@ INKLING_RUNTIMES_DIR="$RT"
 MIN_FREE_GB=6; PROVENANCE_ENFORCE=1; PROV_REASON=""; INKLING_REFUSED=""; LOAD_BUDGET=900; PROV_PY_TIMEOUT=20; PROV_PY_TIMEOUT_DEFAULT=20; INKLING_EXE=""
 INKLING_GATE_PID=0; INKLING_GATE_STATE=""; INKLING_GATE_T=0; INKLING_GATE_RETRY_AT=0; INKLING_GATE_STREAK=0; INKLING_GATE_ALERT=""; INKLING_GATE_ALERT_T=0
 . "$tmp/fns.sh"
+# From here the server-up probes are switches (CODER_UP, INK_UP) and the coder slot is off, so the cases below run as
+# they did before the exclusion existed; the exclusion block sets them. The real probes are tested through mx.sh.
+CODER_UP=0; INK_UP=0; CODER_ENABLED=0; CODER_EXCL_REFUSED=0; CODER_BLOCK_WHY=""; CODER_PID=0
+coder_server_up()  { [ "$CODER_UP" = 1 ]; }
+inkling_server_up() { [ "$INK_UP" = 1 ]; }
 LOGF="$tmp/log.txt"; : > "$LOGF"
 log() { echo "$*" >> "$LOGF"; }
 rlog() { : > "$LOGF"; }
@@ -386,6 +398,77 @@ reset; PGREP_ALL="4242"; start_inkling; start_inkling
 expect "the one-engine refusal is logged once per streak" 1 "$(grep -c 'another inkling engine' "$LOGF")"
 PGREP_ALL=""; start_inkling; wait 2>/dev/null
 expect "once the other engine is gone the slot spawns" 1 "$([ -f "$STUB_OUT" ] && echo 1 || echo 0)"
+
+# --- coder-mac / inkling-mac mutual exclusion (bead mnz4, RDR-017 G2f), both directions ----------------------------
+# The real server-up probes, in a subshell with recording stubs: what counts as "up", and that a disabled inkling slot
+# makes no call at all. (The main shell's coder_server_up and inkling_server_up are test switches, CODER_UP and INK_UP.)
+mxprobe() {  # $1 = function, rest = env; stubs: pgrep succeeds for $PG_PAT, lsof for a listener on $LS_PORT
+  ( . "$tmp/mx.sh"; PROBES=""
+    pgrep() { PROBES="$PROBES|pgrep:$2"; [ "$2" = "${PG_PAT:-none}" ]; }
+    lsof()  { PROBES="$PROBES|lsof:$*"; case "$*" in *"TCP:${LS_PORT:-0} "*) return 0 ;; *) return 1 ;; esac; }
+    "$1"; echo "$?$PROBES" )
+}
+m_none=$(PG_PAT="" LS_PORT=0 INKLING_ENABLED=1 mxprobe coder_server_up)
+expect "coder_server_up: no process, no listener: not up" "1|pgrep:$CODER_PAT|lsof:-tiTCP:8085 -sTCP:LISTEN" "$m_none"
+expect "coder_server_up: a process matching CODER_PAT is up (no lsof needed)" "0|pgrep:$CODER_PAT" "$(PG_PAT="$CODER_PAT" mxprobe coder_server_up)"
+expect "coder_server_up: a listener on :8085 alone is up" "0|pgrep:$CODER_PAT|lsof:-tiTCP:8085 -sTCP:LISTEN" "$(LS_PORT=8085 mxprobe coder_server_up)"
+expect "coder_server_up: a listener on :8086 is not coder-mac" 1 "$(LS_PORT=8086 mxprobe coder_server_up | cut -c1)"
+expect "inkling_server_up: slot disabled: not up, and no pgrep or lsof call" "1" "$(INKLING_ENABLED=0 PG_PAT="$INKLING_PAT" LS_PORT=8086 mxprobe inkling_server_up)"
+expect "inkling_server_up: enabled, nothing running: not up" "1|pgrep:$INKLING_PAT|lsof:-tiTCP:8086 -sTCP:LISTEN" "$(INKLING_ENABLED=1 PG_PAT="" LS_PORT=0 mxprobe inkling_server_up)"
+expect "inkling_server_up: a process matching INKLING_PAT is up" "0|pgrep:$INKLING_PAT" "$(INKLING_ENABLED=1 PG_PAT="$INKLING_PAT" mxprobe inkling_server_up)"
+expect "inkling_server_up: a listener on :8086 alone is up" "0|pgrep:$INKLING_PAT|lsof:-tiTCP:8086 -sTCP:LISTEN" "$(INKLING_ENABLED=1 LS_PORT=8086 mxprobe inkling_server_up)"
+expect "inkling_server_up: a listener on :8085 is not inkling-mac" 1 "$(INKLING_ENABLED=1 LS_PORT=8085 mxprobe inkling_server_up | cut -c1)"
+
+# coder_blocks_inkling: the server, or an enabled slot with no off file
+CODER_UP=0; CODER_ENABLED=1; rm -f "$CODER_OFF_FILE"; CODER_BLOCK_WHY=""
+coder_blocks_inkling; expect "coder slot enabled, no off file, no server: blocks" 0 $?
+case "$CODER_BLOCK_WHY" in *"slot is enabled"*"$CODER_OFF_FILE is absent"*) expect "and says how to hand the memory over" ok ok;; *) expect "and says how to hand the memory over" "slot is enabled...off file absent" "$CODER_BLOCK_WHY";; esac
+mkdir -p "$(dirname "$CODER_OFF_FILE")"; touch "$CODER_OFF_FILE"
+coder_blocks_inkling; expect "coder slot enabled but held off, no server: does not block" 1 $?
+CODER_UP=1; CODER_BLOCK_WHY=""; coder_blocks_inkling; expect "coder server up (even with the off file present): blocks" 0 $?
+expect "and says its server is running" "its server is running on :8085" "$CODER_BLOCK_WHY"
+CODER_UP=0; rm -f "$CODER_OFF_FILE"; CODER_ENABLED=0
+coder_blocks_inkling; expect "coder slot disabled, no server: does not block" 1 $?
+
+# start_inkling is refused while coder-mac is up or enabled, once per state change, and nothing is signalled
+rm -f "$tmp/py-calls"; keepPY=$PYTHON; PYTHON="$tmp/py-record"
+reset; CODER_UP=1; start_inkling; start_inkling
+expect "coder server up: inkling-mac is not spawned" 0 "$([ -f "$STUB_OUT" ] && echo 1 || echo 0)"
+has "coder server up: REFUSING to launch inkling-mac, naming coder-mac" "REFUSING to launch inkling-mac — coder-mac is up (its server is running on :8085)" "$LOGF"
+expect "the refusal is logged once for two ticks" 1 "$(grep -c REFUSING "$LOGF")"
+expect "nothing is reaped (neither server is stopped)" "" "$REAPS"
+expect "the gate is not even consulted (no python call needed to refuse)" 0 "$([ -f "$tmp/py-calls" ] && echo 1 || echo 0)"
+PYTHON=$keepPY
+CODER_UP=0; start_inkling; wait 2>/dev/null
+expect "coder-mac gone and its slot disabled: the slot spawns" 1 "$([ -f "$STUB_OUT" ] && echo 1 || echo 0)"
+expect "and the exclusion refusal is cleared" "" "$INKLING_REFUSED"
+rm -f "$STUB_OUT"; INKLING_NEXT_START=0; CODER_UP=1; start_inkling
+expect "coder-mac back up: refused again, and logged again (a new state change)" 2 "$(grep -c "REFUSING to launch inkling-mac — coder-mac is up" "$LOGF")"
+reset; CODER_UP=0; CODER_ENABLED=1; rm -f "$CODER_OFF_FILE"; start_inkling
+expect "coder slot enabled and not held off, server not yet up: inkling-mac is not spawned" 0 "$([ -f "$STUB_OUT" ] && echo 1 || echo 0)"
+has "and the refusal names the off file" "$CODER_OFF_FILE is absent" "$LOGF"
+touch "$CODER_OFF_FILE"; INKLING_NEXT_START=0; start_inkling; wait 2>/dev/null
+expect "touch the coder off file: inkling-mac spawns" 1 "$([ -f "$STUB_OUT" ] && echo 1 || echo 0)"
+rm -f "$CODER_OFF_FILE"; CODER_ENABLED=0
+# the bypass lifts the provenance gate and nothing else: it does not lift the exclusion
+reset; PROVENANCE_ENFORCE=0; CODER_UP=1; start_inkling
+expect "QWEN_PROVENANCE_ENFORCE=0 does not lift the exclusion" 0 "$([ -f "$STUB_OUT" ] && echo 1 || echo 0)"
+CODER_UP=0
+
+# start_coder is refused while inkling-mac serves; never stops it; once per state change
+coder_prov_ok() { PROV_REASON="stub: not manifested"; return 1; }
+INK_UP=1; INKLING_ENABLED=1; CODER_EXCL_REFUSED=0; CODER_REFUSED=0; PROVENANCE_ENFORCE=1; CODER_PID=0; rlog; REAPS=""
+start_coder; start_coder
+has "inkling serving: REFUSING to launch coder-mac" "REFUSING to launch coder-mac — inkling-mac is serving" "$LOGF"
+expect "logged once for two ticks" 1 "$(grep -c "REFUSING to launch coder-mac — inkling-mac" "$LOGF")"
+hasnt "the provenance gate is not reached while inkling serves" "stub: not manifested" "$LOGF"
+expect "coder-mac is not spawned and inkling-mac is not reaped" "0|" "$CODER_PID|$REAPS"
+INK_UP=0; start_coder
+has "inkling gone: start_coder goes on to its own gate" "REFUSING to launch coder-mac — stub: not manifested" "$LOGF"
+expect "and the exclusion refusal is cleared" 0 "$CODER_EXCL_REFUSED"
+INK_UP=1; start_coder
+expect "inkling back: refused again, and logged again" 2 "$(grep -c "REFUSING to launch coder-mac — inkling-mac" "$LOGF")"
+INK_UP=0; INKLING_ENABLED=0; unset -f coder_prov_ok
 
 # --- inkling_up: /health, then a one-token completion until the first success -------------------------------
 UPH=0; CURL_RC=0; CURL_OUT='{"choices":[{}]}'; rm -f "$tmp/curls"
@@ -681,6 +764,35 @@ greset; CALLS=""; inkling_shutdown
 expect "enabled shutdown reaps by INKLING_PAT" "|reap:$INKLING_PAT inkling-mac" "$CALLS"
 INKLING_ENABLED=0; PROVENANCE_ENFORCE=1; mkbin; mkgguf; LISTENER=4711
 
+# --- mutual exclusion in the tick and in adoption (bead mnz4) --------------------------------------------------------------
+INKLING_ENABLED=1
+greset; CODER_UP=1; inkling_adopt
+expect "adopt: inkling serving while coder-mac's server is up: not adopted" "0/0" "$INKLING_PID/$INKLING_DEADLINE"
+has "and REFUSING to adopt is logged" "REFUSING to adopt inkling-mac — coder-mac is up (its server is running on :8085)" "$LOGF"
+expect "and the adopt gate did not run (no ps call, no gate state)" "0|" "$(pscount)|$INKLING_GATE_STATE"
+greset; CODER_UP=0; CODER_ENABLED=1; rm -f "$CODER_OFF_FILE"; inkling_adopt
+expect "adopt: coder slot merely enabled, its server down: the running inkling server is still adopted" 4711 "$INKLING_PID"
+CODER_ENABLED=0
+greset; CODER_UP=1; CALLS=""; inkling_tick; inkling_tick
+expect "tick: both servers up: no gate, guard_single, ensure_mlx or reap (nothing is stopped)" "" "$CALLS"
+expect "tick: both up: one REFUSING line for two ticks" 1 "$(grep -c "REFUSING to run inkling-mac — coder-mac is up" "$LOGF")"
+expect "tick: both up: the adopt gate did not run (no ps call)" 0 "$(pscount)"
+CODER_UP=0; CALLS=""; inkling_tick
+expect "tick: coder-mac gone: the tick manages inkling-mac again" "|guard:$INKLING_PAT 8086 inkling-mac|ensure:8086 inkling-mac INKLING_PID INKLING_DEADLINE start_inkling 27 inkling_up" "$CALLS"
+expect "tick: and the exclusion refusal is cleared" "" "$INKLING_REFUSED"
+CODER_UP=1; CALLS=""; inkling_tick
+expect "tick: both up again: logged again" 2 "$(grep -c "REFUSING to run inkling-mac — coder-mac is up" "$LOGF")"
+# the coder slot is merely enabled, nothing listens on :8086: a tick between two start attempts must not re-arm the log line
+greset; LISTENER=""; ALIVE=0; CODER_UP=0; CODER_ENABLED=1; rm -f "$CODER_OFF_FILE"; INKLING_REFUSED=""
+start_inkling; inkling_tick; start_inkling
+expect "slot-only block: one REFUSING line across start, tick, start (the tick does not clear it)" 1 "$(grep -c "REFUSING to launch inkling-mac" "$LOGF")"
+CODER_ENABLED=0
+# a foreign listener is still the foreign-listener case, not the exclusion one
+greset; CODER_UP=1; PGREP_OUT=999; PS_OUT="/elsewhere/inkling serve-openai --port 8086"; CALLS=""; inkling_tick
+has "a foreign listener beside coder-mac is alerted as foreign" "ALERT inkling-mac: foreign listener on :8086" "$LOGF"
+hasnt "and not as the exclusion" "REFUSING" "$LOGF"
+CODER_UP=0; INKLING_ENABLED=0
+
 # --- overrides are logged (I1) ------------------------------------------------------------------------------------
 (PROV_MANIFEST="$REPO_ROOT/models/MANIFEST.json"; INKLING_MANIFEST_ID="erisinky@unset"; INKLING_BIN=""; rlog; inkling_log_overrides)
 hasnt "no override line when nothing is overridden" "override:" "$LOGF"
@@ -732,6 +844,49 @@ has "the deferral is logged" "inkling-mac down; reclaimable RAM < 27G — deferr
 MEM=0; ensure_mlx 8086 inkling-mac INKLING_PID INKLING_DEADLINE start_inkling "$INKLING_MIN_FREE_GB" inkling_up
 expect "memory ok: start_inkling is called" 1 "$STARTED"
 has "the main loop passes INKLING_MIN_FREE_GB and inkling_up to ensure_mlx" 'ensure_mlx 8086 inkling-mac INKLING_PID INKLING_DEADLINE start_inkling "$INKLING_MIN_FREE_GB" inkling_up' "$ka"
+# the deferral line is logged once per streak, not every tick (bead mnz4 item 3)
+STARTED=0; MEM=1; rlog; INKLING_PID=0; INKLING_DEADLINE=0
+ensure_mlx 8086 inkling-mac INKLING_PID INKLING_DEADLINE start_inkling "$INKLING_MIN_FREE_GB" inkling_up
+ensure_mlx 8086 inkling-mac INKLING_PID INKLING_DEADLINE start_inkling "$INKLING_MIN_FREE_GB" inkling_up
+ensure_mlx 8086 inkling-mac INKLING_PID INKLING_DEADLINE start_inkling "$INKLING_MIN_FREE_GB" inkling_up
+expect "memory short for three ticks: one deferral line" 1 "$(grep -c 'deferring respawn' "$LOGF")"
+MEM=0; ensure_mlx 8086 inkling-mac INKLING_PID INKLING_DEADLINE start_inkling "$INKLING_MIN_FREE_GB" inkling_up
+MEM=1; ensure_mlx 8086 inkling-mac INKLING_PID INKLING_DEADLINE start_inkling "$INKLING_MIN_FREE_GB" inkling_up
+expect "a respawn re-arms the deferral line" 2 "$(grep -c 'deferring respawn' "$LOGF")"
+expect "the deferral dedupe is per label" 1 "$(rlog; ensure_mlx 8085 coder-mac CODER_PID CODER_DEADLINE start_inkling 50 inkling_up; ensure_mlx 8085 coder-mac CODER_PID CODER_DEADLINE start_inkling 50 inkling_up; grep -c 'coder-mac down' "$LOGF")"
+
+# --- a running inkling is restarted in place; a crashed one hands the memory to coder-mac (bead mnz4, review) --------------------
+# Real start_inkling and start_coder again (the memory section replaced start_inkling with a stub): the sequence is inkling
+# adopted while coder-mac.off was present, the coder slot re-enabled with no coder server, then inkling wedges.
+. "$tmp/fns.sh"
+coder_server_up()  { [ "$CODER_UP" = 1 ]; }
+inkling_server_up() { [ "$INK_UP" = 1 ]; }
+reap_pat() { REAPS="$REAPS|$1:$2"; }
+pgrep() { return 1; }
+MEM=0; PROBE_FAILS_MAX=3
+reset; INKLING_ENABLED=1; CODER_ENABLED=1; CODER_UP=0; INK_UP=1; rm -f "$CODER_OFF_FILE"
+INKLING_PROBE_FAILS=0; DEFER_LOGGED_inkling_mac=0
+lsof() { echo 4711; }
+wedged() { return 1; }
+for i in 1 2; do ensure_mlx 8086 inkling-mac INKLING_PID INKLING_DEADLINE start_inkling "$INKLING_MIN_FREE_GB" wedged; done
+expect "wedged inkling, coder slot enabled but its server down: no restart before the third failed probe" "" "$REAPS"
+ensure_mlx 8086 inkling-mac INKLING_PID INKLING_DEADLINE start_inkling "$INKLING_MIN_FREE_GB" wedged; wait "$INKLING_PID" 2>/dev/null
+expect "the third failed probe reaps the wedged server by INKLING_PAT" "|$INKLING_PAT:inkling-mac" "$REAPS"
+expect "and restarts it in place (the stub binary ran)" 1 "$([ -f "$STUB_OUT" ] && echo 1 || echo 0)"
+hasnt "and logs no exclusion refusal" "REFUSING" "$LOGF"
+# the same slot state with a coder server up still refuses, wedged or not
+reset; CODER_UP=1; INK_UP=1; start_inkling
+expect "coder server up: a running inkling is not restarted (the server clause is unconditional)" "0|" "$([ -f "$STUB_OUT" ] && echo 1 || echo 0)|$REAPS"
+CODER_UP=0
+# inkling crashed (no server): the slot clause refuses a fresh one, and coder-mac's start goes past the exclusion
+reset; INK_UP=0; CODER_ENABLED=1; rm -f "$CODER_OFF_FILE"; start_inkling
+expect "inkling crashed, coder slot enabled: a new inkling is refused" 0 "$([ -f "$STUB_OUT" ] && echo 1 || echo 0)"
+has "and the refusal names the coder slot" "its slot is enabled and $CODER_OFF_FILE is absent" "$LOGF"
+coder_prov_ok() { PROV_REASON="stub: not manifested"; return 1; }
+CODER_EXCL_REFUSED=0; CODER_REFUSED=0; PROVENANCE_ENFORCE=1; start_coder
+has "and coder-mac's start is not refused by the exclusion (it reaches its own gate)" "REFUSING to launch coder-mac — stub: not manifested" "$LOGF"
+unset -f coder_prov_ok wedged lsof pgrep
+CODER_ENABLED=0; INKLING_ENABLED=0
 
 # --- logs stay on internal storage (launchd opens them before exec; TCC blocks external volumes) -----------------------
 has "the server log goes under \$LOGDIR" '>> "$LOGDIR/inkling-mac.log" 2>&1' "$ka"

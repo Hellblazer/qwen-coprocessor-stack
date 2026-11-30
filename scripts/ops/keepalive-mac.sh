@@ -5,6 +5,7 @@
 #   - reason-mac  (:8084, Qwen3.6-35B-A3B via mlx_lm)  — MLX, mlx-venv (off by default)
 #   - coder-mac   (:8085, Qwen3-Coder-Next 4-bit via mlx_lm) — MLX, mlx-venv, ~45 GB resident
 #   - inkling-mac (:8086, Inkling-2-Mini Q4_K_M via erisinky `inkling serve-openai`) — OFF by default (RDR-017)
+#     coder-mac and inkling-mac are mutually exclusive (RDR-017 G2f: they do not fit in memory together); see coder_blocks_inkling.
 #   - embed-local (:8081, bge-m3)                      — llama.cpp, via start-embed-server.sh
 #   - rerank-local(:8082, bge-reranker-v2-m3)          — llama.cpp, via start-rerank-server.sh
 # Local processes (no SSH). Run under launchd (KeepAlive) so it survives logout.
@@ -74,6 +75,7 @@ PROVENANCE_ENFORCE=${QWEN_PROVENANCE_ENFORCE:-1}
 VISION_PID=0; REASON_PID=0; CODER_PID=0
 VISION_DEADLINE=0; REASON_DEADLINE=0; CODER_DEADLINE=0  # epoch when each in-flight load's budget expires (0 = not loading)
 CODER_REFUSED=0; PROV_REASON=""
+CODER_EXCL_REFUSED=0; CODER_BLOCK_WHY=""   # mutual exclusion with inkling-mac: the coder refusal already logged, and why coder-mac blocks inkling-mac
 CODER_READY=0; CODER_STARTS=0; CODER_NEXT_START=0
 INKLING_PID=0; INKLING_DEADLINE=0; INKLING_REFUSED=""; INKLING_EXE=""
 # Adopt-gate state (bead mfe3, as the box keepalive's adopt-fail, bead 5il): the verdict for the :8086 listener.
@@ -199,10 +201,11 @@ coder_up(){
 # globals for the next tick.
 ensure_mlx() {
   local port="$1" label="$2" pidvar="$3" dlvar="$4" startfn="$5" minfree="${6:-$MIN_FREE_GB}" probe="${7:-up}" pid dl now
-  local failvar="${pidvar%_PID}_PROBE_FAILS" fails
+  local failvar="${pidvar%_PID}_PROBE_FAILS" fails deferflag
   if "$probe" "$port"; then
     if [ "${!dlvar:-0}" -ne 0 ]; then log "$label UP (:$port)"; printf -v "$dlvar" '%s' 0; fi
     printf -v "$failvar" '%s' 0
+    printf -v "DEFER_LOGGED_${label//[^A-Za-z0-9]/_}" '%s' 0
     return 0
   fi
   pid="${!pidvar:-0}"; dl="${!dlvar:-0}"; now=$(date +%s)
@@ -220,8 +223,12 @@ ensure_mlx() {
     fi
   fi
   printf -v "$failvar" '%s' 0
-  if mem_ok "$minfree"; then "$startfn"; else
-    log "$label down; reclaimable RAM < ${minfree}G — deferring respawn (memory backstop)"
+  # The deferral line is logged once per streak of deferrals (it used to repeat every tick for as long as memory
+  # stayed short, which buried the exclusion refusals of bead mnz4); a respawn or the server coming up re-arms it.
+  deferflag="DEFER_LOGGED_${label//[^A-Za-z0-9]/_}"
+  if mem_ok "$minfree"; then printf -v "$deferflag" '%s' 0; "$startfn"; else
+    [ "${!deferflag:-0}" = 1 ] || log "$label down; reclaimable RAM < ${minfree}G — deferring respawn (memory backstop)"
+    printf -v "$deferflag" '%s' 1
   fi
 }
 start_vision() {
@@ -246,7 +253,34 @@ start_reason() {
   REASON_DEADLINE=$(( $(date +%s) + LOAD_BUDGET ))   # non-blocking: not gated behind vision's load (hxp)
   log "reason-mac spawned (pid $REASON_PID); load budget ${LOAD_BUDGET}s"
 }
+# Mutual exclusion of coder-mac and inkling-mac (bead mnz4, RDR-017 G2f). With coder-mac loaded beside inkling
+# the machine read free_gb 49 while swap was 24.3 of 25.6 GB, so the free-memory backstop (mem_ok) cannot be what
+# defers the second model. Hard rules instead, with one REFUSING line per state change; neither slot ever stops the
+# other's server:
+#   - coder-mac's server is up: inkling-mac is refused (spawn, adopt; the tick leaves both alone), always.
+#   - inkling-mac's server is up: coder-mac is refused (start_coder), always.
+#   - neither is up: inkling-mac is refused while coder-mac's slot is enabled and coder-mac.off is absent (the coder
+#     starts on its tick and takes the memory); it may start when the slot is disabled or held off.
+#   - an inkling server that is already running stays managed even when the coder slot is enabled and its server is
+#     down: if it wedges it is restarted in place. If it crashes instead, nothing of it is left to protect, the slot
+#     clause refuses a new one, and coder-mac starts on the next tick.
+# "Up" is a process matching the slot's own pattern (loading counts) or a listener on its port; a remembered pid is
+# not used, since a dead server's pid can be reused. With inkling-mac disabled (the default) none of this runs.
+coder_server_up(){
+  pgrep -f "$CODER_PAT" >/dev/null 2>&1 && return 0
+  lsof -tiTCP:8085 -sTCP:LISTEN >/dev/null 2>&1
+}
+inkling_server_up(){
+  [ "$INKLING_ENABLED" = 1 ] || return 1
+  pgrep -f "$INKLING_PAT" >/dev/null 2>&1 && return 0
+  lsof -tiTCP:8086 -sTCP:LISTEN >/dev/null 2>&1
+}
 start_coder() {
+  if inkling_server_up; then
+    [ "$CODER_EXCL_REFUSED" -eq 0 ] && log "REFUSING to launch coder-mac — inkling-mac is serving (a server on :8086); the two do not fit in memory together (RDR-017 G2f). inkling-mac is not stopped: touch $INKLING_OFF_FILE to give the memory back"
+    CODER_EXCL_REFUSED=1; return 0
+  fi
+  CODER_EXCL_REFUSED=0
   if ! coder_prov_ok; then
     if [ "$PROVENANCE_ENFORCE" = 0 ]; then
       log "PROVENANCE BYPASS (QWEN_PROVENANCE_ENFORCE=0): $PROV_REASON — launching coder-mac anyway"
@@ -365,6 +399,25 @@ inkling_refuse(){
   [ "$INKLING_REFUSED" = "$key" ] || log "REFUSING to launch inkling-mac — $2"
   INKLING_REFUSED="$key"
 }
+# coder_blocks_inkling: is coder-mac up, or would the next tick start it? Yes when its server is running, or when its
+# slot is enabled, its off file is absent and no inkling server is running (a running inkling is restarted in place,
+# not refused: refusing it would leave a wedged server unreaped, and coder-mac blocked by it). Sets CODER_BLOCK_WHY.
+# inkling-mac can start fresh only while coder-mac is held down (touch the off file, or CODER_MAC_ENABLED=0 in the
+# plist's environment).
+coder_blocks_inkling(){
+  if coder_server_up; then CODER_BLOCK_WHY="its server is running on :8085"; return 0; fi
+  if [ "$CODER_ENABLED" = 1 ] && [ ! -e "$CODER_OFF_FILE" ] && ! inkling_server_up; then
+    CODER_BLOCK_WHY="its slot is enabled and $CODER_OFF_FILE is absent: touch it to give the memory to inkling-mac"; return 0
+  fi
+  return 1
+}
+# inkling_refuse_coder <launch|adopt|run>: one REFUSING line per cause. INKLING_REFUSED is cleared by a start_inkling
+# that passes and by a tick with no block, so a later exclusion logs again. Neither server is signalled.
+inkling_refuse_coder(){
+  local key="coder-$1 $CODER_BLOCK_WHY"
+  [ "$INKLING_REFUSED" = "$key" ] || log "REFUSING to $1 inkling-mac — coder-mac is up ($CODER_BLOCK_WHY); the two do not fit in memory together (RDR-017 G2f). Neither server is stopped"
+  INKLING_REFUSED="$key"
+}
 # inkling-mac readiness, the coder_up pattern: /health answers 503 until the model has loaded, and until
 # the first success after a spawn the probe also needs a one-token completion. After that /health alone,
 # since a completion queues behind a long prefill and would read as a dead server.
@@ -378,6 +431,7 @@ inkling_up(){
 }
 start_inkling(){
   local other
+  if coder_blocks_inkling; then inkling_refuse_coder launch; return 0; fi
   if ! inkling_prov_ok; then
     if [ "$PROVENANCE_ENFORCE" = 0 ]; then
       if [ -x "$INKLING_EXE" ] && [ -f "$INKLING_GGUF" ] && inkling_exe_shape_ok; then
@@ -560,7 +614,12 @@ inkling_tick(){
       INKLING_GATE_PID=0; INKLING_GATE_STATE=""; INKLING_FOREIGN_PID=0
     else
       case " $(pgrep -f "$INKLING_PAT" 2>/dev/null | tr '\n' ' ') " in
-        *" $listener "*) INKLING_FOREIGN_PID=0; inkling_gate_listener "$listener" || return 0 ;;
+        *" $listener "*)
+          INKLING_FOREIGN_PID=0
+          # both servers up (G2f): refuse, and leave both alone: no gate, no guard_single, no ensure_mlx (its probe streak reaps)
+          if coder_server_up; then CODER_BLOCK_WHY="its server is running on :8085"; inkling_refuse_coder run; return 0; fi
+          case "$INKLING_REFUSED" in coder-*) INKLING_REFUSED="" ;; esac   # the exclusion no longer holds: a later one logs again
+          inkling_gate_listener "$listener" || return 0 ;;
         *) inkling_alert_foreign "$listener"; return 0 ;;
       esac
     fi
@@ -583,6 +642,10 @@ inkling_adopt(){
     *" $listener "*) ;;
     *) inkling_alert_foreign "$listener"; return 0 ;;
   esac
+  # Adopting is refused only when coder-mac's server is up too. An inkling server already running beside a coder slot
+  # that is merely enabled stays tracked: untracked, a loading one would be reaped by the probe-failure streak. The
+  # coder side is held down by start_coder's own refusal.
+  if coder_server_up; then CODER_BLOCK_WHY="its server is running on :8085"; inkling_refuse_coder adopt; return 0; fi
   inkling_gate_listener "$listener" || return 0
   code=$(inkling_health_code)
   case "$code" in
