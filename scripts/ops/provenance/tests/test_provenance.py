@@ -29,6 +29,7 @@ import threading
 import time
 import unittest
 import zipfile
+import zlib
 from pathlib import Path
 from unittest import mock
 
@@ -2316,9 +2317,9 @@ class AddRuntimeOverlayTests(ProvenanceTestCase):
         seen: dict[str, object] = {}
         real_commit, real_refs = prov.fetch_gh_commit, prov.find_gh_ref_containing
 
-        def commit_spy(base, repo, sha, headers, timeout=None):
-            seen["commit"] = timeout
-            return real_commit(base, repo, sha, headers, timeout=timeout)
+        def commit_spy(base, repo, sha, headers, timeout=None, deadline=None):
+            seen["commit"] = (timeout, deadline is not None)
+            return real_commit(base, repo, sha, headers, timeout=timeout, deadline=deadline)
 
         def refs_spy(base, repo, sha, headers, timeout=None, **kw):
             seen["refs"] = timeout
@@ -2328,7 +2329,7 @@ class AddRuntimeOverlayTests(ProvenanceTestCase):
         with mock.patch.object(prov, "fetch_gh_commit", commit_spy), mock.patch.object(prov, "find_gh_ref_containing", refs_spy):
             rc = self._run_overlay(manifest_path, local_zip, overlay_dir, patch_path, overlay_run="6021", offline=False)
         self.assertEqual(rc, 0)
-        self.assertEqual(seen, {"commit": prov.GH_COMMIT_TIMEOUT_S, "refs": prov.GH_COMMIT_TIMEOUT_S})
+        self.assertEqual(seen, {"commit": (prov.GH_COMMIT_TIMEOUT_S, True), "refs": prov.GH_COMMIT_TIMEOUT_S})
         # The ref that held the commit is checked, not stored: MODEL_PROVENANCE.md must not say otherwise.
         self.assertNotIn("on_ref", prov.load_manifest(manifest_path)["artifacts"][0]["overlay"])
 
@@ -2350,6 +2351,20 @@ class AddRuntimeOverlayTests(ProvenanceTestCase):
         self.assertLess(time.monotonic() - start, 4.0)
         self.assertEqual(rc, 1)
         self.assertIn("timed out", text)
+
+    def test_overlay_online_commit_lookup_that_trickles_is_cut_off_by_the_deadline(self) -> None:
+        # Bead 3nje: the commit lookup has an overall deadline, not only a per-request timeout.
+        head_sha, local_zip, overlay_dir, patch_path = self._online_overlay_with_head(6042)
+        body = json.dumps({"sha": head_sha}).encode()
+        self.server.routes[f"/repos/Hellblazer/qwen-coprocessor-stack/commits/{head_sha}"] = (
+            lambda: Response(200, {}, body, byte_delay=0.05)
+        )
+        start = time.monotonic()
+        with mock.patch.object(prov, "GH_COMMIT_TIMEOUT_S", 5), mock.patch.object(prov, "GH_COMMIT_BUDGET_S", 0.5):
+            rc, text, _ = self._run_online(6042, local_zip, overlay_dir, patch_path)
+        self.assertLess(time.monotonic() - start, 3.0, "the trickle ran past the deadline")
+        self.assertEqual(rc, 1)
+        self.assertIn("time budget", text)
 
     def test_overlay_online_ref_compare_that_stalls_is_refused_not_a_traceback(self) -> None:
         head_sha, local_zip, overlay_dir, patch_path = self._online_overlay_with_head(6023)
@@ -2518,6 +2533,121 @@ class AddRuntimeOverlayTests(ProvenanceTestCase):
         self.assertEqual(rc, 1)
         self.assertIn("not the expected JSON object", text)
 
+    def _redirect_zip(self, run_id: int, target) -> None:
+        # the artifact URL answers 302 to a storage route, as GitHub does; `target` is that route
+        self.server.routes[f"/storage/zip-{run_id}"] = target
+        self.server.header_routes.pop(f"/storage/zip-{run_id}?sig=SECRET", None)
+        self.server.routes[f"/storage/zip-{run_id}?sig=SECRET"] = target
+        self.server.routes[f"/repos/Hellblazer/qwen-coprocessor-stack/actions/artifacts/{run_id}001/zip"] = (
+            lambda: Response(302, {"Location": f"{self.server.base_url}/storage/zip-{run_id}?sig=SECRET"}, b"")
+        )
+
+    def test_overlay_online_artifact_zip_that_stalls_is_refused_after_the_read_timeout(self) -> None:
+        # Kills: no timeout on the body fetch after the redirect (the stall is waited out).
+        _, local_zip, overlay_dir, patch_path = self._online_overlay_with_head(6043)
+        release = threading.Event()
+        self.addCleanup(release.set)
+
+        def stalled() -> Response:
+            release.wait(5)
+            return Response(200, {}, b"late")
+
+        self._redirect_zip(6043, stalled)
+        start = time.monotonic()
+        with mock.patch.object(prov, "GH_ZIP_TIMEOUT_S", 0.3):
+            rc, text, _ = self._run_online(6043, local_zip, overlay_dir, patch_path)
+        self.assertLess(time.monotonic() - start, 4.0)
+        self.assertEqual(rc, 1)
+        self.assertIn("refusing: the artifact zip of run", text)
+        self.assertIn("timed out", text)
+        self.assertNotIn("SECRET", text)
+
+    def test_overlay_online_artifact_zip_that_trickles_is_cut_off_by_the_wall_clock_cap(self) -> None:
+        # A byte every 50 ms never trips a 5 s read timeout; only the total cap can end it.
+        _, local_zip, overlay_dir, patch_path = self._online_overlay_with_head(6044)
+        self._redirect_zip(6044, lambda: Response(200, {}, b"x" * 400, byte_delay=0.05))
+        start = time.monotonic()
+        with mock.patch.object(prov, "GH_ZIP_TIMEOUT_S", 5), mock.patch.object(prov, "GH_ZIP_BUDGET_S", 0.5):
+            rc, text, _ = self._run_online(6044, local_zip, overlay_dir, patch_path)
+        self.assertLess(time.monotonic() - start, 3.0, "the trickle ran past the cap")
+        self.assertEqual(rc, 1)
+        self.assertIn("refusing: the artifact download from redirect target", text)
+        self.assertIn("time budget", text)
+        self.assertNotIn("SECRET", text)
+
+    def test_overlay_online_artifact_zip_cap_covers_a_non_redirect_body_too(self) -> None:
+        _, local_zip, overlay_dir, patch_path = self._online_overlay_with_head(6045)
+        self.server.routes["/repos/Hellblazer/qwen-coprocessor-stack/actions/artifacts/6045001/zip"] = (
+            lambda: Response(200, {}, b"x" * 400, byte_delay=0.05)
+        )
+        start = time.monotonic()
+        with mock.patch.object(prov, "GH_ZIP_TIMEOUT_S", 5), mock.patch.object(prov, "GH_ZIP_BUDGET_S", 0.5):
+            rc, text, _ = self._run_online(6045, local_zip, overlay_dir, patch_path)
+        self.assertLess(time.monotonic() - start, 6.0)
+        self.assertEqual(rc, 1)
+        self.assertIn("time budget", text)
+
+    def test_overlay_online_artifact_zip_passes_the_zip_timeout_and_a_cap(self) -> None:
+        _, local_zip, overlay_dir, patch_path = self._online_overlay_with_head(6046)
+        seen: dict = {}
+        real = prov.download_gh_artifact_zip
+
+        def spy(url, dest, headers, **kw):
+            seen.update(kw)
+            return real(url, dest, headers, **kw)
+
+        manifest_path = self.make_manifest_path()
+        with mock.patch.object(prov, "download_gh_artifact_zip", spy):
+            rc = self._run_overlay(manifest_path, local_zip, overlay_dir, patch_path, overlay_run="6046", offline=False)
+        self.assertEqual(rc, 0)
+        self.assertEqual(seen["timeout"], prov.GH_ZIP_TIMEOUT_S)
+        self.assertIsNotNone(seen["deadline"])
+        self.assertEqual((prov.GH_ZIP_TIMEOUT_S, prov.GH_ZIP_BUDGET_S), (120, 1800))
+
+    def test_overlay_online_artifact_that_is_not_a_zip_is_refused_not_a_traceback(self) -> None:
+        # Kills: zipfile.BadZipFile escaping as a traceback (a 200 HTML error page, an empty or truncated body,
+        # a damaged end record).
+        good = _build_zip({"ggml-vulkan.dll": b"dll", "PATCHED-BUILD.txt": b"txt"})
+        for run_id, body in (
+            (6047, b"<html><body>Bad gateway</body></html>"),
+            (6048, b""),
+            (6049, good[: len(good) // 2]),
+            (6050, good[:-30] + b"\x00" * 30),
+        ):
+            with self.subTest(run_id=run_id):
+                _, local_zip, overlay_dir, patch_path = self._online_overlay_with_head(run_id)
+                self.server.routes[f"/repos/Hellblazer/qwen-coprocessor-stack/actions/artifacts/{run_id}001/zip"] = (
+                    lambda b=body: Response(200, {}, b)
+                )
+                rc, text, _ = self._run_online(run_id, local_zip, overlay_dir, patch_path)
+                self.assertEqual(rc, 1)
+                self.assertIn("is not a readable zip", text)
+                self.assertIn("refusing:", text)
+
+    def test_overlay_online_artifact_with_a_corrupt_deflate_member_is_refused_not_a_traceback(self) -> None:
+        # Drives the zlib.error branch: the zip opens (central directory intact) but the compressed stream of the
+        # DLL is invalid (block type 3). Kills: a missing `import zlib` (NameError when the except tuple is
+        # evaluated) and a tuple without zlib.error (the traceback).
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+            zf.writestr("ggml-vulkan.dll", b"dll-bytes " * 200)
+            zf.writestr("PATCHED-BUILD.txt", b"txt")
+        raw = bytearray(buf.getvalue())
+        data_start = 30 + len("ggml-vulkan.dll")  # first local header: 30 fixed bytes, the name, no extra field
+        raw[data_start] = 0xFF
+        with zipfile.ZipFile(io.BytesIO(bytes(raw))) as probe:
+            with self.assertRaises(zlib.error):
+                probe.read("ggml-vulkan.dll")  # the fixture is what it claims to be
+        run_id = 6051
+        _, local_zip, overlay_dir, patch_path = self._online_overlay_with_head(run_id)
+        self.server.routes[f"/repos/Hellblazer/qwen-coprocessor-stack/actions/artifacts/{run_id}001/zip"] = (
+            lambda: Response(200, {}, bytes(raw))
+        )
+        rc, text, _ = self._run_online(run_id, local_zip, overlay_dir, patch_path)
+        self.assertEqual(rc, 1)
+        self.assertIn("is not a readable zip", text)
+        self.assertIn("while decompressing data", text)
+
     def test_overlay_online_artifact_zip_that_drops_the_connection_is_refused(self) -> None:
         # The zip has no short timeout (it is ~45 MB) but a reset is still a refusal, not a traceback.
         _, local_zip, overlay_dir, patch_path = self._online_overlay_with_head(6041)
@@ -2668,6 +2798,19 @@ class DownloadGhArtifactZipTests(ProvenanceTestCase):
         msg = str(ctx.exception)
         self.assertNotIn("SUPER-SECRET-SAS-TOKEN", msg)
         self.assertIn("/storage/missing", msg)
+        self.assertTrue(msg.startswith("refusing:"), msg)
+
+    def test_every_zip_download_refusal_starts_with_refusing(self) -> None:
+        # Kills: a download_gh_artifact_zip refusal without the prefix (bead 3nje).
+        self.server.routes["/gh/artifact/no-location"] = lambda: Response(302, {}, b"")
+        self.server.routes["/gh/artifact/forbidden"] = lambda: Response(403, {}, b"no")
+        for path in ("no-location", "forbidden", "unrouted"):
+            with self.subTest(path=path), tempfile.TemporaryDirectory() as td:
+                with self.assertRaises(prov.ProvenanceError) as ctx:
+                    prov.download_gh_artifact_zip(
+                        f"{self.server.base_url}/gh/artifact/{path}", Path(td) / "a.zip", {}, allow_http_redirect=True
+                    )
+                self.assertTrue(str(ctx.exception).startswith("refusing:"), str(ctx.exception))
 
 
 # --------------------------------------------------------------------------
@@ -5008,6 +5151,8 @@ class SelfBuiltSchemaTests(ProvenanceTestCase):
         self.assertIn(f"skipped: self-built, host mac only: {entry['id']}", out.getvalue())
         self.assertNotIn("REFUSED", out.getvalue())
         self.assertNotIn(f"OK {entry['id']}", out.getvalue())
+        self.assertIn("verified 1, skipped 1", out.getvalue())
+        self.assertNotIn("nothing was verified", out.getvalue())  # something was verified
         self.assertEqual(rc, 0)  # the skipped entry does not count toward the exit code
         self.assertIn("box", saved[1]["verified_on"])
         self.assertEqual(
@@ -5038,6 +5183,8 @@ class SelfBuiltSchemaTests(ProvenanceTestCase):
                 rc = self.run_main(["verify", "--all", "--root", td, "--host", "box", "--manifest", manifest_path])
         self.assertEqual(rc, 0)
         self.assertEqual(out.getvalue().count("skipped: self-built, host mac only"), 1)
+        self.assertIn("verified 0, skipped 1", out.getvalue())
+        self.assertIn("nothing was verified on host 'box': all 1 selected entries were skipped", out.getvalue())
         self.assertEqual(prov.load_manifest(manifest_path)["artifacts"][0]["verified_on"], ["mac"])
 
     def test_verify_id_on_box_for_a_self_built_entry_still_refuses_with_a_message(self) -> None:
@@ -6008,6 +6155,16 @@ class SourceBuildTests(SourceBuildFixture, ProvenanceTestCase):
         self.assertLess(time.monotonic() - start, 4.0, "the request must give up at its timeout, not wait for the server")
         self.assertIn("timed out", text)
 
+    def test_github_commit_body_that_trickles_is_cut_off_by_the_deadline(self) -> None:
+        # Bead 3nje: a byte every 50 ms never trips the 5 s per-request timeout; the 0.5 s budget must.
+        body = json.dumps({"sha": self.commit}).encode()
+        self.server.routes[f"/repos/{self.REPO}/commits/{self.commit}"] = lambda: Response(200, {}, body, byte_delay=0.05)
+        start = time.monotonic()
+        with mock.patch.object(prov, "GH_COMMIT_TIMEOUT_S", 5), mock.patch.object(prov, "GH_COMMIT_BUDGET_S", 0.5):
+            text = self.assertRefuses("GitHub")
+        self.assertLess(time.monotonic() - start, 3.0, "the trickle ran past the deadline")
+        self.assertIn("time budget", text)
+
     # -- refusal 4b: the commit must be on a branch or tag of the repo itself (bead ty5r) -------
     # GitHub answers /commits/{sha} for any commit in the fork network, so the lookup above
     # alone accepts a commit pushed only to another fork.
@@ -6084,13 +6241,13 @@ class SourceBuildTests(SourceBuildFixture, ProvenanceTestCase):
         seen = []
         real = prov.fetch_gh_commit
 
-        def spy(base, repo, sha, headers, timeout=None):
-            seen.append(timeout)
-            return real(base, repo, sha, headers, timeout=timeout)
+        def spy(base, repo, sha, headers, timeout=None, deadline=None):
+            seen.append((timeout, deadline is not None))
+            return real(base, repo, sha, headers, timeout=timeout, deadline=deadline)
 
         with mock.patch.object(prov, "fetch_gh_commit", spy):
             self.run_ok()
-        self.assertEqual(seen, [prov.GH_COMMIT_TIMEOUT_S])
+        self.assertEqual(seen, [(prov.GH_COMMIT_TIMEOUT_S, True)])  # a per-request timeout and an overall deadline
         self.assertEqual(prov.GH_COMMIT_TIMEOUT_S, 30)
 
     def test_manifest_changed_while_waiting_for_github_refused_and_the_other_write_kept(self) -> None:

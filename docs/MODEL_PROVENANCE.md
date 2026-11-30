@@ -181,8 +181,11 @@ deadline of 120 seconds from its start (retry waits included), which also ends a
 response body that trickles and a name lookup that blocks, neither of which a
 socket read timeout catches. A timeout, a reset, a body that is not JSON, a
 malformed response or an exhausted deadline is a refusal, not a traceback. The
-artifact zip (about 45 MB) has no such deadline; a reset or a bad response there
-is also a refusal.
+commit lookup of the head_sha has the same bound (30 seconds a request, 120 seconds in all). The artifact
+zip (about 45 MB) is read with a 120-second socket timeout, so a stalled storage host is a refusal, and has a
+30-minute wall-clock cap for the whole body, which also ends a body that trickles; a reset, a bad response, a
+200 that is not a zip (an HTML error page), a truncated or corrupt zip and an undecodable member are refusals
+too, and every refusal there starts with `refusing:`.
 
 **Auth**: the GitHub API calls (run metadata, commit lookup, artifact list,
 artifact download) need a token. `GH_TOKEN` / `GITHUB_TOKEN` env win when set;
@@ -289,7 +292,8 @@ appear; `verified_on` holds anything but `mac` (the binary is a laptop one: a
 `box` entry would let `check-path --host box` serve it; `verify --id <self-built id>
 --host box` prints `REFUSED`, appends nothing and exits 2; `verify --all --host box` prints
 `skipped: self-built, host mac only: <id>` for each such entry, appends nothing and does not count it toward
-the exit code). Only documented keys are allowed: on the
+the exit code; it then prints `verified N, skipped M`, and when N is 0 also `nothing was verified on host
+'box': all M selected entries were skipped`, still exit 0, so a run that checked nothing is visible). Only documented keys are allowed: on the
 entry (`id kind status source format trust_tier build files verified_on
 verified_at notes`), on `source` (`host repo revision`) and on `files[0]`
 (`path sha256 size`). So `local_path`, `hf_security`, `source.url`,
@@ -410,7 +414,8 @@ a refusal that needs the network comes last:
     second commit that builds a byte-identical binary shares the install dir and
     is refused).
 15. GitHub's `/repos/<repo>/commits/<commit>` answers with that sha, within 30
-    seconds, and the commit is reachable from a branch or tag of `<repo>` itself.
+    seconds a request and 120 seconds in all (retry waits and a body that trickles
+    included), and the commit is reachable from a branch or tag of `<repo>` itself.
     The lookup alone also resolves a commit that exists only in another fork of
     the repo's network, so the command then compares the commit against the
     default branch, the other branches and the tags (each listing read 100 refs a
@@ -422,7 +427,7 @@ a refusal that needs the network comes last:
     one wall-clock budget of 120 seconds (listings, compares and retry waits; each
     request is also capped at 30 seconds, and a retry wait that would pass the
     deadline is not slept; a response that trickles or a lookup that blocks is cut
-    off at the budget too), so the step takes at most about 150 seconds with the
+    off at the budget too), so the step takes at most about 240 seconds with the
     commit lookup before it. A timeout, a reset, a 200 whose body is not JSON, a
     cut-short response, a failed ref listing, an exhausted budget and a commit on
     no ref are refusals, not tracebacks. A commit past the 200th ref is refused
