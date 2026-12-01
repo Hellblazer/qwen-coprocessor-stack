@@ -30,7 +30,7 @@ for f in py_bounded inkling_prov_timeout inkling_resolve_bin inkling_exe_shape_o
          inkling_up start_inkling inkling_tick inkling_health_code inkling_py_timeout inkling_log_overrides inkling_realpath \
          inkling_argv_ok inkling_stale_ok inkling_alert_foreign inkling_adopt_gate inkling_gate_listener inkling_adopt inkling_shutdown \
          coder_server_up inkling_server_up coder_blocks_inkling inkling_refuse_coder \
-         notify_sam inkling_is_engine inkling_has_gguf_open inkling_kill_engine inkling_tcc_watch; do
+         notify_sam inkling_is_engine inkling_has_gguf_open inkling_kill_engine inkling_tcc_watch launch_gate; do
   sed -n "/^$f(){\$/,/^}\$/p" "$ka" >> "$tmp/fns.sh"
   grep -q "^$f(){\$" "$tmp/fns.sh" || { echo "FAIL: $f not found in $ka"; exit 1; }
 done
@@ -139,7 +139,7 @@ INKLING_MANIFEST_ID="phlegethon@abcdef012345"
 INKLING_BIN=""                       # derive from the manifest, the production default
 INKLING_GGUF="$tmp/Inkling-2-Mini-Q4_K_M.gguf"
 INKLING_RUNTIMES_DIR="$RT"
-MIN_FREE_GB=6; PROVENANCE_ENFORCE=1; PROV_REASON=""; INKLING_REFUSED=""; LOAD_BUDGET=900; PROV_PY_TIMEOUT=20; PROV_PY_TIMEOUT_DEFAULT=20; INKLING_EXE=""
+MIN_FREE_GB=6; GATE_REFUSAL_CACHE_S=60; MAC_BIND_HOST=127.0.0.1; PROVENANCE_ENFORCE=1; PROV_REASON=""; INKLING_REFUSED=""; LOAD_BUDGET=900; PROV_PY_TIMEOUT=20; PROV_PY_TIMEOUT_DEFAULT=20; INKLING_EXE=""
 INKLING_GATE_PID=0; INKLING_GATE_STATE=""; INKLING_GATE_T=0; INKLING_GATE_RETRY_AT=0; INKLING_GATE_STREAK=0; INKLING_GATE_ALERT=""; INKLING_GATE_ALERT_T=0
 . "$tmp/fns.sh"
 # From here the server-up probes are switches (CODER_UP, INK_UP) and the coder slot is off, so the cases below run as

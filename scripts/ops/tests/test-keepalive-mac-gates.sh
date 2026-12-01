@@ -27,7 +27,7 @@ hasnt()  { if grep -qF -- "$2" "$3" 2>/dev/null; then echo "FAIL $1: [$2] found 
 : > "$tmp/fns.sh"
 for f in py_bounded inkling_py_timeout inkling_prov_timeout prov_check_file snapshot_prov_ok snapshot_refs_ok gguf_path \
          gguf_prov_ok vision_prov_ok reason_prov_ok embed_prov_ok rerank_prov_ok launch_gate adopt_gate vision_model_watch \
-         coder_prov_ok coder_adopt_ok bounded_python llama_resolve_exe llama_runtime_check llama_prov_ok llama_exe_adopt_ok \
+         coder_prov_ok llama_resolve_exe llama_runtime_check llama_prov_ok llama_exe_adopt_ok \
          embed_adopt_ok rerank_adopt_ok inkling_stale_ok inkling_realpath; do
   sed -n "/^$f(){\$/,/^}\$/p" "$ka" >> "$tmp/fns.sh"
   grep -q "^$f(){\$" "$tmp/fns.sh" || { echo "FAIL: $f not found in $ka"; exit 1; }
@@ -37,7 +37,7 @@ for f in start_vision start_reason ensure_http; do
   grep -q "^$f() {\$" "$tmp/fns.sh" || { echo "FAIL: $f not found in $ka"; exit 1; }
 done
 grep '^log()' "$ka" >> "$tmp/fns.sh"
-grep -E '^(CODER_(MANIFEST_ID|FILE_COUNT)|VISION_[A-Z_]+|REASON_(MANIFEST_ID|SNAPSHOT|FILE_COUNT|MAX_TOKENS)|EMBED_MANIFEST_ID|RERANK_MANIFEST_ID|LLAMA_[A-Z_]+|PROV_PY_TIMEOUT|PROV_PY_TIMEOUT_DEFAULT|PROVENANCE_ENFORCE|LOAD_BUDGET|GATE_REFUSAL_CACHE_S|ADOPT_[A-Z_]+)=' "$ka" \
+grep -E '^(CODER_(MANIFEST_ID|FILE_COUNT)|VISION_[A-Z_]+|REASON_(MANIFEST_ID|SNAPSHOT|FILE_COUNT|MAX_TOKENS)|EMBED_MANIFEST_ID|RERANK_MANIFEST_ID|LLAMA_[A-Z_]+|PROV_PY_TIMEOUT|PROV_PY_TIMEOUT_DEFAULT|MAC_BIND_HOST|PROVENANCE_ENFORCE|LOAD_BUDGET|GATE_REFUSAL_CACHE_S|ADOPT_[A-Z_]+)=' "$ka" \
   | sed 's/[[:space:]]*#.*$//' > "$tmp/cfg.sh"
 for v in VISION_MANIFEST_ID VISION_SNAPSHOT VISION_FILE_COUNT REASON_MANIFEST_ID REASON_SNAPSHOT REASON_FILE_COUNT EMBED_MANIFEST_ID RERANK_MANIFEST_ID LLAMA_RUNTIME_ID LLAMA_RT_DYLIB_COUNT; do
   grep -q "^$v=" "$tmp/cfg.sh" || { echo "FAIL: $v not found in $ka"; exit 1; }
@@ -489,6 +489,7 @@ VISION_SNAPSHOT="$VSNAP"; mksnap "$VISION_SNAPSHOT"
 rm -f "$VOUT"; PROVENANCE_ENFORCE=1; start_vision > "$LG" 2>&1; wait
 has "start_vision: serves the snapshot path" "$VISION_SNAPSHOT" "$VOUT"
 has "start_vision: with HF_HUB_OFFLINE=1" "HF_HUB_OFFLINE=1" "$VOUT"
+expect "start_vision: binds MAC_BIND_HOST (loopback by default, bead 3emk)" "127.0.0.1" "$(grep -A1 -x -e '--host' "$VOUT" | tail -n 1)"
 hasnt "start_vision: never the repo id" "mlx-community/Qwen2.5" "$VOUT"
 has "start_vision: logs the start" "starting vision-mac" "$LG"
 printf x >> "$VISION_SNAPSHOT/model-00001-of-00002.safetensors"; VISION_PID=0; VISION_DEADLINE=0
@@ -550,6 +551,7 @@ reaped=0; reap_pat() { reaped=1; }
 rm -f "$ROUT"; start_reason > "$LG" 2>&1; wait
 has "start_reason: serves the snapshot path" "$REASON_SNAPSHOT" "$ROUT"
 has "start_reason: with HF_HUB_OFFLINE=1" "HF_HUB_OFFLINE=1" "$ROUT"
+expect "start_reason: binds MAC_BIND_HOST (loopback by default, bead 3emk)" "127.0.0.1" "$(grep -A1 -x -e '--host' "$ROUT" | tail -n 1)"
 hasnt "start_reason: never the repo id" "mlx-community/Qwen3.6" "$ROUT"
 expect "start_reason: reaps what it replaces" 1 "$reaped"
 printf x >> "$REASON_SNAPSHOT/model-00001-of-00004.safetensors"; REASON_PID=0; REASON_DEADLINE=0; reaped=0
@@ -630,7 +632,7 @@ expect "adopt_gate: the bypass goes on" 0 $rc
 has "adopt_gate: and is logged" "PROVENANCE BYPASS (QWEN_PROVENANCE_ENFORCE=0): adopted stubslot not verified — stub: 12 bytes, not 34" "$AL"
 hasnt "adopt_gate: with no alert" "ALERT" "$AL"
 PROVENANCE_ENFORCE=1; unset -f lsof kill
-for slot in 'adopt_gate vision-mac 8083 vision_prov_ok' 'adopt_gate reason-mac 8084 reason_prov_ok' 'adopt_gate coder-mac 8085 coder_adopt_ok' \
+for slot in 'adopt_gate vision-mac 8083 vision_prov_ok' 'adopt_gate reason-mac 8084 reason_prov_ok' 'adopt_gate coder-mac 8085 coder_prov_ok' \
             'adopt_gate embed-local 8081 embed_adopt_ok' 'adopt_gate rerank-local 8082 rerank_adopt_ok'; do
   has "the loop adopt-gates: $slot" "$slot" "$ka"
 done
@@ -693,7 +695,7 @@ PROVENANCE_ENFORCE=1
 unset -f kill ps lsof reap_pat
 for pid in $SP1 $SP2 $SP3; do kill "$pid" 2>/dev/null; done; wait 2>/dev/null
 
-# --- coder-mac's adopt gate: coder_prov_ok with its interpreter bounded -------------------------------------------------------------------
+# --- coder-mac's gate on a running server: coder_prov_ok, whose interpreter calls are bounded (bead 8f2i) -------------------------------------------------------------------
 "$PYTHON" - "$REPO_ROOT/models/MANIFEST.json" "$CODER_MANIFEST_ID" "$tmp/csnap" <<'EOF'
 import json, os, sys
 manifest, wanted, dest = sys.argv[1:]
@@ -702,17 +704,18 @@ for f in next(a for a in json.load(open(manifest))["artifacts"] if a["id"] == wa
     with open(os.path.join(dest, f["path"]), "wb") as fh:
         fh.truncate(f["size"])
 EOF
-CODER_SNAPSHOT="$tmp/csnap"; LOGDIR="$tmp/logs"
-coder_adopt_ok; expect "coder adopt gate: an intact snapshot passes" 0 $?
+CODER_SNAPSHOT="$tmp/csnap"; LOGDIR="$tmp/logs"; keep_manifest=$PROV_MANIFEST; PROV_MANIFEST="$REPO_ROOT/models/MANIFEST.json"   # the coder entry is in the real manifest only
+coder_prov_ok; expect "coder adopt gate: an intact snapshot passes" 0 $?
 printf x >> "$tmp/csnap/tokenizer.json"
-coder_adopt_ok; expect "coder adopt gate: a changed file refuses" 1 $?
-( PYTHON="$tmp/sleepy"; PROV_PY_TIMEOUT=1; t0=$SECONDS; coder_adopt_ok; rc=$?
+coder_prov_ok; expect "coder adopt gate: a changed file refuses" 1 $?
+( PYTHON="$tmp/sleepy"; PROV_PY_TIMEOUT=1; t0=$SECONDS; coder_prov_ok; rc=$?
   echo "$rc $((SECONDS - t0)) $PROV_REASON" > "$tmp/ctimeout.out" )
 read -r crc csecs _ < "$tmp/ctimeout.out"
 expect "coder adopt gate: a hung interpreter refuses" 1 "$crc"
 [ "$csecs" -le 5 ] && echo "ok   coder adopt gate: and within the bound (${csecs}s)" || { echo "FAIL coder adopt gate took ${csecs}s with a 1 s bound"; fails=$((fails+1)); }
 has "coder adopt gate: the reason names TCC" "TCC" "$tmp/ctimeout.out"
-has "the bounded interpreter does not change coder_prov_ok" 'check-path "$(basename "$f")" --host mac --id "$CODER_MANIFEST_ID"' "$ka"
+PROV_MANIFEST=$keep_manifest
+has "coder_prov_ok is the bounded snapshot gate, one function for the launch and the adopt path" 'snapshot_prov_ok "$CODER_SNAPSHOT" "$CODER_MANIFEST_ID" "$CODER_FILE_COUNT"' "$ka"
 
 # --- the vision model watch ---------------------------------------------------------------------------------------------------------------------
 WL="$tmp/watch.log"; : > "$WL"; VISION_MODEL_WARNED=""
