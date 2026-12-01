@@ -61,7 +61,7 @@ The result of a one-shot agentic run.
 
 | key | type | meaning |
 |-----|------|---------|
-| `patch` | string | source-only diff from the host's `extractPatch` (never the agent's self-reported patch) |
+| `artifacts` | `Artifact[]` | the run's typed output (RDR-009). A coding run has one `{kind: "patch", diff, base}` item. Its `diff` is the source-only diff from the host's `extractPatch`, never the agent's self-reported patch. |
 | `turns` | int | turns the agent used |
 | `outcome` | `AgentOutcome` | see above |
 | `cost` | number | USD (metered providers; `0` for free-local) |

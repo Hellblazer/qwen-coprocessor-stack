@@ -1,78 +1,74 @@
 # qwen-agent-server
 
 Stateful MCP supervisor that exposes a local Qwen Code inference stack as a
-set of MCP tools. Stateful chat surface — `qwen_spawn`, `qwen_poll`,
-`qwen_send`, `qwen_stop`, `qwen_sessions` — manages long-lived `@qwen-code/sdk`
-sessions per task. Stateless single-turn — `qwen_oneshot`,
-`qwen_oneshot_vision` — for operator-dispatch shapes. Non-chat —
-`qwen_embed`, `qwen_rerank`, `qwen_tokenize` — POST direct to backend
-endpoints (bypass the SDK pipeline which is text-only). Lifecycle / introspection —
-`qwen_backends`, `qwen_extensions`, `qwen_reload_extensions`. See the top-level
-[README's MCP tools table](../../README.md#mcp-tools) for full per-tool detail.
+set of MCP tools. A "supervisor" here is the process that receives tool calls
+from Claude Code and manages the work behind them. The stateful chat surface
+(`qwen_spawn`, `qwen_poll`, `qwen_send`, `qwen_stop`, `qwen_sessions`) runs
+long-lived `@qwen-code/sdk` sessions, one per task. The stateless single-turn
+tools (`qwen_oneshot`, `qwen_oneshot_vision`) serve operator-dispatch shapes.
+The non-chat tools (`qwen_embed`, `qwen_rerank`, `qwen_tokenize`) send HTTP
+requests straight to a backend, because the SDK path handles text only. The
+lifecycle and introspection tools are `qwen_backends`, `qwen_extensions` and
+`qwen_reload_extensions`. See the [README's Tools section](../../README.md#tools)
+for the full list and per-tool detail.
 
-The server is intentionally minimal: it is a thin supervisor layer, not a
-framework. All inference happens inside Qwen Code via the SDK; the server's
-job is session lifecycle, backend routing, and the canUseTool permission gate.
-See `docs/rdr/RDR-001` for the full architecture rationale.
+The server is intentionally minimal. It is a thin supervisor layer, not a
+framework. All inference happens inside Qwen Code through the SDK. The server
+handles session lifecycle, backend routing, and the `canUseTool` permission
+gate. See `docs/rdr/RDR-001` for the full architecture rationale.
 
 ---
 
 ## Quick start
 
-**Step 1 — start the inference backend**
+Most users should install the plugin and not run the supervisor from a
+checkout. The plugin runs the published npm package
+(`npx -y qwen-agent-server@0.14.0`), so no local build is needed. The tested
+install steps are in the top-level [README](../../README.md#install).
 
-```bash
-./scripts/start-stack.sh
-```
+To run a checkout for development:
 
-This launches llama-server on `localhost:8080` running `qwen3.6-27b-instruct`.
-The health endpoint at `http://localhost:8080/health` must return 200 before
-the server can route traffic.
-
-**Step 2 — build and install**
-
-```bash
-./scripts/setup-qwen-agent-server.sh
-```
-
-Idempotent. Runs `npm install` + `npm run build`, creates the Qwen home
-directory (`~/.qwen-agent-server-home` by default), and prints the
-registration command.
-
-**Step 3 — register with Claude Code**
-
-Copy and run the registration command printed by the setup script:
+1. Install the Qwen Code CLI so that `qwen` is on `PATH`, or set `QWEN_REAL_BIN`
+   to its path. The supervisor exits at startup if it cannot find either.
+2. In this directory, run `npm install`, then `npm run build`.
+3. Start a backend. With no `QWEN_BACKENDS` and no config file, the built-in
+   default is one backend, `local-27b`, at `http://localhost:8080/v1`. That
+   backend is a llama-server you run yourself. Its health endpoint
+   `http://localhost:8080/health` must return 200. To use other backends, set
+   `QWEN_BACKENDS` (see Configuration).
+4. To register the checkout by hand instead of through the plugin (development
+   only):
 
 ```bash
 claude mcp add --scope user qwen-agent-server \
   "node /path/to/repo/mcp-bridges/qwen-agent-server/dist/server.js"
 ```
 
-After registration, `qwen_spawn`, `qwen_poll`, `qwen_send`, `qwen_stop`,
-and `qwen_backends` appear in Claude Code's MCP tool list.
+After registration, the `qwen_*` tools appear in Claude Code's MCP tool list.
 
 ---
 
 ## Configuration
 
 All configuration is via environment variables passed to the server process.
-The setup script and registration command can be prefixed with these.
+Backends can also come from `~/.qwen-coprocessor-stack/config.json`. The
+backend source order is: `QWEN_BACKENDS`, then the config file, then the
+built-in default.
 
 | Variable | Default | Description |
 |---|---|---|
-| `QWEN_BACKENDS` | `[{"id":"local","url":"http://localhost:8080/v1","model":"qwen3.6-27b-instruct","tier":"local","capacity":"heavy"}]` | JSON array of `Backend` objects (see `src/types.ts`). Each entry requires `id`, `url`, `model`, `tier` (`"local"` or `"remote"`), `capacity` (`"fast"` or `"heavy"`). Optional: `weight` (default 1). |
+| `QWEN_BACKENDS` | `[{"id":"local-27b","url":"http://localhost:8080/v1","model":"qwen3.6-27b-instruct","tier":"local","capacity":"fast"}]` (built-in default, used only when neither `QWEN_BACKENDS` nor the config file supplies backends) | JSON array of `Backend` objects (see `src/types.ts`). Each entry requires `id`, `url`, `model`, `tier` (`"local"` or `"remote"`), `capacity` (`"fast"` or `"heavy"`). Optional: `weight` (default 1). |
 | `QWEN_SUPERVISOR_MAX_SESSIONS` | `3` | Maximum concurrent active sessions. `qwen_spawn` returns an error if the cap is reached. |
 | `QWEN_SUPERVISOR_IDLE_TTL_MS` | `1800000` | Milliseconds before an idle session (no `qwen_poll` activity) is evicted. Default = 30 minutes. |
 | `ROUTER_HEAVY_THRESHOLD_TOKENS` | `2000` | Estimated token count above which the router prefers a `capacity:heavy` backend. |
 | `ROUTER_HEAVY_KEYWORDS` | `prove,derive,architect,design` | Comma-separated prompt keywords that trigger routing to a `capacity:heavy` backend regardless of token count. |
 
-Example with a remote Strix Halo box (Tailscale-reachable) joined to the
-local Mac backend:
+Example with a remote box on the network, next to a local backend:
 
 ```bash
 QWEN_BACKENDS='[
-  {"id":"local-mac","url":"http://localhost:8080/v1","model":"qwen3.6-27b-instruct","tier":"local","capacity":"fast"},
-  {"id":"strix","url":"http://your-strix-host:1234/v1","model":"qwen3.6-35b-a3b","tier":"remote","capacity":"heavy"}
+  {"id":"coder-box","url":"http://qwentescence:1235/v1","model":"qwen","tier":"remote","capacity":"heavy"},
+  {"id":"local-27b","url":"http://localhost:8080/v1","model":"qwen3.6-27b-instruct","tier":"local","capacity":"fast"}
 ]' \
   claude mcp add --scope user qwen-agent-server \
   "node /path/to/repo/mcp-bridges/qwen-agent-server/dist/server.js"
@@ -92,7 +88,7 @@ GGUF's identifier).
 Per-spawn Qwen Code extension loadout (RDR-002). The orchestrator chooses
 which extensions are active for each session via `qwen_spawn`'s
 `opts.extensions` field. The SDK doesn't expose `extensions` in
-`QueryOptions` directly — the supervisor bridges by setting
+`QueryOptions` directly. The supervisor bridges by setting
 `pathToQwenExecutable` to a wrapper script (`scripts/qwen-extensions-wrapper.sh`)
 that reads `QWEN_AGENT_EXTENSIONS` from env and prepends `--extensions <list>`
 to the CLI's argv.
@@ -100,8 +96,8 @@ to the CLI's argv.
 **Startup resolution.** The supervisor resolves the real `qwen` binary
 once at startup. `QWEN_REAL_BIN` (env override, verified to exist and be
 executable) takes precedence; otherwise `which qwen` is consulted. Either
-miss is a fail-fast non-zero exit — an operator who hasn't installed Qwen
-Code can't recover at first spawn, only by fixing the install.
+miss is a fail-fast non-zero exit. An operator who hasn't installed Qwen
+Code cannot recover at first spawn. Only fixing the install helps.
 
 **Per-spawn semantics.** `opts.extensions` accepts three optional
 sub-fields:
@@ -114,13 +110,13 @@ sub-fields:
 
 The session-default base is `QWEN_DEFAULT_EXTENSIONS` (a comma-list) when
 set, otherwise the CLI's defaults (all enabled per
-`extension-enablement.json`) — in which case the wrapper drops the
+`extension-enablement.json`). In that case the wrapper drops the
 `--extensions` flag and the CLI inherits its own behaviour. Because the
 supervisor cannot enumerate the implicit set, `enable`/`disable` without
 either `QWEN_DEFAULT_EXTENSIONS` or `only` is rejected with a
 `spawn_error` envelope rather than silently producing the wrong set.
 
-Example — pin a session to one extension:
+Example: pin a session to one extension:
 
 ```jsonc
 // qwen_spawn input
@@ -140,11 +136,10 @@ list at startup by parsing `qwen extensions list` output. Drain semantics
 apply: in-flight sessions retain whatever set was resolved at their spawn
 time; cache reloads only affect future spawns. Operators who install or
 uninstall extensions while the supervisor is running can pick up the
-change via the `qwen_reload_extensions` MCP tool. (Pre-v0.3 this was
-gated behind `QWEN_ADMIN_TOOLS=1`; the gate was removed when the slash-
-command surface took over operator-facing privileged ops — the tool is
-now registered unconditionally whenever an extensions cache is wired,
-which is always in `main()`.) See RDR-002 §Resolution-algorithm and
+change via the `qwen_reload_extensions` MCP tool. The tool was once gated
+behind `QWEN_ADMIN_TOOLS=1` (before v0.3). The gate was removed. The tool is
+now registered unconditionally whenever an extensions cache is wired, which
+is always the case in `main()`. See RDR-002 §Resolution-algorithm and
 §Installed-extensions cache for the full design.
 
 | Variable | Default | Description |
@@ -156,26 +151,40 @@ which is always in `main()`.) See RDR-002 §Resolution-algorithm and
 
 ## SDK pin policy
 
-`@qwen-code/sdk` is pinned **exact** to `0.1.7` in `package.json`. This is
-intentional and must not be bumped without running the integration test suite
-against a live backend.
+`@qwen-code/sdk` is pinned to the exact version `0.1.7` in `package.json` and
+`package-lock.json`. Do not bump it unless the integration suite passes against
+a live backend.
 
-**Why exact?** RDR-001 §Q1 documents that the deny-with-message path
-(`{ behavior: 'deny', message: '<answer>' }` in `canUseTool`) is the proven
-mechanism by which `ask_user_question` answers are delivered back to the model.
-This is empirically verified (see `/tmp/qwen-sdk-probe/probe.mjs`, Spike B,
-2026-05-04) but is not part of the SDK's public API contract. A patch or minor
-release could silently change it.
+The four pin tests in `tests/integration/sdk-behavior.test.ts` check
+behaviour that the supervisor depends on and that the SDK does not promise in
+its public contract:
 
-Similarly, KV-cache affinity depends on the SDK preserving context across turns
-within one `query()` call. The session layer pins `session.backend` at
-construction and never reassigns it (§Q3 KV-cache affinity) — but an SDK
-change to connection management could break cache locality invisibly.
+| Pin | What it checks | Needs llama-server on :8080 |
+|---|---|---|
+| 1 (RDR-001 §C1) | Turn 2 reports `cache_read_input_tokens` above 0, so KV-cache locality holds. | Yes |
+| 2 (RDR-001 §C2) | `ask_user_question`, when it is not excluded, arrives as a tool-use block with a structured `questions` list. | Yes |
+| 3 (RDR-001 §Q1) | A user turn pushed through `streamInput` after turn 1 is read by the model in turn 2. | Yes |
+| 4 (RDR-002 Layer 2) | The wrapper bridge: the SDK runs a script-path executable, passes `QueryOptions.env` into it, and builds an argv that accepts a prepended `--extensions`. | No |
+
+**Why these pins matter.** Three points depend on SDK behaviour that is not
+public API:
+
+- `ask_user_question` is excluded from the inner Qwen's tools by default
+  (RDR-001 §Q1). The model is told to ask in plain text. The caller's answer
+  arrives as a user turn through `qwen_send`, which uses `streamInput`. The
+  other route, a `deny` with a message from `canUseTool`, was tested on
+  2026-05-04 and did not deliver answers to the model. Do not use it.
+- KV-cache affinity depends on the SDK keeping one connection for all turns of
+  one `query()` call. The session layer sets `session.backend` at construction
+  and never changes it (§Q3). An SDK change to connection handling could break
+  cache locality without any error.
+- The wrapper bridge (pin 4) is how per-spawn extensions reach the inner Qwen
+  Code. Without it, `opts.extensions` has no effect.
 
 **Gate before bumping:**
 
 ```bash
-# 1. Ensure llama-server is running
+# 1. Start a backend on :8080. Pins 1 to 3 need it. Pin 4 does not.
 curl -sf http://localhost:8080/health
 
 # 2. Run the integration suite
@@ -183,12 +192,12 @@ cd mcp-bridges/qwen-agent-server
 npm run test:integration
 ```
 
-If **any** of the three SDK pin assertions fail, do **not** bump the SDK.
-File a report against RDR-001 and investigate whether the fallback paths
-documented there cover the regression before proceeding.
+The tests read `QWEN_MODEL` (default `qwen3.6-27b-instruct`) and
+`OPENAI_BASE_URL`. The health check always uses `http://localhost:8080/health`.
 
-The three pin tests are in
-`tests/integration/sdk-behavior.test.ts`.
+If **any** of the four pin tests fails, do **not** bump the SDK. File a report
+against RDR-001 and check whether the fallback paths documented there cover the
+regression.
 
 ---
 
@@ -200,7 +209,8 @@ cd mcp-bridges/qwen-agent-server
 # Unit tests (no backend required)
 npm test
 
-# Integration tests (requires llama-server on :8080)
+# Integration tests. Pins 1 to 3 need llama-server on :8080.
+# Tests that need a backend skip when :8080 does not answer.
 npm run test:integration
 
 # Build

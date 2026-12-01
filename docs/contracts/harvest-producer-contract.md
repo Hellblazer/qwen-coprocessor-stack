@@ -234,7 +234,7 @@ ledger via orchestrator code, whether from the deterministic spine or from promo
 ## Linked nexus proposal
 
 The executor-side operator interface and registration ceremony live in
-[`nexus-dispatch-operator-proposal.md`](./nexus-dispatch-operator-proposal.md), filed as
+[`nexus-dispatch-operator-proposal.md`](../history/nexus-dispatch-operator-proposal.md), filed as
 [Hellblazer/nexus#1174](https://github.com/Hellblazer/nexus/issues/1174). This producer contract is the
 orchestrator-side companion to that proposal — it states what nexus (as the orchestrator) must emit to
 populate the PUSH channel. Adoption is **nexus's call**; publishing this contract commits the executor

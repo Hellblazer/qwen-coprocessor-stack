@@ -1,35 +1,46 @@
-# qwen_embed / qwen_rerank / qwen_tokenize
+# qwen_embed, qwen_rerank and qwen_tokenize
 
-Three llama-server endpoints surfaced as supervisor MCP tools in v0.11
-(PR #9, bd qwen-coprocessor-stack-q42). All three bypass `@qwen-code/sdk`
-(text-chat only) and POST directly to llama-server, same pattern as
-`qwen_oneshot_vision`.
+These three MCP tools call llama.cpp servers for embeddings, reranking and
+tokenizing. They were added in v0.11 (PR #9, bead qwen-coprocessor-stack-q42).
+They do not use `@qwen-code/sdk`, which handles text chat only. They send HTTP
+requests straight to the server, as `qwen_oneshot_vision` does.
 
-| Tool | Endpoint | Routing |
+| Tool | Endpoint | Which backend it uses |
 |---|---|---|
-| `qwen_embed` | `POST /v1/embeddings` | requires a backend with `modality: "embedding"` |
-| `qwen_rerank` | `POST /v1/rerank` | requires a backend with `modality: "rerank"` |
-| `qwen_tokenize` | `POST /tokenize` | any healthy text/multimodal backend |
+| `qwen_embed` | `POST /v1/embeddings` | A backend with `modality: "embedding"` |
+| `qwen_rerank` | `POST /v1/rerank` | A backend with `modality: "rerank"` |
+| `qwen_tokenize` | `POST /tokenize` | Any healthy backend with `modality` `text` or `multimodal` |
 
-## Backend modality
+## How the tools pick a backend
 
-Operator-declared per backend in `~/.qwen-coprocessor-stack/config.json`.
-The supervisor hot-reloads this file on each tool request — no restart
-needed when adding or retargeting backends.
+A backend is a model server that the supervisor can call. The supervisor keeps
+a list of them, the backend pool. Each backend has a `modality`:
 
-Modality values: `"text"` (default when unset), `"multimodal"`,
-`"embedding"`, `"rerank"`.
+- `text` (the default when unset)
+- `multimodal`
+- `embedding`
+- `rerank`
 
-### Remote OpenAI-compatible backends
+The operator sets `modality` for each backend in `~/.qwen-coprocessor-stack/config.json`.
+The supervisor reads this file again on each tool call, so you do not need to
+restart it after you add or change a backend.
 
-Any backend can also declare auth credentials for remote OpenAI-shape
-endpoints (OpenRouter, Together, Fireworks, vLLM behind a proxy, etc.):
+A tool with no pin picks one healthy backend that matches its modality. It picks
+by weighted round robin. A backend marked `pin_only` is never picked this way.
+To use a specific backend, pass `opts.backend` with its id. A pin to a backend
+with the wrong modality returns `wrong_modality`.
+
+## Remote backends with credentials
+
+A backend can also call a remote server that uses the OpenAI request format.
+Examples are OpenRouter, Together and Fireworks. Such a backend can carry
+credentials:
 
 ```json
 {
-  "id": "openrouter-claude",
+  "id": "openrouter-remote",
   "url": "https://openrouter.ai/api/v1",
-  "model": "anthropic/claude-3.7-sonnet",
+  "model": "<provider model id>",
   "tier": "remote",
   "capacity": "heavy",
   "modality": "multimodal",
@@ -41,71 +52,58 @@ endpoints (OpenRouter, Together, Fireworks, vLLM behind a proxy, etc.):
 }
 ```
 
-Fields:
+| Field | Meaning |
+|---|---|
+| `api_key_env` (preferred) | The name of an environment variable. The value is read on each call, so a key change applies on the next call without a reload. |
+| `api_key` (a literal value, not recommended) | The key is kept in the config file. Avoid this for production secrets. |
+| `headers` | Extra request headers, sent after `Authorization`. Use them for attribution headers that a provider requires, such as OpenRouter's `HTTP-Referer` and `X-Title`. |
 
-- `api_key_env` (preferred): name of an env var read at request time.
-  Rotations apply on next call — no supervisor reload.
-- `api_key` (literal, discouraged): kept in the config file. Avoid for
-  production secrets.
-- `headers`: extra request headers, merged after Authorization. Use for
-  provider-required attribution (OpenRouter's `HTTP-Referer` / `X-Title`).
+If both `api_key` and `api_key_env` are set, `api_key` wins. Credentials are
+never written to the log.
 
-Resolution priority: `api_key` literal > `api_key_env`. Auth values are
-never logged.
+## Setup
 
-## Minimal end-to-end setup
+### 1. Get the model files
 
-### 1. Fetch the GGUFs
+The embed and rerank model files have no manifest entry yet. The model
+provenance rules say a served file must have one. See the
+[known gap](../MODEL_PROVENANCE.md#known-gap-the-bge-embed-and-rerank-models).
 
-Defaults below match what `scripts/start-embed-server.sh` and
-`scripts/start-rerank-server.sh` expect. Override via env vars
-(`EMBED_FILE=…`, `RERANK_FILE=…`) if you already have other models on
-disk.
+Do not download these files with `hf download`, `curl` or a similar command.
+The start scripts print an `hf download` hint when a file is missing. Do not
+run that hint. The guard hook denies it, and the file would not be recorded.
 
-```bash
-cd "$(git rev-parse --show-toplevel)"
+The embed model is `bge-m3`. The rerank model is `bge-reranker-v2-m3`. The
+scripts use these defaults. Set `EMBED_FILE` or `RERANK_FILE` to use another file.
 
-# Embeddings — bge-m3, multilingual, 1024-dim, ~1.1GB at Q8
-hf download gpustack/bge-m3-GGUF \
-  bge-m3-Q8_0.gguf --local-dir models
+| Script | Default file | Port | Location |
+|---|---|---|---|
+| `scripts/start-embed-server.sh` | `bge-m3-Q8_0.gguf` (override with `EMBED_FILE`) | 8081 (`EMBED_PORT`) | `$MODELS_DIR`, default `~/.qwen-coprocessor-stack/models` |
+| `scripts/start-rerank-server.sh` | `bge-reranker-v2-m3-Q8_0.gguf` (override with `RERANK_FILE`) | 8082 (`RERANK_PORT`) | The same folder |
 
-# Reranking — bge-reranker-v2-m3, cross-encoder, ~600MB at Q8
-hf download gpustack/bge-reranker-v2-m3-GGUF \
-  bge-reranker-v2-m3-Q8_0.gguf --local-dir models
-```
+Set `MODELS_DIR` to use another folder.
 
-Other reasonable options:
+### 2. Start the servers
 
-- Embed: `qwen3-embedding-0.6b` (smaller, English-centric)
-- Embed: `nomic-embed-text-v1.5` (768-dim, often best-in-class for English RAG)
-- Rerank: `qwen3-reranker-0.6b` (paired with qwen3-embedding-0.6b)
-
-### 2. Start the auxiliary servers
+For a manual run:
 
 ```bash
-scripts/start-embed-server.sh    # :8081
-scripts/start-rerank-server.sh   # :8082
+scripts/start-embed-server.sh    # port 8081
+scripts/start-rerank-server.sh   # port 8082
 ```
 
-Both coexist with the main chat llama-server on :8080 — separate
-processes, separate PID files, separate logs in `logs/gpu/`. Stop all
-three with `scripts/stop-stack.sh`.
+On the Mac, `scripts/ops/keepalive-mac.sh` starts these two servers, restarts
+them when they stop, and checks that they answer. Do not start them by hand
+while the keepalive runs. Each server runs as its own process, with its own
+log. To stop the stack, run `scripts/stop-stack.sh`.
 
-### 3. Declare the backends to the supervisor
+### 3. Declare the backends
 
-Append to the `backends` array in `~/.qwen-coprocessor-stack/config.json`:
+Add the two backends to the `backends` array in `~/.qwen-coprocessor-stack/config.json`:
 
 ```json
 {
   "backends": [
-    {
-      "id": "local-27b",
-      "url": "http://localhost:8080/v1",
-      "model": "qwen3.6-27b-instruct",
-      "tier": "local",
-      "capacity": "fast",
-      "modality": "multimodal"
-    },
     {
       "id": "embed-local",
       "url": "http://localhost:8081/v1",
@@ -126,31 +124,26 @@ Append to the `backends` array in `~/.qwen-coprocessor-stack/config.json`:
 }
 ```
 
-The supervisor reloads this on the next MCP call — no restart.
+The supervisor reads the file on the next MCP call, so no restart is needed.
 
-### 4. Verify via `qwen_backends`
+### 4. Check the pool
 
-```bash
-# From any MCP client (Claude Code, qwen CLI with the nx extension, …):
-qwen_backends
-```
+Call `qwen_backends` from any MCP client. Each backend should show its
+`modality` and `healthy: true`.
 
-You should see all three entries with the right `modality` fields and
-`healthy: true`.
+## Direct smoke tests
 
-## Direct curl smoke tests
-
-If the supervisor wrapper isn't behaving, test the underlying servers
-in isolation:
+If the supervisor tools fail, call the servers directly. This shows whether the
+fault is in the server or in the supervisor.
 
 ```bash
-# Embeddings — expect a 1024-element array
+# Embeddings. The result is 1024 for bge-m3.
 curl -s http://localhost:8081/v1/embeddings \
   -H 'Content-Type: application/json' \
   -d '{"model":"bge-m3","input":"hello world"}' \
   | jq '.data[0].embedding | length'
 
-# Reranking — expect relevance_score descending
+# Reranking. The scores should fall from the first document to the last.
 curl -s http://localhost:8082/v1/rerank \
   -H 'Content-Type: application/json' \
   -d '{
@@ -159,12 +152,17 @@ curl -s http://localhost:8082/v1/rerank \
     "documents":["pancakes are fluffy","the giant panda is a bear"]
   }' | jq
 
-# Tokenize — hits the chat server, no /v1 prefix
-curl -s http://localhost:8080/tokenize \
+# Tokenize. Use the URL of a llama.cpp text backend, without the /v1 suffix.
+curl -s http://<host>:<port>/tokenize \
   -H 'Content-Type: application/json' \
   -d '{"content":"hello world"}' \
   | jq '.tokens | length'
 ```
+
+Tokenize goes to a llama.cpp server. MLX servers do not implement `/tokenize`.
+A backend that does not implement it must be marked `no_tokenize`. An unpinned
+`qwen_tokenize` call then skips that backend. A pinned call still reaches it,
+and the request fails with that server's own 404.
 
 ## Calling the tools
 
@@ -177,8 +175,8 @@ curl -s http://localhost:8080/tokenize \
 }
 ```
 
-Returns `embeddings: number[][]` in input order. Auto-routes to the
-first healthy `modality: "embedding"` backend; pin via `opts.backend`.
+Returns `embeddings: number[][]`, in the order of the input. The tool picks a
+healthy `embedding` backend as described above. Pass `opts.backend` to choose one.
 
 ### `qwen_rerank`
 
@@ -194,9 +192,9 @@ first healthy `modality: "embedding"` backend; pin via `opts.backend`.
 }
 ```
 
-Returns `results` sorted by `relevance_score` desc, each with the
-original `index`. With `return_documents: true`, each result includes
-the document text.
+Returns `results`, sorted by `relevance_score` in descending order. Each result
+has the document's original `index`. With `return_documents: true`, each result
+also has the document text.
 
 ### `qwen_tokenize`
 
@@ -207,44 +205,49 @@ the document text.
 }
 ```
 
-Returns `tokens: number[]` and `count: number`. Routes to any healthy
-text/multimodal backend (the tokenizer is colocated with whatever model
-is loaded — embed/rerank servers are excluded since their tokenizer
-endpoint may be disabled depending on llama-server build flags).
+Returns `tokens: number[]` and `count: number`. An unpinned call picks a healthy
+`text` or `multimodal` backend. It skips backends marked `no_tokenize`, and
+embedding and rerank servers. The tokenizer belongs to the loaded model, and an
+embedding or rerank server may have its tokenize endpoint turned off, depending
+on how llama.cpp was built.
 
-## Failure modes
+## Failure codes
 
-| `error.code` | Meaning |
-|---|---|
-| `backend_error` | HTTP non-2xx, network error, or no matching backend in pool |
-| `wrong_modality` | Pinned backend (via `opts.backend`) has the wrong declared modality |
-| `timeout` | Request aborted after `opts.timeout_ms` |
-| `no_data` (embed) | Response had no `data[]`, or count mismatch with input |
-| `no_results` (rerank) | Response had empty `results[]` |
-| `no_tokens` (tokenize) | Response had no `tokens` field |
+Each tool returns an envelope with `ok` and, on failure, `error.code` and
+`error.message`. The tool does not throw.
 
-All are envelope errors — the tool always returns a `{ok, error?, …}`
-shape; it never throws.
+| Tool | Code | Meaning |
+|---|---|---|
+| All three | `backend_error` | HTTP status other than 2xx, a network error, or no matching backend in the pool. |
+| All three | `timeout` | The request passed `opts.timeout_ms`. |
+| `qwen_embed` | `no_data` | The response had no `data` array, or the count did not match the input. |
+| `qwen_embed`, `qwen_rerank` | `wrong_modality` | The pinned backend has a different `modality`. `qwen_oneshot_vision` also returns this code when its pinned backend is not `multimodal`. |
+| `qwen_rerank` | `no_results` | The response had an empty `results` array. |
+| `qwen_tokenize` | `no_tokens` | The response had no `tokens` field. |
 
 ## Progress notifications
 
-`qwen_oneshot` and `qwen_oneshot_vision` now emit MCP
-`notifications/progress` events when the client includes a
-`_meta.progressToken` on the request:
+`qwen_oneshot`, `qwen_oneshot_vision` and `qwen_dispatch` send MCP
+`notifications/progress` events, if the client sends `_meta.progressToken` with
+the request. The contract is in
+[the dispatch operator contract](../contracts/qwen-dispatch-operator-contract.md#progress-notifications).
 
-- `qwen_oneshot`: one event per retry attempt, with
-  `progress=N-1, total=max_attempts, message="attempt N/M: spawning"`.
-- `qwen_oneshot_vision`: start + end events
-  (`progress=0/1: dispatching to <backend>`, then
-  `progress=1/1: done` or `…error: <code>`).
+- `qwen_oneshot` sends one event for each retry attempt. The event has
+  `progress=N-1`, `total=max_attempts` and `message="attempt N/M: spawning"`.
+- `qwen_oneshot_vision` sends a start event and an end event. The start event
+  is `progress=0/1: dispatching to <backend>`. The end event is `progress=1/1: done`,
+  or `…error: <code>` on failure.
 
-Clients that don't supply a progressToken see no behavioral change.
+A client that sends no `progressToken` sees no change.
 
-## Performance notes
+## Performance
 
-- `bge-m3` Q8 on M4 Max Metal: ~300 docs/sec batch, ~2ms single.
-- `bge-reranker-v2-m3` Q8: ~200 query-doc pairs/sec batch.
-- Both fit comfortably alongside the 27B chat server's working set —
-  context windows are tiny (8K) and the models themselves are 1–2GB.
-- Both auxiliary servers can share GPU with the chat server on a
-  single-GPU host, since they're idle most of the time.
+These figures come from the original version of this page. The date of the
+measurements was not recorded. Measure again before you rely on them.
+
+- `bge-m3` Q8 on an M4 Max with Metal: about 300 documents per second in
+  batches, and about 2 ms for a single input.
+- `bge-reranker-v2-m3` Q8: about 200 query-document pairs per second in batches.
+
+Both models are small. At Q8 the files are about 1.1 GB for `bge-m3` and about
+600 MB for the reranker. The original page gives the context window as 8K tokens.

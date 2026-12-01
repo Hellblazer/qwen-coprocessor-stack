@@ -1,7 +1,7 @@
 {
   "name": "qwen-stack",
   "version": "0.14.0",
-  "description": "Locally-hosted Qwen 3 as a Claude Code coprocessor — delegate bulk or cheap work to long-lived supervised inference sessions over MCP. Backends include llama.cpp Metal on Apple Silicon and llama.cpp Vulkan on AMD Strix Halo.",
+  "description": "Routes Claude Code's bulk work to local MLX and llama.cpp models and to remote OpenAI-compatible APIs.",
   "author": {
     "name": "Hal Hildebrand"
   },

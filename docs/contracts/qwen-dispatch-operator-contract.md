@@ -46,6 +46,7 @@ contract of RDR-007 §4 lifted to an MCP tool boundary.
 | `provider_id` | string | – | pin a declared agent-cli provider by id (overrides `agent_kind`) |
 | `agent_kind` | string | – | dispatcher family to select (default `"qwen-local"`) |
 | `harvest` | `"patch"`\|`"value"`\|`"both"` | – | what to harvest (RDR-010, default `"patch"`). `"value"` = the leaf's structured `finalMessage` as a `{kind:"value"}` artifact (non-code leaves); `"both"` = git-diff + value. Default keeps coding runs byte-identical. |
+| `write_authority` | boolean | – | whether the agent may write in its worktree (bead n8c). Default `true`. `false` makes the run read-only. |
 
 > **`*` Supply exactly ONE of `worktree` or `repo`** (the worktree strategy
 > selector). `worktree` = caller-supplied (the caller owns lifecycle);
@@ -96,6 +97,12 @@ A `qwen_dispatch` run is one agentic run, so its result **is** an `AgentResult`
   dispatched agent holds write authority in its worktree by default
   (`write_authority`, optional, default `true`), so this path is reached only
   when a caller opts out or the inner permission gate refuses for another reason.
+- `outcome: "error"` when a write-authorised run ends with its worktree unchanged
+  (bead q5mj). The executor first sends the agent one follow-up message. It asks
+  the agent to make the change, or to reply with exactly `NO_CHANGES_NEEDED` and
+  one sentence of reason. If the worktree is still unchanged and the reply does
+  not start with `NO_CHANGES_NEEDED`, the outcome is `error`. This rule does not
+  apply to a timed-out run, or to a read-only run (`write_authority: false`).
 - `turns` — the real completed-turn count, including on a qwen-local **success**
   run (`PollResult.turns_completed` is the always-present live counter — bead
   **qwen-coprocessor-stack-j2r**).
@@ -118,6 +125,21 @@ Structured envelope `{ "error": { "code": <code>, "message": <string> } }`:
 
 `missing_agent_kind` is deliberately distinct from `unregistered_kind` so a
 misconfigured provider doesn't misdirect the caller to register a dispatcher.
+
+## Progress notifications
+
+A run can last minutes. If the client sends a `_meta.progressToken` with the
+request, `qwen_dispatch` sends MCP `notifications/progress` events, so the
+client's request timeout does not end the call (bead ht9). The events are:
+
+1. A start event, when the run is dispatched. It names the provider and any
+   backend pin.
+2. One event for each poll of the session. It gives the state and the turn count.
+3. One end event on every exit path. It gives the final state.
+
+`progress` goes up by one in each event. `total` is not sent. With no
+`progressToken`, no events are sent. A failed send is ignored and does not fail
+the run.
 
 ## One-shot semantics — NORMATIVE for the engine
 
@@ -216,7 +238,7 @@ request/response shapes above.
 
 The **proposed** operator-interface signature and registration ceremony for the
 engine side live in the nexus proposal: see
-[`nexus-dispatch-operator-proposal.md`](./nexus-dispatch-operator-proposal.md),
+[`nexus-dispatch-operator-proposal.md`](../history/nexus-dispatch-operator-proposal.md),
 filed as [Hellblazer/nexus#1174](https://github.com/Hellblazer/nexus/issues/1174)
 (**pending nexus sign-off** — agreed once nexus acks/amends; recorded on bead
 **qwen-coprocessor-stack-pwa** and in T2).

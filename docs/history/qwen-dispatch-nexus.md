@@ -1,3 +1,5 @@
+> Historical record, written 2026-05-14. It describes the stack as it was then and is not maintained. For current documentation see the [README](../../README.md).
+
 # qwen_dispatch — informal upstream nexus design sketch
 
 > **Status (2026-05-16):** the nexus PRs listed below were

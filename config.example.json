@@ -1,36 +1,32 @@
 {
-  "_comment": "Example config for qwen-coprocessor-stack. Copy to ~/.qwen-coprocessor-stack/config.json and edit. Unknown top-level fields (this _comment included) are silently ignored by the supervisor.",
+  "_comment": "Example config for qwen-coprocessor-stack. Copy to ~/.qwen-coprocessor-stack/config.json and edit. Unknown top-level fields (this _comment included) are ignored by the supervisor. Do not add agent_providers to this file: declare dispatch providers in the QWEN_AGENT_PROVIDERS environment variable of one session (see config/agent-providers.example.json).",
 
   "_optional_fields": [
     "default_extensions: array of extension names applied to every spawn (e.g. [\"serena\", \"context7\"]); omit to use CLI defaults. /qwen-stack:defaults manages this.",
     "session_budget: { max_context_tokens, max_tool_calls } overriding the per-backend default. Omit to let the supervisor derive max_context_tokens from each chosen backend's ctx_size (floor(0.85 * ctx_size); RDR-002 v0.7). 0 at any tier means 'no cap' and is preserved as-is. /qwen-stack:budget manages this.",
     "backend.modality: optional 'text' | 'multimodal' | 'embedding' | 'rerank'. Unset = 'text'. Chat router only picks text/multimodal; qwen_oneshot_vision requires multimodal; qwen_embed/qwen_rerank require their matching modality.",
+    "backend.pin_only: optional boolean. true keeps the backend out of automatic selection; it is used only when a caller names it (opts.backend, a dispatch provider's backend pin, or a role it lists). Use it for paid remote backends.",
+    "backend.expected_build: optional substring. The health probe requires the server's reported build (llama-server /props build_info) to contain it.",
     "backend.api_key / api_key_env: optional bearer-token credential for remote OpenAI-compat endpoints (OpenRouter, Together, Fireworks, ...). The supervisor sends 'Authorization: Bearer <key>' on every request. Prefer api_key_env (read from process env at request time, so rotations apply on next request) over api_key (literal in the config file invites accidental commits). Auth values are never logged.",
-    "backend.headers: optional Record<string,string> of additional request headers, merged after the supervisor's built-ins (Content-Type, Authorization). Useful for provider-required attribution (OpenRouter's HTTP-Referer / X-Title) or custom routing tags."
+    "backend.headers: optional Record<string,string> of additional request headers, merged after the supervisor's built-ins (Content-Type, Authorization). Useful for provider-required attribution (OpenRouter's HTTP-Referer / X-Title) or custom routing tags. Sent on the direct-HTTP tools only, not on the agentic path."
   ],
 
   "backends": [
     {
-      "id": "local-27b",
-      "url": "http://localhost:8080/v1",
-      "model": "qwen3.6-27b-instruct",
-      "tier": "local",
-      "capacity": "fast",
-      "weight": 1,
-      "ctx_size": 32768
-    },
-    {
-      "id": "qwentescence",
-      "url": "http://qwentescence:1234/v1",
-      "model": "qwen3.6-35b-a3b",
+      "_comment": "The box coder: llama-server on the Windows box (one server, Qwen3-Coder-Next). expected_build must match the pinned llama.cpp build.",
+      "id": "coder-box",
+      "url": "http://qwentescence:1235/v1",
+      "model": "qwen",
       "tier": "remote",
       "capacity": "heavy",
       "weight": 1,
-      "ctx_size": 131072,
-      "modality": "multimodal"
+      "ctx_size": 262144,
+      "modality": "text",
+      "roles": ["code"],
+      "expected_build": "b11541"
     },
     {
-      "_comment": "Optional embedding backend (e.g. llama-server -m bge-m3.gguf --embeddings). Drop the block if you don't run one.",
+      "_comment": "Optional embedding backend held by scripts/ops/keepalive-mac.sh. Drop the block if you don't run one.",
       "id": "embed-local",
       "url": "http://localhost:8081/v1",
       "model": "bge-m3",
@@ -39,7 +35,7 @@
       "modality": "embedding"
     },
     {
-      "_comment": "Optional rerank backend (e.g. llama-server -m bge-reranker-v2-m3.gguf --reranking). Drop the block if you don't run one.",
+      "_comment": "Optional rerank backend held by scripts/ops/keepalive-mac.sh. Drop the block if you don't run one.",
       "id": "rerank-local",
       "url": "http://localhost:8082/v1",
       "model": "bge-reranker-v2-m3",
@@ -48,12 +44,13 @@
       "modality": "rerank"
     },
     {
-      "_comment": "Example remote bearer-gated backend (OpenRouter / Together / Fireworks shape). Drop the block if you don't use one — shown here only to document the api_key_env + headers fields.",
+      "_comment": "Example remote bearer-gated backend (OpenRouter / Together / Fireworks shape). Drop the block if you don't use one. pin_only keeps it out of the automatic rotation, so unpinned work stays on the local coder. Shown here to document the api_key_env, headers and pin_only fields.",
       "id": "openrouter-example",
       "url": "https://openrouter.ai/api/v1",
       "model": "qwen/qwen-2.5-72b-instruct",
       "tier": "remote",
       "capacity": "heavy",
+      "pin_only": true,
       "api_key_env": "OPENROUTER_API_KEY",
       "headers": {
         "HTTP-Referer": "https://github.com/Hellblazer/qwen-coprocessor-stack",
