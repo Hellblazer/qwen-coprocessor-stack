@@ -1,0 +1,208 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="description" content="A Claude Code plugin that sends simple, high-volume tasks to other language models on your own computers or a remote service.">
+<style>:root{padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}body{margin:0}img{max-width:100%}[hidden]{display:none!important}</style>
+<title>qwen-coprocessor-stack</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;600;800&family=JetBrains+Mono:wght@400&display=swap">
+<style>
+:root{color-scheme:light;--bg:#fff;--ink:#121418;--mute:#5a606b;--rule:#e3e6ea;--panel:#f4f6f8;--red:#e6261f;--blue:#0a5cff;--amber:#e8a200;--green:#00a05a;--on-red:#fff}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#0e1116;--ink:#e9ecf1;--mute:#9aa3b0;--rule:#262c35;--panel:#161b22;--red:#ff4a42;--blue:#4d8bff;--amber:#ffb400;--green:#1fc27a;--on-red:#0e1116;color-scheme:dark}}
+:root[data-theme="dark"]{--bg:#0e1116;--ink:#e9ecf1;--mute:#9aa3b0;--rule:#262c35;--panel:#161b22;--red:#ff4a42;--blue:#4d8bff;--amber:#ffb400;--green:#1fc27a;--on-red:#0e1116;color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{background:var(--bg);color:var(--ink);font:16px/1.55 Figtree,system-ui,sans-serif;overflow-x:clip;margin:0}
+a{color:var(--blue)}
+.band{padding-block:clamp(24px,4vw,48px);padding-left:max(5vw,16px,env(safe-area-inset-left,0px));padding-right:max(5vw,16px,env(safe-area-inset-right,0px))}
+.wrap{max-width:1180px;margin:0 auto}
+section{border-top:1px solid var(--rule)}
+header .wrap{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:24px;align-items:end}
+h1{font-weight:800;font-size:clamp(32px,5vw,50px);line-height:1.05;letter-spacing:-.02em;margin:0 0 12px;overflow-wrap:anywhere}
+h2{font-size:26px;line-height:1.15;margin:0 0 12px;display:flex;gap:12px;align-items:center}
+h2::before{content:"";width:18px;height:18px;border-radius:50%;border:4px solid var(--c,var(--red));flex:none}
+h3{font-size:17px;margin:18px 0 6px}
+p{margin:0 0 12px;max-width:68ch}
+.lede{font-size:18px;margin:0}
+.links{display:flex;flex-wrap:wrap;gap:10px}
+.btn{padding:10px 18px;border:2px solid var(--ink);color:var(--ink);text-decoration:none;font-weight:600;border-radius:999px;white-space:nowrap}
+.btn.primary{background:var(--red);border-color:var(--red);color:var(--on-red,#fff)}
+.fig{position:relative;height:320px;border-block:1px solid var(--rule)}
+.fig>svg{position:absolute;inset:0;width:100%;height:100%}
+svg text{paint-order:stroke;stroke:var(--bg);stroke-width:4px;font-family:Figtree,system-ui,sans-serif}
+.caption{color:var(--mute);font-size:14px;margin:10px 0 0}
+.cols{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:48px}
+pre{background:var(--panel);border:1px solid var(--rule);padding:12px 16px;overflow-x:auto;font:13.5px/1.5 "JetBrains Mono",ui-monospace,monospace;margin:0 0 12px;border-radius:6px}
+code{font-family:"JetBrains Mono",ui-monospace,monospace;font-size:.88em}
+:not(pre)>code{background:var(--panel);padding:1px 4px;border-radius:3px}
+ol,ul{padding-left:22px;margin:0 0 12px}
+li{margin-bottom:8px}
+.terms{display:grid;grid-template-columns:repeat(auto-fit,minmax(16em,1fr));gap:0 32px;margin:0}
+.terms div{padding:8px 0;border-bottom:1px solid var(--rule)}
+.terms dt{font-weight:700}
+.terms dd{margin:0;font-size:15px;color:var(--mute)}
+.scroll{overflow-x:auto}
+table{border-collapse:collapse;width:100%;font-size:15px;margin-bottom:12px}
+th,td{text-align:left;padding:8px 10px;border-bottom:1px solid var(--rule);vertical-align:top}
+th{font-weight:600;color:var(--mute);font-size:14px}
+td:first-child{font-weight:600;white-space:nowrap}
+.kinds{display:grid;grid-template-columns:repeat(auto-fit,minmax(14em,1fr));gap:16px}
+.kind{background:var(--panel);border-top:6px solid var(--c);padding:12px 16px}
+.kind b{display:block;margin-bottom:2px}
+.kind p{font-size:15px;margin:0}
+footer{color:var(--mute);font-size:14px}
+@media(max-width:820px){.cols{grid-template-columns:minmax(0,1fr);gap:8px}header .wrap{grid-template-columns:minmax(0,1fr)}.fig{height:520px}}
+@media(max-width:600px){table{font-size:14px}.stack thead{display:none}.stack tr{display:grid;padding-block:8px;border-bottom:1px solid var(--rule)}.stack td{border:0;padding:2px 0;white-space:normal}}
+</style>
+</head>
+<body>
+<header class="band"><div class="wrap">
+  <div>
+    <h1>qwen-coprocessor-stack</h1>
+    <p class="lede">qwen-coprocessor-stack is a Claude Code plugin. It sends simple, high-volume tasks to other language models, which run on your own computers or on a paid remote service. Claude Code decides what to send and gets the answers back. Claude itself runs on your normal Claude subscription.</p>
+  </div>
+  <div class="links">
+    <a class="btn primary" href="https://github.com/Hellblazer/qwen-coprocessor-stack">GitHub</a>
+    <a class="btn" href="https://github.com/Hellblazer/qwen-coprocessor-stack/blob/main/docs/USER_GUIDE.md">User guide</a>
+  </div>
+</div></header>
+
+<div class="band" style="padding-top:0"><div class="wrap">
+  <div class="fig" id="map" role="img" aria-label="The route of one request. Claude Code calls a qwen tool. The supervisor filters the backends by modality, tier, capacity and health, then selects one by weight: a Mac, a GPU computer, or a remote service."></div>
+  <p class="caption">The route of one request. The supervisor removes unsuitable backends in this order, then selects one of the rest by weight. A qwen session stays on one backend for all its turns, so the backend can reuse the part of the prompt it already processed.</p>
+</div></div>
+
+<section class="band"><div class="wrap">
+  <h2 style="--c:var(--ink)">Terms</h2>
+  <dl class="terms">
+    <div><dt>Backend</dt><dd>A server that runs a model and accepts OpenAI-compatible requests.</dd></div>
+    <div><dt>Pool</dt><dd>The backends in your configuration file.</dd></div>
+    <div><dt>Supervisor</dt><dd><code>qwen-agent-server</code>. The plugin starts it. It selects a backend for each request.</dd></div>
+    <div><dt>Modality</dt><dd>The request type: text, image and text, embedding, or rerank.</dd></div>
+    <div><dt>Tier</dt><dd><code>local</code> or <code>remote</code>.</dd></div>
+    <div><dt>Capacity</dt><dd><code>fast</code> or <code>heavy</code>. The supervisor compares it with the prompt size.</dd></div>
+    <div><dt>Health</dt><dd>The supervisor checks each backend at intervals and skips a backend that does not answer.</dd></div>
+    <div><dt>Weight</dt><dd>A backend with a higher weight gets more requests.</dd></div>
+    <div><dt><code>pin_only</code></dt><dd>The supervisor uses this backend only when a request names it.</dd></div>
+  </dl>
+</div></section>
+
+<section class="band"><div class="wrap cols">
+  <div>
+    <h2>Install</h2>
+    <p>You need Claude Code, Node.js 20 or later, and the Qwen Code CLI. The supervisor stops at startup if it cannot find the <code>qwen</code> command.</p>
+    <ol>
+      <li>Install the Qwen Code CLI and check it:
+<pre>npm install -g @qwen-code/qwen-code
+qwen --version</pre>If <code>qwen</code> is not on your <code>PATH</code>, set <code>QWEN_REAL_BIN</code> to its full path before you start Claude Code.</li>
+      <li>Install the plugin:
+<pre>claude plugin marketplace add https://github.com/Hellblazer/qwen-coprocessor-stack.git
+claude plugin install qwen-stack@qwen-stack</pre></li>
+      <li>Add at least one backend to <code>~/.qwen-coprocessor-stack/config.json</code>.</li>
+      <li>Start Claude Code and type <code>/qwen-stack:status</code>. You see each backend and its health.</li>
+    </ol>
+    <p>Then ask Claude Code to give a task to a model in the pool, for example: "Use qwen_oneshot to list the function names in this file as JSON." Claude Code selects the tool and shows the model's answer.</p>
+    <p>To run only Inkling 2 Mini on a Mac, without the plugin, see <a href="https://hellblazer.github.io/phlegethon/">the phlegethon and lethe page</a> and its <a href="https://hellblazer.github.io/phlegethon/perf/">performance numbers</a>.</p>
+  </div>
+  <div>
+    <h2 style="--c:var(--blue)">Configuration</h2>
+    <p>This pool has a local model and a paid OpenRouter model. The OpenRouter model has <code>pin_only</code>, so it runs only when a request names it.</p>
+<pre>{ "backends": [
+  { "id": "local", "url": "http://localhost:8080/v1",
+    "model": "qwen", "modality": "text",
+    "tier": "local", "capacity": "heavy", "weight": 1,
+    "ctx_size": 131072 },
+  { "id": "glm-openrouter", "url": "https://openrouter.ai/api/v1",
+    "model": "z-ai/glm-5.2", "modality": "text",
+    "tier": "remote", "capacity": "heavy",
+    "api_key_env": "OPENROUTER_API_KEY", "pin_only": true }
+] }</pre>
+    <p>Keep the API key in an environment variable. The file names only the variable (<code>api_key_env</code>). The supervisor applies changes without a restart. More examples: <a href="https://github.com/Hellblazer/qwen-coprocessor-stack/tree/main/config"><code>config/</code></a>.</p>
+  </div>
+</div></section>
+
+<section class="band"><div class="wrap">
+  <h2 style="--c:var(--amber)">Tools</h2>
+  <p>Use Claude for decisions, design and debugging that needs judgment. Send these tasks to the pool: data extraction, JSON that must match a schema, OCR (reading text in images), embeddings, reranking, and long coding tasks. The main tools:</p>
+  <div class="scroll"><table class="stack">
+    <thead><tr><th>Type</th><th>Tools</th><th>Use</th></tr></thead>
+    <tbody>
+      <tr><td>Session</td><td><code>qwen_spawn</code> <code>qwen_poll</code> <code>qwen_send</code> <code>qwen_stop</code></td><td>Work over many turns that keeps its context.</td></tr>
+      <tr><td>One request</td><td><code>qwen_oneshot</code> <code>qwen_oneshot_vision</code></td><td>One answer, optionally to a JSON schema. Text or image.</td></tr>
+      <tr><td>Dispatch</td><td><code>qwen_dispatch</code></td><td>One coding task in a repository. Returns a patch or a value. Off until you enable it for the session with <code>/qwen-stack:dispatch</code>.</td></tr>
+      <tr><td>Direct</td><td><code>qwen_embed</code> <code>qwen_rerank</code> <code>qwen_tokenize</code> <code>qwen_chat</code></td><td>One call to one backend, with no agent.</td></tr>
+      <tr><td>Operate</td><td><code>qwen_backends</code> <code>qwen_extensions</code> <code>qwen_settings</code></td><td>Backend health, extensions, the session settings page.</td></tr>
+    </tbody>
+  </table></div>
+  <h3>Session options</h3>
+  <ul>
+    <li><code>opts.backend</code>: use one named backend.</li>
+    <li><code>opts.mcpServers</code>, <code>opts.agents</code>: give the session only the MCP tools and subagents that the task needs.</li>
+    <li><code>opts.codeIntel: true</code>: add code navigation through agent-lsp, with a default limit of 12 tool calls.</li>
+  </ul>
+  <p>The supervisor stops a session when its estimated context reaches a cap: 85% of the backend's <code>ctx_size</code>, or 111,000 tokens when <code>ctx_size</code> is not set.</p>
+</div></section>
+
+<section class="band"><div class="wrap">
+  <h2 style="--c:var(--green)">Our pool</h2>
+  <p>Any OpenAI-compatible server can be a backend. A pool can be one computer or one API key. This is ours:</p>
+  <div class="kinds">
+    <div class="kind" style="--c:var(--amber)"><b>GPU computer</b><p>Qwen3-Coder-Next on llama.cpp (Vulkan). AMD Ryzen AI Max+ 395, 128 GB. 262K context, about 43 tokens per second.</p></div>
+    <div class="kind" style="--c:var(--blue)"><b>Mac</b><p>Apple M4 Max, 128 GB. MLX: Coder-Next for code, Qwen2.5-VL for images. llama.cpp: bge-m3 and bge-reranker for embeddings and reranking.</p></div>
+    <div class="kind" style="--c:var(--blue)"><b>Mac, Inkling</b><p>Inkling 2 Mini on <a href="https://github.com/Hellblazer/phlegethon">phlegethon</a>, a Rust and Metal engine. <code>pin_only</code>. It does not run at the same time as Coder-Next on the same Mac.</p></div>
+    <div class="kind" style="--c:var(--green)"><b>Remote</b><p>GLM 5.2 and DeepSeek V4 on OpenRouter. <code>pin_only</code>, so you pay only for requests that name them.</p></div>
+  </div>
+</div></section>
+
+<section class="band"><div class="wrap cols">
+  <div>
+    <h2>Running your own models</h2>
+    <p>The repository includes the tools we use to verify models and server binaries. Each file has an entry in a manifest. The tools download only from approved sources at a fixed commit, and compare SHA-256 hashes on every computer. Our scripts do not start a model that fails the check.</p>
+    <p>Start with <a href="https://github.com/Hellblazer/qwen-coprocessor-stack/blob/main/docs/MODEL_PROVENANCE.md">MODEL_PROVENANCE.md</a>. The scripts in <code>scripts/ops/</code> are the ones we use to run our own servers. Adapt them to your own computers.</p>
+  </div>
+  <div>
+    <h2 style="--c:var(--blue)">Related</h2>
+    <ul>
+      <li><a href="https://github.com/Hellblazer/phlegethon">phlegethon</a>: the Inkling 2 Mini engine and its OpenAI-compatible server. A fork of Eris's <a href="https://github.com/Eriskii/erisinky">erisinky</a>. Eris wrote the engine and the Metal kernels. GPL-3.0-or-later.</li>
+      <li><a href="https://github.com/Hellblazer/lethe">lethe</a>: a tool for saved KV caches (<code>.ikv</code> files) and a terminal agent. A fork of Eris's <a href="https://github.com/Eriskii/inkling-ikv">inkling-ikv</a>.</li>
+      <li><a href="https://github.com/Hellblazer/qwen-coprocessor-stack/blob/main/docs/USER_GUIDE.md">User guide</a>, <a href="https://github.com/Hellblazer/qwen-coprocessor-stack/blob/main/docs/ARCHITECTURE.md">architecture</a>, <a href="https://github.com/Hellblazer/qwen-coprocessor-stack/tree/main/docs/rdr">decision records</a>.</li>
+    </ul>
+  </div>
+</div></section>
+
+<footer class="band"><div class="wrap">MIT license. Version 0.14.0.</div></footer>
+
+<script>
+{
+const el=document.getElementById('map');
+const stations=[['Claude Code','calls a qwen tool'],['modality','request type'],['tier','local or remote'],['capacity','prompt size'],['health','answers the check'],['weight','selects one']];
+const ends=[['Mac','MLX, llama.cpp','--blue'],['GPU computer','llama.cpp','--amber'],['Remote','OpenRouter','--green']];
+const dot=(x,y,first)=>`<circle cx="${x}" cy="${y}" r="10" fill="var(--bg)" stroke="var(${first?'--red':'--ink'})" stroke-width="5"/>`;
+const label=(x,y,a,t,s)=>`<text x="${x}" y="${y}" text-anchor="${a}" font-size="15" font-weight="700" fill="var(--ink)">${t}</text><text x="${x}" y="${y+18}" text-anchor="${a}" font-size="13" fill="var(--mute)">${s}</text>`;
+const term=(x,y,e)=>`<circle cx="${x}" cy="${y}" r="12" fill="var(${e[2]})"/>`+label(x+22,y+1,'start',e[0],e[1]);
+const draw=()=>{
+  const W=el.clientWidth,H=el.clientHeight;if(!W)return;
+  let s='';
+  if(W>=820){
+    const y=H/2,x0=70,tx=W-200,ty=[H*.2,H*.5,H*.8],dx=H*.3;
+    const xs=Math.min(W*.64,tx-50-dx),step=(xs-x0)/(stations.length-1);
+    ends.forEach((e,i)=>{const d=Math.abs(ty[i]-y);s+=`<path d="M${xs} ${y}H${tx-40-d}L${tx-40} ${ty[i]}H${tx}" stroke="var(${e[2]})" stroke-width="10" fill="none" stroke-linejoin="round"/>`});
+    s+=`<path d="M${x0} ${y}H${xs}" stroke="var(--red)" stroke-width="12" stroke-linecap="round"/>`;
+    stations.forEach((t,i)=>{const x=x0+step*i;s+=dot(x,y,!i)+label(x,y-40,'middle',t[0],t[1])});
+    s+=`<text x="${(x0+step+xs)/2}" y="${y+42}" text-anchor="middle" font-size="13" fill="var(--mute)">supervisor</text>`;
+    ends.forEach((e,i)=>{s+=term(tx,ty[i],e)});
+  }else{
+    const x=30,y0=28,ys=H-190,step=(ys-y0)/(stations.length-1);
+    ends.forEach((e,i)=>{const ty=ys+44+i*52;s+=`<path d="M${x} ${ys}V${ty-22}Q${x} ${ty} ${x+22} ${ty}H${x+60}" stroke="var(${e[2]})" stroke-width="9" fill="none"/>`});
+    s+=`<path d="M${x} ${y0}V${ys}" stroke="var(--red)" stroke-width="12" stroke-linecap="round"/>`;
+    stations.forEach((t,i)=>{const y=y0+step*i;s+=dot(x,y,!i)+label(x+22,y-1,'start',t[0],t[1])});
+    ends.forEach((e,i)=>{s+=term(x+72,ys+44+i*52,e)});
+  }
+  el.innerHTML=`<svg viewBox="0 0 ${W} ${H}">${s}</svg>`;
+};
+const ro=new ResizeObserver(draw);ro.observe(el);
+}
+</script>
+</body>
+</html>
