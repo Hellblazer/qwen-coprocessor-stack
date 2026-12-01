@@ -1,7 +1,7 @@
 #!/bin/bash
 # Offline test for coder-mac's provenance gate, reap patterns and probe-failure rule (bead 4f81):
-# coder_prov_ok, extracted from keepalive-mac.sh, against the real manifest and the
-# real provenance.py, over a snapshot directory of sparse files at the manifested sizes.
+# coder_prov_ok (snapshot_prov_ok with every interpreter call bounded by py_bounded, bead 8f2i), extracted from keepalive-mac.sh,
+# against the real manifest and the real provenance.py, over a snapshot directory of sparse files at the manifested sizes.
 # Usage: bash scripts/ops/tests/test-keepalive-mac-coder.sh   (~3 s). Exits non-zero
 # if any case is wrong.
 set -u
@@ -10,12 +10,16 @@ ka="$here/../keepalive-mac.sh"
 REPO_ROOT=$(cd "$here/../../.." && pwd)
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-sed -n '/^coder_prov_ok(){$/,/^}$/p' "$ka" > "$tmp/fns.sh"
-grep -q 'check-path' "$tmp/fns.sh" || { echo "FAIL: coder_prov_ok block not found in $ka"; exit 1; }
-grep -E '^(CODER_MANIFEST_ID|CODER_FILE_COUNT|CODER_PAT|REASON_PAT|VISION_PAT)=' "$ka" | sed 's/[[:space:]]*#.*$//' >> "$tmp/fns.sh"
+for f in launch_gate coder_prov_ok snapshot_prov_ok prov_check_file py_bounded inkling_py_timeout inkling_prov_timeout; do
+  sed -n "/^$f(){\$/,/^}\$/p" "$ka" >> "$tmp/fns.sh"
+  grep -q "^$f(){\$" "$tmp/fns.sh" || { echo "FAIL: $f not found in $ka"; exit 1; }
+done
+grep -q 'snapshot_prov_ok "\$CODER_SNAPSHOT"' "$tmp/fns.sh" || { echo "FAIL: coder_prov_ok does not run the snapshot gate"; exit 1; }
+grep -E '^(GATE_REFUSAL_CACHE_S|PROVENANCE_ENFORCE|CODER_MANIFEST_ID|CODER_FILE_COUNT|CODER_PAT|REASON_PAT|VISION_PAT|PROV_PY_TIMEOUT_DEFAULT)=' "$ka" | sed 's/[[:space:]]*#.*$//' >> "$tmp/fns.sh"
 . "$tmp/fns.sh"
 PROV="$REPO_ROOT/scripts/ops/provenance/provenance.py"
 PYTHON=$(command -v python3)
+PROV_MANIFEST="$REPO_ROOT/models/MANIFEST.json"; PROV_PY_TIMEOUT=20
 LOGDIR="$tmp"
 fails=0; PROV_REASON=""
 expect() { if [ "$2" = "$3" ]; then echo "ok   $1"; else echo "FAIL $1: want $2 got $3 ($PROV_REASON)"; fails=$((fails+1)); fi; }
@@ -63,6 +67,40 @@ CODER_SNAPSHOT="$tmp/snap"; mksnap "$CODER_SNAPSHOT" >/dev/null
 keep=$CODER_MANIFEST_ID; CODER_MANIFEST_ID="no-such-entry@00000000"
 coder_prov_ok; expect "an unknown manifest id refuses" 1 $?
 CODER_MANIFEST_ID=$keep
+
+# A hung interpreter (macOS TCC blocking Homebrew's Python.app) must refuse within the bound, not stall the loop (bead 8f2i).
+# The fake python records each call and then becomes a sleep; PROV_PY_TIMEOUT=1 keeps the cases quick. bash prints an
+# "Alarm clock" line for these: that SIGALRM is the mechanism under test.
+cat > "$tmp/py-sleep" <<PY
+#!/bin/bash
+echo x >> "$tmp/py-calls"
+exec sleep 30
+PY
+chmod +x "$tmp/py-sleep"
+real_python=$PYTHON
+PYTHON="$tmp/py-sleep"; PROV_PY_TIMEOUT=1; : > "$tmp/py-calls"
+t0=$SECONDS; coder_prov_ok 2>/dev/null; rc=$?; el=$((SECONDS - t0))
+expect "a hung interpreter refuses" 1 "$rc"
+[ "$el" -le 5 ] && echo "ok   and within the bound (${el}s, bound 1 s)" || { echo "FAIL took ${el}s with a 1 s bound"; fails=$((fails+1)); }
+expect "the first hang refuses at once: one interpreter call, not one per file" 1 "$(wc -l < "$tmp/py-calls" | tr -d ' ')"
+case "$PROV_REASON" in *TCC*Python.app*) expect "the reason names TCC and Python.app" ok ok ;; *) expect "the reason names TCC and Python.app" ok "$PROV_REASON" ;; esac
+# the launch path: launch_gate asks once, remembers the refusal for GATE_REFUSAL_CACHE_S, and logs REFUSING once per streak
+log() { echo "$*" >> "$tmp/log"; }
+: > "$tmp/py-calls"; : > "$tmp/log"; CODER_REFUSED=0; GATE_REFUSAL_CACHE_S=60; PROVENANCE_ENFORCE=1
+launch_gate coder-mac coder_prov_ok CODER_REFUSED 2>/dev/null; expect "launch_gate: a hung interpreter refuses" 1 $?
+launch_gate coder-mac coder_prov_ok CODER_REFUSED 2>/dev/null; expect "launch_gate: and the next tick is refused from the cache" 1 $?
+expect "launch_gate: the cached tick ran no interpreter" 1 "$(wc -l < "$tmp/py-calls" | tr -d ' ')"
+expect "launch_gate: one REFUSING line for the two ticks" 1 "$(grep -c '^REFUSING to launch coder-mac' "$tmp/log")"
+CODER_REFUSED_RETRY_AT=0
+launch_gate coder-mac coder_prov_ok CODER_REFUSED 2>/dev/null; expect "launch_gate: when the cache expires it asks again" 1 $?
+expect "launch_gate: and asked the interpreter again" 2 "$(wc -l < "$tmp/py-calls" | tr -d ' ')"
+expect "launch_gate: with no second REFUSING line" 1 "$(grep -c '^REFUSING to launch coder-mac' "$tmp/log")"
+PROVENANCE_ENFORCE=0
+launch_gate coder-mac coder_prov_ok CODER_REFUSED 2>/dev/null; expect "launch_gate: QWEN_PROVENANCE_ENFORCE=0 launches anyway" 0 $?
+expect "launch_gate: and logs the bypass" 1 "$(grep -c '^PROVENANCE BYPASS (QWEN_PROVENANCE_ENFORCE=0): .* launching coder-mac anyway' "$tmp/log")"
+PROVENANCE_ENFORCE=1; PYTHON=$real_python
+launch_gate coder-mac coder_prov_ok CODER_REFUSED; expect "launch_gate: an intact snapshot passes" 0 $?
+expect "launch_gate: and clears the refusal" 0 "$CODER_REFUSED"
 
 # reason-mac and coder-mac are both mlx_lm.server: each pattern must match only its own.
 coder="python /v/bin/mlx_lm.server --model /snap --host 0.0.0.0 --port 8085 --temp 0.7"

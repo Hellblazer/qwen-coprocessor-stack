@@ -45,6 +45,14 @@ REASON_ENABLED="${REASON_ENABLED:-0}"  # 2026-09-12: reason-mac OFF by default t
 REASON_MAX_TOKENS="${REASON_MAX_TOKENS:-4096}"  # generation-length guardrail for reason-mac (mlx_lm.server has no --max-kv-size; --max-tokens bounds generation -> bounds KV growth since operator prompts are small). Override via env.
 MIN_FREE_GB="${MIN_FREE_GB:-6}"   # memory backstop: don't (re)spawn a ~4.5G+ MLX model when reclaimable RAM is below this — defers respawn (logs) instead of thrashing disk under pressure (qwen-coprocessor-stack-25s, spec item 4). Override via env.
 LOAD_BUDGET="${LOAD_BUDGET:-900}"  # seconds a freshly-spawned MLX server is allowed to load off the slow external disk before we treat a still-down port as stuck and respawn. Generous so a slow-but-progressing cold load is not killed (qwen-coprocessor-stack-hxp). Override via env.
+# The address the three MLX servers (vision-mac, reason-mac, coder-mac) bind (bead 3emk). They had no client but this machine
+# (every Mac backend in config.json is http://localhost:<port>), and mlx_lm.server / mlx_vlm.server take any request with no
+# authentication and load whatever cached model it names, so they listen on loopback by default. MAC_BIND_HOST=0.0.0.0 in the
+# plist's environment restores the old reach, for a client on another machine. Only 127.0.0.1, localhost and 0.0.0.0 are
+# accepted (mac_bind_check, at start): the keepalive's own probes use http://localhost:<port>, so a server bound to any other
+# address would look dead and be reaped and respawned in a loop. Not the embed/rerank servers: their start scripts choose
+# their own bind.
+MAC_BIND_HOST="${MAC_BIND_HOST:-127.0.0.1}"
 # coder-mac (bead 4f81, 2026-10-12): Qwen3-Coder-Next MLX 4-bit, pooled with coder-box. Measured on
 # this M4 Max (bead c2m0): 1232/58 tok/s prefill/decode at 8K, 580/42 at 60K, battery 9/9; two
 # concurrent 121K sessions peaked at 84 GB wired with no Metal OOM.
@@ -58,6 +66,22 @@ CODER_SNAPSHOT="$HF_HOME/hub/models--mlx-community--Qwen3-Coder-Next-4bit/snapsh
 CODER_FILE_COUNT=10   # 9 weight shards + tokenizer.json, the files[] of CODER_MANIFEST_ID
 CODER_MAX_TOKENS="${CODER_MAX_TOKENS:-16384}"   # a low cap truncates tool calls mid-write (CLAUDE.md eval rule 4)
 CODER_MIN_FREE_GB="${CODER_MIN_FREE_GB:-50}"    # MIN_FREE_GB is sized for the 4.5 GB vision model; this one wires ~45 GB
+# Liveness of coder-mac's generation thread once it is ready (bead 3emk): a one-token completion every CODER_LIVE_EVERY s, each
+# bounded by CODER_LIVE_TIMEOUT s. CODER_LIVE_FAILS_MAX failed probes in a row (at least 3) log an ALERT and notify Sam; that is
+# all it does by default (the server is left running). CODER_LIVE_RESTART=1 also sends coder-mac back to the readiness check,
+# which restarts it through ensure_mlx's probe-failure streak if it stays silent: a restart rereads 42 GB and ends every session,
+# and the CPU test below is not measured on a live generating server, so the restart is opt-in. CODER_LIVE_EVERY=0 turns the
+# probe off. A timeout while the server's process used CODER_LIVE_BUSY_CPU_S s of CPU during the probe is a busy server, not
+# counted, and ends the streak (failures must be in a row).
+CODER_API_URL="http://localhost:8085"
+CODER_MODEL_NAME="default_model"   # what mlx_lm.server swaps for its --model; the coder-mac backend's `model` in config.json is this too
+CODER_LIVE_EVERY="${CODER_LIVE_EVERY:-300}"
+CODER_LIVE_TIMEOUT="${CODER_LIVE_TIMEOUT:-120}"
+CODER_LIVE_FAILS_MAX="${CODER_LIVE_FAILS_MAX:-3}"
+CODER_LIVE_BUSY_CPU_S="${CODER_LIVE_BUSY_CPU_S:-5}"
+CODER_LIVE_RESTART="${CODER_LIVE_RESTART:-0}"
+CODER_READY_TIMEOUT=30   # s the readiness completion may take
+CODER_LIVE_NEXT=0; CODER_LIVE_FAILS=0; CODER_LIVE_DEAD=0
 CODER_PAT='mlx_lm\.server.*--port 8085( |$)'
 REASON_PAT='mlx_lm\.server.*--port 8084( |$)'  # port-specific and end-anchored: both are mlx_lm.server, a bare pattern makes each reap the other, and an open-ended one takes a bench on :80850 too
 VISION_PAT='mlx_vlm\.server.*--port 8083( |$)'  # same reason: a bare mlx_vlm.server pattern reaped any second mlx_vlm.server (a bench, a trial model) as a vision-mac duplicate
@@ -88,7 +112,7 @@ INKLING_PAT="^${INKLING_RUNTIMES_RE}/phlegethon-[0-9a-f]+/phlegethon serve-opena
 INKLING_ENGINE_PAT='^([^ ]*/)?phlegethon( |$)'  # any phlegethon engine process, by executable basename: the one-engine-at-a-time check (inkling_other_engine)
 PROBE_FAILS_MAX="${PROBE_FAILS_MAX:-3}"   # failed probes in a row before a server that still holds its port is reaped
 PROV="$REPO_ROOT/scripts/ops/provenance/provenance.py"
-PROV_MANIFEST="${PROV_MANIFEST:-$REPO_ROOT/models/MANIFEST.json}"   # inkling's gate passes it to provenance.py (a test points it at a temp manifest)
+PROV_MANIFEST="${PROV_MANIFEST:-$REPO_ROOT/models/MANIFEST.json}"   # every slot's gate (coder, vision, reason, embed, rerank, llama runtime, inkling) passes it to provenance.py (a test points it at a temp manifest)
 PROV_PY_TIMEOUT_DEFAULT=20
 PROV_PY_TIMEOUT="${QWEN_PROV_PY_TIMEOUT:-$PROV_PY_TIMEOUT_DEFAULT}"   # per-$PYTHON wall-clock bound in the inkling gate (bead b1y); 0 or a non-number falls back to the default (inkling_py_timeout)
 PYTHON=$(command -v /opt/homebrew/bin/python3 2>/dev/null || command -v python3 2>/dev/null || echo python3)
@@ -191,24 +215,15 @@ free_gb(){
     END { printf "%d", (f+i+s)*ps/1073741824 }'
 }
 mem_ok(){ [ "$(free_gb)" -ge "${1:-$MIN_FREE_GB}" ] 2>/dev/null; }
-# RDR-016 gate for coder-mac, the Mac twin of prov_gate() in keepalive-coprocessor.sh: every
-# weight shard and the tokenizer must be a file of CODER_MANIFEST_ID, verified on host mac, at
-# the manifested byte length. Membership + size, no hashing (`provenance.py verify` hashes).
-# The count check is the non-vacuity assert: a deleted shard fails no per-file check.
+# RDR-016 gate for coder-mac, the Mac twin of prov_gate() in keepalive-coprocessor.sh: every weight shard and the tokenizer must be
+# a file of CODER_MANIFEST_ID, verified on host mac, at the manifested byte length, and exactly CODER_FILE_COUNT of them must be
+# present (the non-vacuity assert: a deleted shard fails no per-file check). Membership + size, no hashing (`provenance.py verify`
+# hashes). It is snapshot_prov_ok, so every interpreter call is bounded by py_bounded (bead 8f2i): a TCC-blocked python refuses
+# instead of stalling the loop, on the launch path (start_coder, through launch_gate and its refusal cache) and the adopt path alike.
 coder_prov_ok(){
-  local f sz n=0
-  PROV_REASON=""
-  for f in "$CODER_SNAPSHOT"/*.safetensors "$CODER_SNAPSHOT/tokenizer.json"; do
-    [ -f "$f" ] || { PROV_REASON="missing $f"; return 1; }
-    sz=$(wc -c < "$f" | tr -d ' ')
-    "$PYTHON" "$PROV" check-path "$(basename "$f")" --host mac --id "$CODER_MANIFEST_ID" --size "$sz" \
-      >/dev/null 2>"$LOGDIR/coder-mac-prov.err" \
-      || { PROV_REASON="$(basename "$f"): $(tail -n 1 "$LOGDIR/coder-mac-prov.err" 2>/dev/null)"; return 1; }
-    n=$((n+1))
-  done
-  [ "$n" -eq "$CODER_FILE_COUNT" ] || { PROV_REASON="$n of $CODER_FILE_COUNT manifested files present in $CODER_SNAPSHOT"; return 1; }
+  snapshot_prov_ok "$CODER_SNAPSHOT" "$CODER_MANIFEST_ID" "$CODER_FILE_COUNT"
 }
-# RDR-016 gates for vision-mac, reason-mac, embed-local and rerank-local (bead tz3z), modelled on coder_prov_ok: membership in
+# RDR-016 gates for vision-mac, reason-mac, embed-local and rerank-local (bead tz3z), the same shape as coder_prov_ok: membership in
 # the slot's manifest entry, verified on host mac, at the manifested byte length (no hashing for a snapshot's multi-GB shards;
 # `provenance.py verify` hashes those). A GGUF slot is also hashed: check-path --verify-sha256 with a raised cap (a 635 MB file
 # reads in about 0.2 s). Every interpreter call is bounded by py_bounded, so a TCC-blocked python refuses instead of hanging the loop.
@@ -440,18 +455,102 @@ vision_model_watch(){
 # coder-mac readiness. mlx_lm.server answers /v1/models within seconds of spawn, while its
 # generation thread is still loading 42 GB; if that load raises, the thread dies and the HTTP
 # side keeps answering forever. So until the first success after a spawn the probe also
-# needs a one-token completion. After that it is /v1/models only: a completion queues
-# behind an in-flight request, and a long prefill would read as a dead server.
-# Not detected: a generation thread that dies after readiness.
-coder_up(){
-  up 8085 || return 1
-  [ "$CODER_READY" = 1 ] && return 0
-  curl -sf --max-time 30 http://localhost:8085/v1/chat/completions -H 'Content-Type: application/json' \
-    -d '{"model":"default_model","messages":[{"role":"user","content":"ok"}],"max_tokens":1}' 2>/dev/null \
-    | grep -q '"choices"' || return 1
-  CODER_READY=1; CODER_STARTS=0; CODER_NEXT_START=0
+# needs a one-token completion. After that the per-tick probe is /v1/models only, which costs the server nothing every 20 s.
+# A generation thread that dies after readiness is caught by coder_live_watch instead, on a slow cadence with a generous
+# bound. (mlx_lm 0.31.3 batches requests for the same model, so a completion is normally served beside an in-flight one; the
+# bound and the CPU test still cover a server that is busy enough, or old enough, to queue it.)
+# coder_completion_ok <max seconds>: a one-token completion succeeds. The model name is the one the backend uses.
+coder_completion_ok(){
+  curl -sf --max-time "$1" "$CODER_API_URL/v1/chat/completions" -H 'Content-Type: application/json' \
+    -d "{\"model\":\"$CODER_MODEL_NAME\",\"messages\":[{\"role\":\"user\",\"content\":\"ok\"}],\"max_tokens\":1}" 2>/dev/null \
+    | grep -q '"choices"'
 }
-# ensure_mlx <port> <label> <pidvar> <deadlinevar> <startfn> [min_free_gb] [probefn]
+# live_num <value> <default> <minimum>: the value when it is a whole number >= minimum, else the default.
+live_num(){
+  case "$1" in ''|*[!0-9]*) echo "$2" ;; *) if [ "$1" -ge "$3" ]; then echo "$1"; else echo "$2"; fi ;; esac
+}
+# coder_cpu_s: whole seconds of CPU time the server listening on :8085 has used (ps cputime, [h:]mm:ss.cc), or nothing
+# when there is no listener or the value does not parse.
+coder_cpu_s(){
+  local pid t
+  pid=$(lsof -tiTCP:8085 -sTCP:LISTEN 2>/dev/null | head -1)
+  [ -n "$pid" ] || return 0
+  t=$(ps -o cputime= -p "$pid" 2>/dev/null | tr -d ' ')
+  printf '%s' "$t" | grep -Eq '^[0-9]+(:[0-9]+){1,2}(\.[0-9]+)?$' || return 0
+  printf '%s' "$t" | awk -F: '{ s = 0; for (i = 1; i <= NF; i++) s = s * 60 + $i; printf "%d", s }'
+}
+# coder_cpu_busy <cpu before> <cpu after>: 0 when both readings exist and the server used CODER_LIVE_BUSY_CPU_S s or more
+# between them (it is generating, so a probe that timed out was queued, not answered by a dead thread). No reading: not busy.
+coder_cpu_busy(){
+  local busy
+  busy=$(live_num "$CODER_LIVE_BUSY_CPU_S" 5 1)
+  [ -n "$1" ] && [ -n "$2" ] && [ $(($2 - $1)) -ge "$busy" ]
+}
+# coder_live_watch: one tick of the liveness check; 0 = nothing to act on, 1 = coder-mac is declared dead and (only with
+# CODER_LIVE_RESTART=1) handed back to the readiness check. At most one completion per CODER_LIVE_EVERY s. A timeout that
+# coincides with CPU use by the server is not counted and ends the streak; with no CPU reading it is counted (the bound and
+# the threshold are the guard). Past CODER_LIVE_FAILS_MAX failures in a row the alert is logged once and Sam is notified;
+# with CODER_LIVE_RESTART=1 CODER_READY also goes back to 0: coder_up then needs the readiness completion on every tick, a
+# recovered server passes it, and one that stays silent is restarted by ensure_mlx's probe-failure streak. Without it
+# the server is left alone and the probe goes on at its cadence.
+coder_live_watch(){
+  local every timeout max c0 c1
+  every=$(live_num "$CODER_LIVE_EVERY" 300 0)
+  [ "$every" -gt 0 ] || return 0
+  [ "$SECONDS" -ge "$CODER_LIVE_NEXT" ] || return 0
+  timeout=$(live_num "$CODER_LIVE_TIMEOUT" 120 1)
+  max=$(live_num "$CODER_LIVE_FAILS_MAX" 3 3)
+  CODER_LIVE_NEXT=$((SECONDS + every))
+  c0=$(coder_cpu_s)
+  if coder_completion_ok "$timeout"; then
+    [ "$CODER_LIVE_FAILS" -eq 0 ] || log "coder-mac liveness probe answers again after $CODER_LIVE_FAILS failed"
+    CODER_LIVE_FAILS=0
+    return 0
+  fi
+  c1=$(coder_cpu_s)
+  if coder_cpu_busy "$c0" "$c1"; then
+    log "coder-mac liveness probe got no answer in ${timeout}s, but the server used $((c1 - c0))s of CPU meanwhile: busy, not counted"
+    CODER_LIVE_FAILS=0
+    return 0
+  fi
+  CODER_LIVE_FAILS=$((CODER_LIVE_FAILS + 1))
+  log "coder-mac liveness probe failed ($CODER_LIVE_FAILS/$max): no completion in ${timeout}s while /v1/models answers"
+  [ "$CODER_LIVE_FAILS" -ge "$max" ] || return 0
+  if [ "$CODER_LIVE_RESTART" = 1 ]; then
+    log "ALERT coder-mac: the generation thread looks dead ($CODER_LIVE_FAILS probes in a row); checking readiness each tick, restarting if it stays silent (CODER_LIVE_RESTART=1)"
+    notify_sam coder_dead "coder-mac stopped answering completions (its /v1/models still answers); the keepalive restarts it unless it answers again"
+    CODER_READY=0; CODER_LIVE_FAILS=0; CODER_LIVE_DEAD=1
+    return 1
+  fi
+  [ "$CODER_LIVE_FAILS" -eq "$max" ] || return 0   # the alert once per streak; the failure lines go on
+  log "ALERT coder-mac: the generation thread looks dead ($CODER_LIVE_FAILS probes in a row); the server is left running, not restarted (CODER_LIVE_RESTART=1 would restart it)"
+  notify_sam coder_dead "coder-mac stopped answering completions (its /v1/models still answers); it is NOT being restarted, see the keepalive log"
+  return 0
+}
+# coder_declared_dead: coder_live_watch declared the generation thread dead (CODER_LIVE_RESTART=1) and no readiness completion has passed since.
+coder_declared_dead(){
+  [ "${CODER_LIVE_DEAD:-0}" = 1 ]
+}
+coder_up(){
+  local c0 c1
+  up 8085 || return 1
+  if [ "$CODER_READY" = 1 ]; then coder_live_watch; return; fi
+  c0=$(coder_cpu_s)
+  if ! coder_completion_ok "$CODER_READY_TIMEOUT"; then
+    # After coder_live_watch declared the server dead, the readiness completions are what ensure_mlx counts toward the reap, so
+    # the same busy test applies: a server that used CPU during the probe is generating, and is not failed. A fresh spawn
+    # (CODER_LIVE_DEAD=0) is loading, which uses CPU too, and the load deadline protects it instead.
+    c1=$(coder_cpu_s)
+    if [ "${CODER_LIVE_DEAD:-0}" = 1 ] && coder_cpu_busy "$c0" "$c1"; then
+      log "coder-mac readiness probe got no answer in ${CODER_READY_TIMEOUT}s, but the server used $((c1 - c0))s of CPU meanwhile: busy, not counted"
+      return 0
+    fi
+    return 1
+  fi
+  CODER_READY=1; CODER_STARTS=0; CODER_NEXT_START=0; CODER_LIVE_FAILS=0; CODER_LIVE_DEAD=0
+  CODER_LIVE_NEXT=$((SECONDS + $(live_num "$CODER_LIVE_EVERY" 300 0)))
+}
+# ensure_mlx <port> <label> <pidvar> <deadlinevar> <startfn> [min_free_gb] [probefn] [declared-dead fn]
 # Non-blocking health gate (qwen-coprocessor-stack-hxp). Each MLX server loads its weights
 # off the slow external disk; the old design blocked the loop in a synchronous 600s `waitup`
 # inside start_vision, so reason-mac (and embed/rerank) could not start until vision finished
@@ -468,8 +567,8 @@ coder_up(){
 # (VISION_*/REASON_*); pid/dl/now below are tick-scoped snapshots, and startfn updates the
 # globals for the next tick.
 ensure_mlx() {
-  local port="$1" label="$2" pidvar="$3" dlvar="$4" startfn="$5" minfree="${6:-$MIN_FREE_GB}" probe="${7:-up}" pid dl now
-  local failvar="${pidvar%_PID}_PROBE_FAILS" fails deferflag
+  local port="$1" label="$2" pidvar="$3" dlvar="$4" startfn="$5" minfree="${6:-$MIN_FREE_GB}" probe="${7:-up}" dead="${8:-}" pid dl now
+  local failvar="${pidvar%_PID}_PROBE_FAILS" fails deferflag own
   if "$probe" "$port"; then
     if [ "${!dlvar:-0}" -ne 0 ]; then log "$label UP (:$port)"; printf -v "$dlvar" '%s' 0; fi
     printf -v "$failvar" '%s' 0
@@ -483,18 +582,29 @@ ensure_mlx() {
   # A server that still holds its port gets PROBE_FAILS_MAX failed probes in a row before it
   # is reaped. One missed 5 s probe (wake from sleep, a memory stall) used to fall straight
   # through to the start fn, which kills the server and whatever sessions it was serving.
+  own=0
   if lsof -tiTCP:"$port" -sTCP:LISTEN >/dev/null 2>&1; then
+    # A held port alone is not a reason to skip the memory floor: a busy, healthy server misses its 5 s probe too, and its
+    # reap then needs the floor to hold. Only a slot that has declared its server dead (its optional 8th argument: coder-mac
+    # in CODER_LIVE_RESTART mode) skips it.
+    if [ -n "$dead" ] && "$dead"; then own=1; fi
     fails=$(( ${!failvar:-0} + 1 )); printf -v "$failvar" '%s' "$fails"
     if [ "$fails" -lt "$PROBE_FAILS_MAX" ]; then
       log "$label probe failed ($fails/$PROBE_FAILS_MAX) with :$port still held — not respawning yet"
       return 0
     fi
   fi
+  # A recorded pid that is still alive with a load deadline that has run out (a load stuck past its budget; the deadline is
+  # cleared once the server is up, so a healthy server never matches) is the server the start fn is about to reap, too.
+  { [ "$pid" -gt 0 ] 2>/dev/null && [ "$dl" -gt 0 ] 2>/dev/null && kill -0 "$pid" 2>/dev/null; } && own=1
   printf -v "$failvar" '%s' 0
   # The deferral line is logged once per streak of deferrals (it used to repeat every tick for as long as memory
   # stayed short, which buried the exclusion refusals of bead mnz4); a respawn or the server coming up re-arms it.
   deferflag="DEFER_LOGGED_${label//[^A-Za-z0-9]/_}"
-  if mem_ok "$minfree"; then printf -v "$deferflag" '%s' 0; "$startfn"; else
+  # The memory floor is for a respawn that adds a model. When the slot has declared its server dead, or a load is stuck past
+  # its budget, the start fn reaps that server first and gives its memory back, so the floor must not count it against its own
+  # replacement: a hung coder keeps ~45 GB resident, and with the floor at 50 GB it would defer its restart forever.
+  if [ "$own" = 1 ] || mem_ok "$minfree"; then printf -v "$deferflag" '%s' 0; "$startfn"; else
     [ "${!deferflag:-0}" = 1 ] || log "$label down; reclaimable RAM < ${minfree}G — deferring respawn (memory backstop)"
     printf -v "$deferflag" '%s' 1
   fi
@@ -509,7 +619,7 @@ start_vision() {
   # online, a repo id follows refs/main and may download; offline, a name that is not cached is an error. A request that
   # names the repo id still loads the cached refs/main snapshot in place of this one, so the vision-mac backend's `model`
   # in config.json should be the snapshot path.
-  HF_HUB_OFFLINE=1 "$VENV/bin/mlx_vlm.server" --model "$VISION_SNAPSHOT" --host 0.0.0.0 --port 8083 \
+  HF_HUB_OFFLINE=1 "$VENV/bin/mlx_vlm.server" --model "$VISION_SNAPSHOT" --host "$MAC_BIND_HOST" --port 8083 \
     > "$LOGDIR/vision-mac.log" 2>&1 & VISION_PID=$!
   VISION_DEADLINE=$(( $(date +%s) + LOAD_BUDGET ))   # non-blocking: loop polls `up` instead of waiting here
   log "vision-mac spawned (pid $VISION_PID); load budget ${LOAD_BUDGET}s"
@@ -524,7 +634,7 @@ start_reason() {
   launch_gate reason-mac reason_prov_ok REASON_REFUSED || return 0
   log "starting reason-mac (:8084, $REASON_MANIFEST_ID, max-tokens $REASON_MAX_TOKENS)"
   reap_pat "$REASON_PAT" reason-mac   # same SIGKILL-escalating reap (SIGTERM ignored mid-load)
-  HF_HUB_OFFLINE=1 "$VENV/bin/mlx_lm.server" --model "$REASON_SNAPSHOT" --host 0.0.0.0 --port 8084 \
+  HF_HUB_OFFLINE=1 "$VENV/bin/mlx_lm.server" --model "$REASON_SNAPSHOT" --host "$MAC_BIND_HOST" --port 8084 \
     --max-tokens "$REASON_MAX_TOKENS" \
     > "$LOGDIR/reason-mac.log" 2>&1 & REASON_PID=$!
   REASON_DEADLINE=$(( $(date +%s) + LOAD_BUDGET ))   # non-blocking: not gated behind vision's load (hxp)
@@ -558,28 +668,22 @@ start_coder() {
     CODER_EXCL_REFUSED=1; return 0
   fi
   CODER_EXCL_REFUSED=0
-  if ! coder_prov_ok; then
-    if [ "$PROVENANCE_ENFORCE" = 0 ]; then
-      log "PROVENANCE BYPASS (QWEN_PROVENANCE_ENFORCE=0): $PROV_REASON — launching coder-mac anyway"
-    else
-      [ "$CODER_REFUSED" -eq 0 ] && log "REFUSING to launch coder-mac — $PROV_REASON (fix the manifest: /qwen-stack:provenance; or QWEN_PROVENANCE_ENFORCE=0 to bypass, logged)"
-      CODER_REFUSED=1; return 0
-    fi
-  fi
-  CODER_REFUSED=0
+  # The gate comes before the reap: a refusal leaves whatever is running alone. launch_gate logs one REFUSING line per streak,
+  # remembers a refusal for GATE_REFUSAL_CACHE_S, and logs the QWEN_PROVENANCE_ENFORCE=0 bypass (bead 8f2i).
+  launch_gate coder-mac coder_prov_ok CODER_REFUSED || return 0
   # Spawn backoff, 20 s doubling to 10 min: a coder that dies at load must not reread 42 GB
   # every tick. coder_up clears it on the first good completion.
   [ "$(date +%s)" -lt "$CODER_NEXT_START" ] && return 0
   CODER_STARTS=$((CODER_STARTS + 1))
   CODER_NEXT_START=$(( $(date +%s) + 20 * (2 ** (CODER_STARTS > 6 ? 5 : CODER_STARTS - 1)) ))
-  CODER_READY=0
+  CODER_READY=0; CODER_LIVE_DEAD=0
   log "starting coder-mac (:8085, $CODER_MANIFEST_ID, max-tokens $CODER_MAX_TOKENS)"
   reap_pat "$CODER_PAT" coder-mac
   # HF_HUB_OFFLINE: mlx_lm.server loads whatever model a request names. Offline, a name that
   # is not already in the cache is a 404 instead of an unmanifested download (RDR-016). A
   # name that IS in the cache still loads and replaces the coder; the gate does not cover that.
   # Sampling is the model's intended one; temperature 0 loops agentic runs (CLAUDE.md eval rule 3).
-  HF_HUB_OFFLINE=1 "$VENV/bin/mlx_lm.server" --model "$CODER_SNAPSHOT" --host 0.0.0.0 --port 8085 \
+  HF_HUB_OFFLINE=1 "$VENV/bin/mlx_lm.server" --model "$CODER_SNAPSHOT" --host "$MAC_BIND_HOST" --port 8085 \
     --temp 0.7 --top-p 0.8 --max-tokens "$CODER_MAX_TOKENS" \
     >> "$LOGDIR/coder-mac.log" 2>&1 & CODER_PID=$!   # append: a load crash's traceback must survive the respawn
   CODER_DEADLINE=$(( $(date +%s) + LOAD_BUDGET ))
@@ -603,19 +707,6 @@ py_bounded(){
   rc=$?
   [ "$rc" -eq 142 ] && rc=124
   return "$rc"
-}
-# coder_adopt_ok: coder_prov_ok for a server that is already running, with its interpreter calls bounded as the other gates'
-# are (coder_prov_ok itself runs "$PYTHON" bare, which is fine on the launch path it was written for and not once an hour
-# in the loop). PYTHON names a function for the call; the real interpreter is REAL_PYTHON.
-bounded_python(){
-  local rc
-  PYTHON="$REAL_PYTHON" py_bounded "$@"; rc=$?
-  [ "$rc" -eq 124 ] && echo "python timed out after $(inkling_py_timeout)s — probably blocked by macOS TCC (grant Full Disk Access to Homebrew's Python.app)" >&2
-  return "$rc"
-}
-coder_adopt_ok(){
-  local REAL_PYTHON="$PYTHON" PYTHON=bounded_python
-  coder_prov_ok
 }
 # inkling_prov_timeout: $1 = step name; sets PROV_REASON.
 inkling_prov_timeout(){
@@ -837,10 +928,18 @@ inkling_tcc_watch(){
 inkling_health_code(){
   curl -s -o /dev/null --max-time 5 -w '%{http_code}' http://localhost:8086/health 2>/dev/null
 }
+# mac_bind_check: MAC_BIND_HOST must be 127.0.0.1, localhost or 0.0.0.0; anything else is one warning at start and 127.0.0.1.
+mac_bind_check(){
+  case "$MAC_BIND_HOST" in
+    127.0.0.1|localhost|0.0.0.0) ;;
+    *) log "WARN MAC_BIND_HOST=$MAC_BIND_HOST is not 127.0.0.1, localhost or 0.0.0.0 (the keepalive probes localhost, so another address would read as a dead server): using 127.0.0.1"
+       MAC_BIND_HOST=127.0.0.1 ;;
+  esac
+}
 # inkling_log_overrides: PROV_MANIFEST, INKLING_MANIFEST_ID and INKLING_BIN taken from the environment
-# replace the gate's inputs, so each one that differs from the shipped default is named at start.
+# replace the gate's inputs (every slot's gate reads PROV_MANIFEST), so each one that differs from the shipped default is named at start.
 inkling_log_overrides(){
-  [ "$PROV_MANIFEST" = "$REPO_ROOT/models/MANIFEST.json" ] || log "override: PROV_MANIFEST=$PROV_MANIFEST (the inkling-mac gate reads this manifest, not the repo's)"
+  [ "$PROV_MANIFEST" = "$REPO_ROOT/models/MANIFEST.json" ] || log "override: PROV_MANIFEST=$PROV_MANIFEST (the gates read this manifest, not the repo's)"
   [ "$INKLING_MANIFEST_ID" = "phlegethon@unset" ] || log "override: INKLING_MANIFEST_ID=$INKLING_MANIFEST_ID"
   [ -z "$INKLING_BIN" ] || log "override: INKLING_BIN=$INKLING_BIN (not derived from the manifest)"
 }
@@ -1085,6 +1184,7 @@ if [ "$CODER_ENABLED" = 1 ] && up 8085; then
   CODER_DEADLINE=$(( $(date +%s) + LOAD_BUDGET ))
   log "coder-mac already serving (pid $CODER_PID) — adopting; readiness budget ${LOAD_BUDGET}s"
 fi
+mac_bind_check
 inkling_log_overrides
 inkling_adopt
 while true; do
@@ -1109,8 +1209,8 @@ while true; do
       fi
     else
       guard_single "$CODER_PAT" 8085 coder-mac
-      adopt_gate coder-mac 8085 coder_adopt_ok
-      ensure_mlx 8085 coder-mac CODER_PID CODER_DEADLINE start_coder "$CODER_MIN_FREE_GB" coder_up
+      adopt_gate coder-mac 8085 coder_prov_ok
+      ensure_mlx 8085 coder-mac CODER_PID CODER_DEADLINE start_coder "$CODER_MIN_FREE_GB" coder_up coder_declared_dead
     fi
   fi
   inkling_tick

@@ -16,6 +16,12 @@ the **Claude Code plugin** at `.claude-plugin/plugin.json`.
 
 ### Changed
 
+- `vision-mac`, `reason-mac` and `coder-mac` now bind `127.0.0.1` instead of `0.0.0.0` (`MAC_BIND_HOST`; `0.0.0.0`,
+  `localhost` and `127.0.0.1` are accepted). A server that is already running keeps its old bind until the keepalive next
+  starts it. Set `MAC_BIND_HOST=0.0.0.0` in the plist for a client on another machine. `embed-local` and `rerank-local` still
+  bind as their start scripts say (bead 3emk).
+- coder-mac's launch gate now runs `provenance.py` under the same wall-clock bound and 60 s refusal cache as the other
+  slots, so a TCC-blocked python refuses instead of stalling the loop (bead 8f2i).
 - The default `llama-server` of `start-embed-server.sh` and `start-rerank-server.sh` moved from
   `$HOME/src/llama.cpp/build/bin/llama-server` to the installed, manifested
   `~/.qwen-coprocessor-stack/runtimes/llama.cpp-b12649-macos-arm64/`. Run
@@ -24,6 +30,10 @@ the **Claude Code plugin** at `.claude-plugin/plugin.json`.
 
 ### Added
 
+- coder-mac liveness probe: once ready, a one-token completion every 300 s (`CODER_LIVE_EVERY`). Three failures in a row log
+  an `ALERT coder-mac: the generation thread looks dead` line and send a notification; the server is left running. Restart
+  after the alert is opt-in (`CODER_LIVE_RESTART=1`). A timeout while the server used CPU is read as busy and not counted
+  (bead 3emk).
 - `provenance.py install-runtime` and `runtime-path`: install an origin-tier release archive (the macOS llama.cpp
   build) under `~/.qwen-coprocessor-stack/runtimes/`, after the archive and every member match the manifest, and print
   where the binary goes. The Mac keepalive now gates the `llama-server` of `embed-local` and `rerank-local`
