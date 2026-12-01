@@ -1,3 +1,5 @@
+> Historical record, written 2026-06-08. It describes the stack as it was then and is not maintained. For current documentation see the [README](../../README.md).
+
 # RDR-006 harness post-mortem — why the full run took >1 day, and how to make it ~4–5×faster
 
 Data source: `scripts/coding-eval/work/full_run/{run.log,recover.log,probe/}` from the

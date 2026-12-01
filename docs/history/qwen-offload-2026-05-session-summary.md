@@ -1,3 +1,5 @@
+> Historical record, written 2026-05-16. It describes the stack as it was then and is not maintained. For current documentation see the [README](../../README.md).
+
 # Qwen offload — full session summary (2026-05-14 → 2026-05-16)
 
 > **Status (2026-05-16):** this summary documents an **exploration**,
@@ -20,7 +22,7 @@ replacement for `claude -p` across the nexus dispatch surface.
 Companion docs:
 - `qwen-dispatch-nexus.md` — the original design sketch
 - `qwen-offload-audit-2026-05-14.md` — the audit that scoped phases 3-5
-- `../qwen-field-report.md` — distilled model-behavior + operator
+- `qwen-field-report.md` — distilled model-behavior + operator
   playbook from the same exploration
 
 ## Where we started (2026-05-10)

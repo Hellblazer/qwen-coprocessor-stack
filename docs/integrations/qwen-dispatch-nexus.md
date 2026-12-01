@@ -21,7 +21,7 @@
 **Phase 2 — cost telemetry (2026-05-15):**
 - **nexus#776** (`operator_dispatch_cost` structured log on both dispatchers; qwen computes would-have-cost via Sonnet 4.x rate constants dated 2026-05-14) — merged 2026-05-15T02:02Z
 
-**Phase 3 — beyond bundleable operators (2026-05-15, audit at `docs/integrations/qwen-offload-audit-2026-05-14.md`):**
+**Phase 3 — beyond bundleable operators (2026-05-15, audit at `docs/history/qwen-offload-audit-2026-05-14.md`):**
 - **nexus#778** (named-call-site primitive `pick_dispatcher_for(call_site)` + `topic_labeler` migration) — merged 2026-05-15T02:43Z
 - **nexus#779** (`plan_miss_planner` route-flip — no dedicated bench, structurally identical to bundleable operators) — merged 2026-05-15T02:51Z
 - **nexus#780** (`aspect_extractor` Path B parallel adapter behind `NEXUS_ASPECT_BACKEND={claude,qwen}`) — merged 2026-05-15T03:02Z

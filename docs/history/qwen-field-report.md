@@ -1,3 +1,5 @@
+> Historical record, written 2026-05-16. It describes the stack as it was then and is not maintained. For current documentation see the [README](../../README.md).
+
 # Qwen3.6-35B-A3B coprocessor field report
 
 > **Status (2026-05-16):** the nexus-side integration work documented
@@ -18,9 +20,9 @@ A consolidation of everything we've learned about Qwen3.6-35B-A3B as a
 local coprocessor through the nexus integration exploration
 (2026-05-10 → 2026-05-16). Companion to:
 
-- [`docs/integrations/qwen-dispatch-nexus.md`](integrations/qwen-dispatch-nexus.md) — design sketch + shipped state
-- [`docs/integrations/qwen-offload-audit-2026-05-14.md`](integrations/qwen-offload-audit-2026-05-14.md) — original candidate audit
-- [`docs/integrations/qwen-offload-2026-05-session-summary.md`](integrations/qwen-offload-2026-05-session-summary.md) — chronological session record
+- [`docs/integrations/qwen-dispatch-nexus.md`](../integrations/qwen-dispatch-nexus.md) — design sketch + shipped state
+- [`docs/integrations/qwen-offload-audit-2026-05-14.md`](qwen-offload-audit-2026-05-14.md) — original candidate audit
+- [`docs/integrations/qwen-offload-2026-05-session-summary.md`](qwen-offload-2026-05-session-summary.md) — chronological session record
 - nexus [`CHANGELOG.md`](https://github.com/Hellblazer/nexus/blob/main/CHANGELOG.md) `[Unreleased] § Qwen offload integration`
 
 This doc is the single artifact to read if you want to know **what
@@ -36,7 +38,7 @@ on 2026-05-16.** The code is preserved on the
 [`exploration/qwen-offload-2026-05-15-2026-05-16`](https://github.com/Hellblazer/nexus/tree/exploration/qwen-offload-2026-05-15-2026-05-16)
 branch for the operator to review, cherry-pick, or discard at their
 discretion. Full bodies in the
-[`docs/integrations/qwen-offload-2026-05-session-summary.md`](integrations/qwen-offload-2026-05-session-summary.md)
+[`docs/integrations/qwen-offload-2026-05-session-summary.md`](qwen-offload-2026-05-session-summary.md)
 companion.
 
 **Phase 0 — operator-tier baseline (2026-05-10, prior session)**
