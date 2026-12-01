@@ -518,7 +518,7 @@ It holds these slots:
 
 | Slot | Port | Model and runtime | Notes |
 |---|---|---|---|
-| `embed-local` | 8081 | bge-m3, llama.cpp (`start-embed-server.sh`) | Manifest `bge-m3-gguf-q8_0@2d48f173`. The GGUF is hashed at launch and at adopt. The start script loads only the path the gate checked (`QWEN_GATED_GGUF`). |
+| `embed-local` | 8081 | bge-m3, llama.cpp (`start-embed-server.sh`) | Manifest `bge-m3-gguf-q8_0@2d48f173`, run by the manifested `llama.cpp@b12649-macos-arm64` release (`provenance.py install-runtime`). The GGUF, the `llama-server` binary and its dylibs are hashed at launch and at adopt. An adopted server must run the gated binary. The start script runs and loads only the paths the gate checked (`QWEN_GATED_LLAMA_BIN`, `QWEN_GATED_GGUF`). |
 | `rerank-local` | 8082 | bge-reranker-v2-m3, llama.cpp (`start-rerank-server.sh`) | Manifest `bge-reranker-v2-m3-gguf-q8_0@3093af03`. Checked the same way as `embed-local`. |
 | `vision-mac` | 8083 | Qwen2.5-VL-7B, MLX (`mlx_vlm`) | The only vision backend. Manifest `qwen2.5-vl-7b-instruct-mlx-4bit@fdcc572e`. The server loads the pinned snapshot with `HF_HUB_OFFLINE=1`. The `vision-mac` backend's `model` in `config.json` must be the snapshot path, not the repo id (see [Reload a keepalive](#reload-a-keepalive)). |
 | `reason-mac` | 8084 | Qwen3.6-35B-A3B, MLX (`mlx_lm`) | Off by default. Manifest `qwen3.6-35b-a3b-mlx-4bit@38740b84`. Gated like `vision-mac` when enabled. |

@@ -29,6 +29,13 @@ VISION_FILE_COUNT=3
 # embed-local and rerank-local are gated on the GGUF their start script will load (RDR-016, bead tz3z).
 EMBED_MANIFEST_ID="${EMBED_MANIFEST_ID:-bge-m3-gguf-q8_0@2d48f173}"
 RERANK_MANIFEST_ID="${RERANK_MANIFEST_ID:-bge-reranker-v2-m3-gguf-q8_0@3093af03}"
+# ...and on the llama-server they run (bead 7mks): the manifested release archive, installed by `provenance.py install-runtime` under
+# LLAMA_RUNTIMES_DIR. The binary and every dylib beside it are hashed at launch and on adopt. LLAMA_RUNTIME_ID and
+# LLAMA_RT_DYLIB_COUNT (the regular *.dylib files of the entry; the non-vacuity assert) change together, and with the default
+# id in start-embed-server.sh and start-rerank-server.sh.
+LLAMA_RUNTIME_ID="${LLAMA_RUNTIME_ID:-llama.cpp@b12649-macos-arm64}"
+LLAMA_RT_DYLIB_COUNT=17
+LLAMA_RUNTIMES_DIR="$HOME/.qwen-coprocessor-stack/runtimes"
 # reason-mac serves the pinned snapshot DIRECTORY of mlx-community/Qwen3.6-35B-A3B-4bit, gated like vision-mac (bead tz3z).
 # REASON_MANIFEST_ID, REASON_SNAPSHOT and REASON_FILE_COUNT change together: 4 weight shards + tokenizer.json.
 REASON_MANIFEST_ID="${REASON_MANIFEST_ID:-qwen3.6-35b-a3b-mlx-4bit@38740b84}"
@@ -92,6 +99,7 @@ GATE_REFUSAL_CACHE_S="${QWEN_GATE_REFUSAL_CACHE_S:-60}"   # s a refused launch g
 ADOPT_RETRY_FIRST=60; ADOPT_RETRY_EVERY=300; ADOPT_REGATE_EVERY=3600   # adopt-time gate cadence, as inkling's (INKLING_RETRY_*, INKLING_REGATE_EVERY)
 VISION_MODEL_WARNED=""
 GATED_GGUF=""   # the GGUF path the last embed/rerank gate passed; ensure_http hands it to the start script
+LLAMA_EXE=""    # the llama-server path the last embed/rerank gate passed, likewise
 VISION_DEADLINE=0; REASON_DEADLINE=0; CODER_DEADLINE=0  # epoch when each in-flight load's budget expires (0 = not loading)
 CODER_REFUSED=0; PROV_REASON=""
 CODER_EXCL_REFUSED=0; CODER_BLOCK_WHY=""   # mutual exclusion with inkling-mac: the coder refusal already logged, and why coder-mac blocks inkling-mac
@@ -270,11 +278,92 @@ gguf_prov_ok(){
   prov_check_file "$p" "$3" hash || return 1
   GATED_GGUF="$p"
 }
+# llama_resolve_exe: sets LLAMA_EXE to the llama-server the start scripts will run, resolved as they do: they source
+# $REPO_ROOT/.env (set -a) first, then LLAMA_BIN, else LLAMA_DIR/build/bin/llama-server (a source build), else the installed
+# release archive, whose path provenance.py (runtime-path) names. The default is the only manifested one: a build tree or another
+# path is refused by the check-path below ("not manifested"). A path with a timeout or an .env that does not source refuses too.
+llama_resolve_exe(){
+  local out rc
+  out=$(
+    set -a
+    # shellcheck disable=SC1091
+    if [ -f "$REPO_ROOT/.env" ]; then . "$REPO_ROOT/.env" || exit 1; fi
+    set +a
+    if [ -n "${LLAMA_BIN:-}" ]; then printf '%s' "$LLAMA_BIN"
+    elif [ -n "${LLAMA_DIR:-}" ]; then printf '%s' "$LLAMA_DIR/build/bin/llama-server"
+    else py_bounded "$PROV" runtime-path --manifest "$PROV_MANIFEST" --id "$LLAMA_RUNTIME_ID" --runtimes-dir "$LLAMA_RUNTIMES_DIR" \
+           2>"$LOGDIR/llama-runtime-prov.err"
+    fi
+  ) 2>/dev/null
+  rc=$?
+  if [ "$rc" -eq 124 ]; then inkling_prov_timeout "runtime-path lookup"; return 1; fi
+  if [ "$rc" -ne 0 ] || [ -z "$out" ]; then
+    PROV_REASON="no llama-server path for $LLAMA_RUNTIME_ID: $(tail -n 1 "$LOGDIR/llama-runtime-prov.err" 2>/dev/null) (or $REPO_ROOT/.env does not source cleanly)"
+    return 1
+  fi
+  LLAMA_EXE="$out"
+}
+# llama_runtime_check: the body of llama_prov_ok. llama-server and every *.dylib in its directory (the rpath is @loader_path, and
+# ggml loads its backends from there) must be files of LLAMA_RUNTIME_ID at their manifested sha256. A versioned-dylib symlink
+# must be a bare name that resolves, in the same directory, to a regular *.dylib, which is then checked as itself. A *.so, a
+# dylib the entry does not list, a wrong hash, or a count other than LLAMA_RT_DYLIB_COUNT refuses.
+llama_runtime_check(){
+  local dir f r t hops n=0
+  llama_resolve_exe || return 1
+  [ -f "$LLAMA_EXE" ] || { PROV_REASON="missing $LLAMA_EXE (install it: provenance.py install-runtime --id $LLAMA_RUNTIME_ID)"; return 1; }
+  dir=$(dirname "$LLAMA_EXE")
+  prov_check_file "$LLAMA_EXE" "$LLAMA_RUNTIME_ID" hash || return 1
+  for f in "$dir"/*.dylib "$dir"/*.so; do
+    [ -e "$f" ] || [ -L "$f" ] || continue
+    case "$f" in *.so) PROV_REASON="unexpected $f beside llama-server: a backend library the manifest does not list"; return 1 ;; esac
+    if [ -L "$f" ]; then
+      r="$f"; hops=0
+      while [ -L "$r" ] && [ "$hops" -lt 8 ]; do
+        t=$(readlink "$r")
+        case "$t" in ""|*/*|*[!A-Za-z0-9._-]*) PROV_REASON="$r is a symlink to '$t', not a file name in $dir"; return 1 ;; esac
+        case "$t" in *.dylib) ;; *) PROV_REASON="$r is a symlink to $t, which is not a dylib"; return 1 ;; esac
+        r="$dir/$t"; hops=$((hops+1))
+      done
+      { [ -f "$r" ] && [ ! -L "$r" ]; } || { PROV_REASON="symlink $f does not resolve to a regular file in $dir"; return 1; }
+      continue
+    fi
+    prov_check_file "$f" "$LLAMA_RUNTIME_ID" hash || return 1
+    n=$((n+1))
+  done
+  [ "$n" -eq "$LLAMA_RT_DYLIB_COUNT" ] || { PROV_REASON="$n of $LLAMA_RT_DYLIB_COUNT manifested dylibs present in $dir"; return 1; }
+}
+# llama_prov_ok: sets LLAMA_EXE to the checked path on a pass and clears it on a refusal.
+llama_prov_ok(){
+  PROV_REASON=""; LLAMA_EXE=""
+  llama_runtime_check || { LLAMA_EXE=""; return 1; }
+}
+# llama_exe_adopt_ok <port>: the server listening there is running LLAMA_EXE (the path llama_prov_ok just passed), and that
+# file has not changed since the process started (inkling_stale_ok). Nothing listening passes: adopt_gate has nothing to judge.
+llama_exe_adopt_ok(){
+  local pid cmd argv0
+  pid=$(lsof -tiTCP:"$1" -sTCP:LISTEN 2>/dev/null | head -1)
+  [ -n "$pid" ] || return 0
+  cmd=$(ps -o command= -p "$pid" 2>/dev/null)
+  [ -n "$cmd" ] || { PROV_REASON="cannot read the command line of pid $pid"; return 1; }
+  argv0=${cmd%% *}
+  [ -n "$LLAMA_EXE" ] && [ "$(inkling_realpath "$argv0")" = "$(inkling_realpath "$LLAMA_EXE")" ] \
+    || { PROV_REASON="pid $pid runs $argv0, not the gated $LLAMA_EXE"; return 1; }
+  inkling_stale_ok "$pid" "$LLAMA_EXE"
+}
 embed_prov_ok(){
-  gguf_prov_ok EMBED_FILE bge-m3-Q8_0.gguf "$EMBED_MANIFEST_ID"
+  GATED_GGUF=""
+  llama_prov_ok && gguf_prov_ok EMBED_FILE bge-m3-Q8_0.gguf "$EMBED_MANIFEST_ID"
 }
 rerank_prov_ok(){
-  gguf_prov_ok RERANK_FILE bge-reranker-v2-m3-Q8_0.gguf "$RERANK_MANIFEST_ID"
+  GATED_GGUF=""
+  llama_prov_ok && gguf_prov_ok RERANK_FILE bge-reranker-v2-m3-Q8_0.gguf "$RERANK_MANIFEST_ID"
+}
+# the gates of a server that is already running: the launch gate, and the server must be running the gated llama-server
+embed_adopt_ok(){
+  embed_prov_ok && llama_exe_adopt_ok 8081
+}
+rerank_adopt_ok(){
+  rerank_prov_ok && llama_exe_adopt_ok 8082
 }
 # launch_gate <label> <gate fn> <refused-flag var>: 0 = go ahead (the gate passed, or QWEN_PROVENANCE_ENFORCE=0 bypassed it,
 # logged); 1 = refused, one REFUSING line per streak. The same forms and behaviour as start_coder's gate. A refusal is
@@ -286,7 +375,7 @@ launch_gate(){
   if "$gate"; then printf -v "$refvar" '%s' 0; return 0; fi
   if [ "$PROVENANCE_ENFORCE" = 0 ]; then
     log "PROVENANCE BYPASS (QWEN_PROVENANCE_ENFORCE=0): $PROV_REASON — launching $label anyway"
-    printf -v "$refvar" '%s' 0; GATED_GGUF=""; return 0
+    printf -v "$refvar" '%s' 0; GATED_GGUF=""; LLAMA_EXE=""; return 0
   fi
   [ "${!refvar:-0}" -eq 0 ] && log "REFUSING to launch $label — $PROV_REASON (fix the manifest: /qwen-stack:provenance; or QWEN_PROVENANCE_ENFORCE=0 to bypass, logged)"
   printf -v "$refvar" '%s' 1; printf -v "$retryvar" '%s' $((SECONDS + GATE_REFUSAL_CACHE_S))
@@ -789,13 +878,13 @@ inkling_argv_ok(){
   [ "$hosts" -le 1 ] && { [ "$hosts" -eq 0 ] || [ "$host" = 127.0.0.1 ]; } \
     || { PROV_REASON="--host must be absent or given once as 127.0.0.1 (found $hosts, last ${host:-none})"; return 1; }
 }
-# inkling_stale_ok <pid>: the binary on disk must not have changed after the process started, or the hash
+# inkling_stale_ok <pid> [exe, default INKLING_EXE]: the binary on disk must not have changed after the process started, or the hash
 # vouches for a file the process never loaded. The file's change time (ctime, `stat -f %c`) is used, not its
 # mtime: cp -p and rsync -t restore the mtime of the build, while the ctime is when the inode last changed and
 # cannot be set. The start time is `ps -o lstart=` parsed with date -j -f; a start time or ctime that cannot be
 # read fails closed. Sets PROV_REASON.
 inkling_stale_ok(){
-  local pid="$1" lstart started ctime
+  local pid="$1" exe="${2:-$INKLING_EXE}" lstart started ctime
   # the real column is padded with blanks (and may be followed by a blank line), so: first line, trimmed
   lstart=$(ps -o lstart= -p "$pid" 2>/dev/null | head -n 1 | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
   # date -j -f accepts trailing text, so the shape is checked first: ps -o lstart= is `Sat Nov  9 12:34:56 2026`
@@ -804,9 +893,9 @@ inkling_stale_ok(){
     started=$(date -j -f "%a %b %e %T %Y" "$lstart" +%s 2>/dev/null)
   fi
   case "$started" in ''|*[!0-9]*) PROV_REASON="cannot parse the start time of pid $pid ($lstart)"; return 1 ;; esac
-  ctime=$(stat -f %c "$INKLING_EXE" 2>/dev/null)
-  case "$ctime" in ''|*[!0-9]*) PROV_REASON="cannot read the change time of $INKLING_EXE"; return 1 ;; esac
-  [ "$ctime" -le "$started" ] || { PROV_REASON="$INKLING_EXE is newer than pid $pid (binary changed $ctime, process started $started): the process runs an older image"; return 1; }
+  ctime=$(stat -f %c "$exe" 2>/dev/null)
+  case "$ctime" in ''|*[!0-9]*) PROV_REASON="cannot read the change time of $exe"; return 1 ;; esac
+  [ "$ctime" -le "$started" ] || { PROV_REASON="$exe is newer than pid $pid (binary changed $ctime, process started $started): the process runs an older image"; return 1; }
 }
 # inkling_adopt_gate <pid>: may this running server be tracked? Its command line must be INKLING_EXE
 # (realpath) serving exactly the manifested GGUF on 127.0.0.1:8086 (inkling_argv_ok), the on-disk binary and
@@ -962,12 +1051,12 @@ ensure_http() {
                        printf -v "$failvar" '%s' 0; printf -v "$duevar" '%s' 0; return 0; }
   [ "$(date +%s)" -lt "${!duevar:-0}" ] && return 0   # backing off — no attempt this tick
   # RDR-016 launch gate (bead tz3z). A refusal is not a failed start: no attempt count, no backoff, asked again next tick.
-  GATED_GGUF=""
+  GATED_GGUF=""; LLAMA_EXE=""
   [ -z "$gate" ] || launch_gate "$label" "$gate" "REFUSED_${label//[^A-Za-z0-9]/_}" || return 0
   log "starting $label (:$port) via $(basename "$script")"
-  # The start script resolves its model file itself (after sourcing .env); handing it the path the gate checked lets it
-  # refuse any other. Empty when there was no gate, or the bypass is in force.
-  QWEN_GATED_GGUF="$GATED_GGUF" bash "$script" >> "$LOGDIR/$logf" 2>&1 || true
+  # The start script resolves its model file and llama-server itself (after sourcing .env); handing it the paths the gate checked
+  # lets it refuse any other. Empty when there was no gate, or the bypass is in force.
+  QWEN_GATED_GGUF="$GATED_GGUF" QWEN_GATED_LLAMA_BIN="$LLAMA_EXE" bash "$script" >> "$LOGDIR/$logf" 2>&1 || true
   if uph "$port"; then
     log "$label UP (:$port)"
     printf -v "$failvar" '%s' 0; printf -v "$duevar" '%s' 0
@@ -1020,8 +1109,8 @@ while true; do
     fi
   fi
   inkling_tick
-  adopt_gate embed-local 8081 embed_prov_ok
-  adopt_gate rerank-local 8082 rerank_prov_ok
+  adopt_gate embed-local 8081 embed_adopt_ok
+  adopt_gate rerank-local 8082 rerank_adopt_ok
   ensure_http 8081 embed-local "$REPO_ROOT/scripts/start-embed-server.sh"  embed-mac.log  EMBED_FAILS  EMBED_DUE embed_prov_ok
   ensure_http 8082 rerank-local "$REPO_ROOT/scripts/start-rerank-server.sh" rerank-mac.log RERANK_FAILS RERANK_DUE rerank_prov_ok
   sleep 20

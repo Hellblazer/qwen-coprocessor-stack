@@ -17,14 +17,27 @@ mkdir -p "$LOGS/gpu"
 
 # The Mac keepalive hands over the GGUF path its RDR-016 gate checked. Read before .env is sourced, so .env cannot set it.
 GATED_GGUF="${QWEN_GATED_GGUF:-}"
+GATED_LLAMA_BIN="${QWEN_GATED_LLAMA_BIN:-}"
 
 if [ -f "$ROOT/.env" ]; then
   # shellcheck disable=SC1091
   set -a; . "$ROOT/.env"; set +a
 fi
 
-LLAMA_DIR="${LLAMA_DIR:-$HOME/src/llama.cpp}"
-LLAMA_BIN="$LLAMA_DIR/build/bin/llama-server"
+# llama-server: LLAMA_BIN if set; else LLAMA_DIR/build/bin/llama-server (a source build) if LLAMA_DIR is set; else the
+# manifested release archive that `scripts/ops/provenance/provenance.py install-runtime --id $LLAMA_RUNTIME_ID` installed
+# under ~/.qwen-coprocessor-stack/runtimes (RDR-016, bead 7mks). Only that one passes the keepalive's gate.
+LLAMA_RUNTIME_ID="${LLAMA_RUNTIME_ID:-llama.cpp@b12649-macos-arm64}"
+if [ -z "${LLAMA_BIN:-}" ]; then
+  if [ -n "${LLAMA_DIR:-}" ]; then
+    LLAMA_BIN="$LLAMA_DIR/build/bin/llama-server"
+  else
+    PYTHON="$(command -v /opt/homebrew/bin/python3 2>/dev/null || command -v python3 2>/dev/null || echo python3)"
+    LLAMA_BIN="$("$PYTHON" "$ROOT/scripts/ops/provenance/provenance.py" runtime-path --manifest "${PROV_MANIFEST:-$ROOT/models/MANIFEST.json}" \
+      --id "$LLAMA_RUNTIME_ID" --runtimes-dir "$HOME/.qwen-coprocessor-stack/runtimes")" \
+      || { echo "[!] no llama-server path for $LLAMA_RUNTIME_ID (see the provenance tool's message above)."; exit 1; }
+  fi
+fi
 # Models live outside the repo (keeps the plugin source tree small enough for
 # a directory-source marketplace install). Override MODELS_DIR to relocate;
 # the legacy in-repo $ROOT/models is used as a fallback if a file exists there.
@@ -35,13 +48,24 @@ EMBED_PATH="$MODELS_DIR/$EMBED_FILE"
 EMBED_ALIAS="${EMBED_ALIAS:-bge-m3}"
 EMBED_PORT="${EMBED_PORT:-8081}"
 
+# Refuse to run any llama-server other than the one that was gated (an .env that set LLAMA_BIN or LLAMA_DIR).
+if [ -n "$GATED_LLAMA_BIN" ] && [ "$LLAMA_BIN" != "$GATED_LLAMA_BIN" ]; then
+  echo "[!] the keepalive gated $GATED_LLAMA_BIN but this script would run $LLAMA_BIN; refusing to start."
+  exit 1
+fi
+
 # Refuse to load any file other than the one that was gated (an .env that moved MODELS_DIR or the file name).
 if [ -n "$GATED_GGUF" ] && [ "$EMBED_PATH" != "$GATED_GGUF" ]; then
   echo "[!] the keepalive gated $GATED_GGUF but this script would load $EMBED_PATH; refusing to start."
   exit 1
 fi
 
-[ -x "$LLAMA_BIN" ] || { echo "[!] llama-server not built. Run scripts/setup-mac-host.sh first."; exit 1; }
+[ -x "$LLAMA_BIN" ] || {
+  echo "[!] llama-server not found at $LLAMA_BIN."
+  echo "    Install the manifested runtime: scripts/ops/provenance/provenance.py install-runtime --id $LLAMA_RUNTIME_ID"
+  echo "    (docs/MODEL_PROVENANCE.md). A source build needs LLAMA_DIR set and is not manifested."
+  exit 1
+}
 [ -f "$EMBED_PATH" ] || {
   echo "[!] Embedding model not present at $EMBED_PATH."
   echo "    Get it through the provenance tool (manifest entry bge-m3-gguf-q8_0@2d48f173):"

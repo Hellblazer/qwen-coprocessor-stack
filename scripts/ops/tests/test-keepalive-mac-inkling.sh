@@ -7,7 +7,7 @@
 # inkling-2-mini-gguf@23c938b0 entry) with the real provenance.py.
 # The "binary" is a shell script that writes its argv to a file and exits; the GGUF is a sparse
 # stand-in at the manifested size.
-# Usage: bash scripts/ops/tests/test-keepalive-mac-inkling.sh   (~6 s). KEEPALIVE_MAC=<file>
+# Usage: bash scripts/ops/tests/test-keepalive-mac-inkling.sh   (~45 s). KEEPALIVE_MAC=<file>
 # points it at a mutated copy of the script. Exits non-zero if any case is wrong.
 # Also covers the coder-mac / inkling-mac mutual exclusion (bead mnz4, RDR-017 G2f), both directions.
 set -u

@@ -96,7 +96,7 @@ RDR-017.
 
 ## Tool reference
 
-`provenance.py` has 16 subcommands. Run `provenance.py <command> --help` for
+`provenance.py` has 18 subcommands. Run `provenance.py <command> --help` for
 each one's flags.
 
 | Command | What it does |
@@ -104,6 +104,8 @@ each one's flags.
 | `validate` | Checks `models/MANIFEST.json` against its schema. |
 | `fetch` | Downloads a model from an allowlisted Hugging Face repo, checks every file, and writes the entry. |
 | `add-runtime` | Records a GitHub release runtime zip. Also records an overlay when given the overlay flags. |
+| `install-runtime` | Installs an origin-tier release archive (the Mac llama.cpp build) under `~/.qwen-coprocessor-stack/runtimes/`, after checking the archive and every member against the manifest. |
+| `runtime-path` | Prints where `install-runtime` puts the binary of an entry. |
 | `add-source-build` | Records a runtime built from source in an allowlisted repo, after every build check passes. |
 | `record-reproduction` | Adds a second clean build of the same commit to a source-built entry, when it gives the same binary. |
 | `register` | Records a local, self-quantized file that has no upstream to compare with. |
@@ -333,7 +335,7 @@ or the tool. There is no schedule, to limit cost.
 | The tool | Fails closed at each step. Each refusal names the sanctioned next step. `validate` checks self-built entries against `source_repos`. `add-source-build` runs the same checks before it writes. |
 | The guard hook, `plugins/qwen-stack/hooks/provenance-guard.sh` | Runs before each Bash command. It denies raw downloads, unmarked weight copies, pickle loads and `trust_remote_code`. It asks before `QWEN_PROVENANCE_ENFORCE=0`. It is wired in the plugin and in `.claude/settings.json`. |
 | The box keepalive, `scripts/ops/keepalive-coprocessor.sh` | Calls `provenance.py check-path <model> --host box` before each launch. It refuses unmanifested or unverified paths. It also refuses when the manifest is malformed or `python3` is missing. Only a well-formed empty manifest counts as bootstrap. `write_state()` records the manifest ids. The refusal line starts with `REFUSING to launch coder-box`. |
-| The Mac keepalive, `scripts/ops/keepalive-mac.sh` | Uses `--host mac`. It gates the launch and the adopt of each slot: `vision-mac`, `reason-mac`, `coder-mac`, `embed-local`, `rerank-local`, and `inkling-mac`. The vision, reason and coder shards are checked by name and size. The embed and rerank GGUFs are hashed, and so is the self-built inkling binary, at every spawn. The inkling GGUF is checked for size. |
+| The Mac keepalive, `scripts/ops/keepalive-mac.sh` | Uses `--host mac`. It gates the launch and the adopt of each slot: `vision-mac`, `reason-mac`, `coder-mac`, `embed-local`, `rerank-local`, and `inkling-mac`. The vision, reason and coder shards are checked by name and size. The embed and rerank GGUFs and the `llama-server` binary and dylibs they run are hashed, and so is the self-built inkling binary, at every spawn. The inkling GGUF is checked for size. |
 
 **Escape hatch for unattended use.** The keepalive runs under launchd. An
 environment variable in your shell does not reach it. To skip the check, do one
@@ -366,6 +368,40 @@ then the repo's `models/` folder. It hashes the file with
 `--verify-sha256 --verify-max-mib 1024`. It passes the path it checked to the
 start script in `QWEN_GATED_GGUF`. The script refuses to load any other path.
 
+The llama-server of `embed-local` and `rerank-local` is the manifest entry
+`llama.cpp@b12649-macos-arm64`, the official macOS arm64 release. `install-runtime`
+puts it under `~/.qwen-coprocessor-stack/runtimes/llama.cpp-b12649-macos-arm64/`:
+
+```bash
+python3 scripts/ops/provenance/provenance.py install-runtime --id llama.cpp@b12649-macos-arm64
+python3 scripts/ops/provenance/provenance.py runtime-path --id llama.cpp@b12649-macos-arm64 --runtimes-dir ~/.qwen-coprocessor-stack/runtimes
+```
+
+It reads the archive from `--archive`, else from the download cache that
+`add-runtime` left, else downloads it from the entry's GitHub release. The
+archive's sha256 must equal the entry's `zip:` row, and each member must equal
+its own row, before anything is installed. The tree is built in a staging
+folder and renamed into place. It refuses a member the manifest does not list,
+a manifested file that is missing, a symlink that is not a bare name beside
+itself, any other non-regular file, and an existing install folder that is not
+identical (it never overwrites or deletes one). The versioned-dylib symlinks
+the release carries (`libggml.1.dylib` and the like) are recreated and are not
+hashed on their own.
+
+The keepalive gate hashes `llama-server` and every `*.dylib` in its folder
+(the rpath is `@loader_path`, and ggml loads its backends from there). A symlink
+must be a bare name that resolves in the same folder to a regular dylib. A
+`*.so`, a dylib the entry does not list, or a count other than
+`LLAMA_RT_DYLIB_COUNT` (17, the dylibs of the entry) refuses. The path comes from
+`runtime-path`, unless `.env` sets `LLAMA_BIN` or `LLAMA_DIR`, as the start
+scripts read them. The gate passes the path to the start script in
+`QWEN_GATED_LLAMA_BIN`, and the script refuses another. For a server that is
+already running, the gate also requires that its executable is that path and
+that the file has not changed since the process started. A refusal at adopt is
+an `ALERT`, and the server is left running. `LLAMA_RUNTIME_ID` in the
+keepalive's environment names another entry. A new build changes
+`LLAMA_RUNTIME_ID`, `LLAMA_RT_DYLIB_COUNT` and the default in both start scripts together.
+
 A refused launch gate is remembered for 60 seconds for each slot
 (`QWEN_GATE_REFUSAL_CACHE_S`). A fixed manifest or file is seen within that
 time. The bypass, `QWEN_PROVENANCE_ENFORCE=0`, is never remembered.
@@ -378,11 +414,8 @@ The embed and rerank files are described in
 These gaps remain in the code after the change that registered the four
 models above.
 
-- The Mac llama-server binary that `start-embed-server.sh` and
-  `start-rerank-server.sh` run (built under `~/src/llama.cpp` by default) has no
-  manifest entry. The keepalive does not check it.
 - `check-path` checks name and size, and does not read the file, except where
-  it hashes. It hashes the Mac inkling binary and the two bge GGUFs. It does not
+  it hashes. It hashes the Mac inkling binary, the two bge GGUFs, and the llama.cpp binary and dylibs of `embed-local` and `rerank-local`. It does not
   hash the vision, reason, or coder snapshot shards. `provenance.py verify`
   hashes them when you run it.
 - A running server that fails an adopt gate keeps running. The keepalive logs
