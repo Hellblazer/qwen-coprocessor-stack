@@ -500,6 +500,7 @@ the keepalive refuses the launch. The naming rule therefore lives only in
 covers files up to 512 MiB, including small GGUF files such as an mmproj. `--verify-max-mib`
 raises that cap for one call, up to 1 GiB. This narrows
 the race window between the check and the launch. It does not close the window.
+A file that is renamed over or rewritten after the hash is not caught.
 Only the final path component is checked, so a symlinked directory is followed.
 `check-path --verify-sha256` is not a replacement for `verify`. The Mac keepalive runs it
 on the inkling binary at every spawn (`inkling_prov_ok`), and on the embed and rerank GGUFs
@@ -555,10 +556,11 @@ so a check that needs the network runs last.
 15. GitHub's `/repos/<repo>/commits/<commit>` returns that sha, and the commit is
     reachable from a branch or tag of `<repo>`. The tool then compares the commit with
     the default branch, the other branches and the tags. It reads at most 200
-    refs. Only a 404 counts as "not contained". Any other error, including a rate
+    refs. Each listing reads 100 refs a page, up to 5 pages. Only a 404 counts as "not contained". Any other error, including a rate
     limit or a 5xx after retries, is a refusal that names the status. The whole
     ref check has a 120-second budget, and each request has 30 seconds.
     A commit beyond the 200th ref is refused, and the message says so.
+    The tool checks the ref and does not record it on the entry.
 16. The manifest is read again just before the write. If another writer changed it
     during the lookups, nothing is written.
 
