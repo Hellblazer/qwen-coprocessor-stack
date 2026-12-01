@@ -29,9 +29,10 @@
       "no_tokenize": true
     },
     {
+      "_comment": "`model` must be the pinned snapshot path the keepalive serves: mlx_vlm.server loads whatever model a request names, so the repo id would load refs/main in its place (bead tz3z).",
       "id": "vision-mac",
       "url": "http://localhost:8083/v1",
-      "model": "mlx-community/Qwen2.5-VL-7B-Instruct-4bit",
+      "model": "/Volumes/SanHell/hf-cache/hub/models--mlx-community--Qwen2.5-VL-7B-Instruct-4bit/snapshots/fdcc572e8b05ba9daeaf71be8c9e4267c826ff9b",
       "tier": "remote",
       "capacity": "fast",
       "weight": 1,

@@ -1131,5 +1131,12 @@ expect "the mac plist runs the script from the SanHell checkout" 1 "$(grep -c '<
 expect "the box plist runs the script from the SanHell checkout" 1 "$(grep -c '/Volumes/SanHell/git/qwen-coprocessor-stack/scripts/ops/keepalive-coprocessor.sh' "$here/../com.qwen.coprocessor-keepalive.plist.example")"
 expect "no plist example logs to an external volume" 0 "$(printf '%s\n' "$plists" | while read -r f; do grep -A1 -E 'StandardOutPath|StandardErrorPath' "$f" | grep -c '/Volumes/'; done | paste -sd+ - | bc)"
 
+# --- the vision-mac / embed-local / rerank-local launch gates (bead tz3z) have their own file; CI runs only this one ---------
+if KEEPALIVE_MAC="$ka" "$BASH" "$here/test-keepalive-mac-gates.sh" > "$tmp/gates.out" 2>&1; then
+  echo "ok   test-keepalive-mac-gates.sh ($(grep -c '^ok' "$tmp/gates.out") cases)"
+else
+  grep -v '^ok' "$tmp/gates.out"; echo "FAIL test-keepalive-mac-gates.sh"; fails=$((fails+1))
+fi
+
 finished=1
 [ "$fails" -eq 0 ] && echo "all passed" || { echo "$fails failed"; exit 1; }

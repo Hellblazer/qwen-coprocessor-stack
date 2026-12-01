@@ -82,6 +82,10 @@ DENY_SUFFIXES = {
     ".zip", ".tar", ".tgz", ".7z",
     ".exe", ".dll", ".so", ".dylib", ".sh", ".ps1", ".bat", ".cmd",
 }
+# Origin weight formats that derived_from_files may RECORD (the upstream LFS hash) when the origin ships
+# no loadable format. Recording never downloads or opens the file. fetch refuses the pickle formats outright
+# (DENY_SUFFIXES); .onnx and .onnx_data classify as "unknown", which fetch refuses unless --include names them.
+RECORD_ONLY_ORIGIN_SUFFIXES = {".bin", ".pt", ".pth", ".pkl", ".pickle", ".ckpt", ".h5", ".onnx", ".onnx_data"}
 DENY_MULTI_SUFFIXES = (".tar.gz",)  # checked via endswith, not Path.suffix
 
 BLOCKING_SUBSCAN_STATUSES = {"unsafe", "suspicious", "caution", "malicious", "infected"}
@@ -153,6 +157,9 @@ def sha256_file(path: Path, chunk_size: int = 1 << 20) -> str:
 # larger (a GGUF) stays size-checked only. The cap is on size alone: a GGUF under it (a small mmproj)
 # is hashed too.
 VERIFY_SHA256_MAX_BYTES = 512 << 20
+# `--verify-max-mib N` raises the cap for one call (a GGUF slot opts in); never past this, so the flag cannot turn the
+# per-respawn gate into a hash of anything. 1 GiB reads in about a second from the page cache on the Mac.
+VERIFY_SHA256_CEILING_BYTES = 1 << 30
 
 
 def git_blob_sha1(data: bytes) -> str:
@@ -194,7 +201,7 @@ def _matches_any(path: str, patterns: list[str]) -> bool:
     return any(fnmatch.fnmatch(path, pat) for pat in patterns)
 
 
-def validate_safe_relpath(rfilename: str, dest_dir: Path) -> None:
+def validate_safe_relpath(rfilename: str, dest_dir: Path, resolve: bool = True) -> None:
     """Refuse any candidate filename that could escape dest_dir on join.
 
     HF siblings[].rfilename is attacker-controlled the moment the origin
@@ -204,6 +211,9 @@ def validate_safe_relpath(rfilename: str, dest_dir: Path) -> None:
     silently discards the left side entirely (pathlib join semantics,
     verified live), so an absolute rfilename is exactly as dangerous as a
     '../' one and must be rejected the same way, before any download.
+
+    `resolve=False` keeps the lexical checks only: `adopt --local-dir` reads from an HF cache snapshot whose
+    entries are symlinks into `blobs/`, which a resolved path would call "outside" (nothing is written there).
     """
     if "\x00" in rfilename:
         raise ProvenanceError(f"refusing: NUL byte in filename {rfilename!r}")
@@ -213,6 +223,8 @@ def validate_safe_relpath(rfilename: str, dest_dir: Path) -> None:
         raise ProvenanceError(f"refusing: absolute path in filename {rfilename!r}")
     if ".." in PurePosixPath(rfilename).parts:
         raise ProvenanceError(f"refusing: '..' path segment in filename {rfilename!r}")
+    if not resolve:
+        return
     resolved = (dest_dir / rfilename).resolve()
     if not resolved.is_relative_to(dest_dir.resolve()):
         raise ProvenanceError(f"refusing: filename {rfilename!r} resolves outside the destination directory")
@@ -336,6 +348,9 @@ def _validate(
 
     if "enum" in schema and instance not in schema["enum"]:
         errors.append(f"{path}: value {instance!r} not in enum {schema['enum']}")
+
+    if "const" in schema and not (instance == schema["const"] and type(instance) is type(schema["const"])):
+        errors.append(f"{path}: value {instance!r} is not the constant {schema['const']!r}")
 
     if isinstance(instance, str):
         if "pattern" in schema and not re.search(schema["pattern"], instance):
@@ -979,18 +994,32 @@ def resolve_derived_from_files(hf_base: str, repo: str, sha: str, headers: dict[
     """Metadata-only snapshot of the origin weight files at a pinned sha.
 
     No download: uses the model API's `siblings[].lfs.sha256`, same as
-    `hf-meta`. Restricted to weight-classified files (safetensors/gguf/mmproj)
-    -- the files a quant is actually derived from.
+    `hf-meta`. Weight-classified files (safetensors/gguf/mmproj) are the
+    files a quant is actually derived from. Only when the origin has none
+    (BAAI/bge-m3 ships pickle and ONNX weights), the LFS-backed files in
+    RECORD_ONLY_ORIGIN_SUFFIXES are recorded instead, each marked
+    `load_refused: true`: this records the origin's published hash and never
+    fetches or loads the file.
     """
     meta = fetch_hf_model_meta(hf_base, repo, sha, headers)
     out: list[dict[str, Any]] = []
+    record_only: list[dict[str, Any]] = []
     for s in meta.get("siblings", []):
         path = s["rfilename"]
-        if classify_extension(path) != "weight":
-            continue
         lfs = s.get("lfs") or {}
-        out.append({"path": path, "sha256": lfs.get("sha256"), "size": s.get("size")})
-    return out
+        if classify_extension(path) == "weight":
+            out.append({"path": path, "sha256": lfs.get("sha256"), "size": s.get("size")})
+        elif Path(path).suffix.lower() in RECORD_ONLY_ORIGIN_SUFFIXES and lfs.get("sha256"):
+            record_only.append(
+                {"path": path, "sha256": lfs["sha256"], "size": s.get("size"), "load_refused": True}
+            )
+    if out and record_only:
+        LOG.info(
+            "derived_from_files for %s@%s: %d loadable weight file(s) recorded; %d record-only file(s) skipped "
+            "because loadable ones exist: %s",
+            repo, sha[:12], len(out), len(record_only), ", ".join(f["path"] for f in record_only),
+        )
+    return out or record_only
 
 
 def _derived_from_repo_sha(derived_from: str) -> tuple[str, str] | None:
@@ -3022,6 +3051,50 @@ def cmd_register(args: argparse.Namespace) -> int:
 # --------------------------------------------------------------------------
 
 
+def _adopt_non_lfs_files(
+    meta: dict[str, Any], tree_by_path: dict[str, Any], local_dir: Path, include: list[str]
+) -> list[dict[str, Any]]:
+    """Config and tokenizer files of a snapshot: no upstream sha256 (they are not LFS), only the git blob id.
+
+    A text-classified sibling is recorded only when the file under `local_dir` hashes, as a git blob, to the
+    blobId upstream publishes for it; the record carries the file's own sha256, as `fetch` records for the same
+    files. A file that is absent, unreadable or differs is left out and logged. Code, deny and unknown
+    extensions are never recorded here. `check-path` is not asked about these files by a weights gate; they
+    are there so `verify` covers the whole snapshot.
+    """
+    out: list[dict[str, Any]] = []
+    for s in meta.get("siblings", []):
+        path = s["rfilename"]
+        if s.get("lfs") or not s.get("blobId"):
+            continue
+        if include and not _matches_any(path, include):
+            continue
+        if classify_extension(path) != "text":
+            continue
+        validate_safe_relpath(path, local_dir, resolve=False)
+        local = local_dir / path
+        try:
+            data = local.read_bytes()
+        except OSError as exc:
+            LOG.warning("%s: not recorded; cannot read %s (%s)", path, local, exc.strerror or exc)
+            continue
+        if git_blob_sha1(data).lower() != str(s["blobId"]).lower():
+            LOG.warning(
+                "%s: not recorded; the git blob id of %s is not upstream's %s at this revision", path, local, s["blobId"]
+            )
+            continue
+        out.append(
+            {
+                "path": path,
+                "sha256": hashlib.sha256(data).hexdigest(),
+                "size": len(data),
+                "hf_security": _security_summary((tree_by_path.get(path) or {}).get("securityFileStatus")),
+                "local_path": path,
+            }
+        )
+    return out
+
+
 def cmd_adopt(args: argparse.Namespace) -> int:
     """Record a manifest entry for files that ALREADY exist on a host.
 
@@ -3053,7 +3126,7 @@ def cmd_adopt(args: argparse.Namespace) -> int:
     tree = fetch_hf_tree(args.hf_base, args.repo_id, sha, headers)
     tree_by_path = {e["path"]: e for e in tree}
 
-    listing_map = parse_listing(Path(args.listing).read_text())
+    listing_map = parse_listing(Path(args.listing).read_text(), keep_case=True)
     hash_to_local: dict[str, str] = {}
     for relpath, h in listing_map.items():
         hash_to_local.setdefault(h, relpath)
@@ -3078,6 +3151,9 @@ def cmd_adopt(args: argparse.Namespace) -> int:
                 "local_path": hash_to_local[sib_sha],
             }
         )
+
+    if getattr(args, "local_dir", None) and selected:
+        selected.extend(_adopt_non_lfs_files(meta, tree_by_path, Path(args.local_dir), include))
 
     if not selected:
         raise ProvenanceError(
@@ -3139,8 +3215,12 @@ def cmd_adopt(args: argparse.Namespace) -> int:
 # --------------------------------------------------------------------------
 
 
-def parse_listing(text: str) -> dict[str, str]:
-    """Parse `<sha256>  <relpath>` lines; tolerant of CRLF and `\\` separators."""
+def parse_listing(text: str, keep_case: bool = False) -> dict[str, str]:
+    """Parse `<sha256>  <relpath>` lines; tolerant of CRLF and `\\` separators.
+
+    Keys are lowercased (verify matches case-insensitively) unless `keep_case`, which `adopt` uses so the
+    `local_path` it records is the name on disk.
+    """
     result: dict[str, str] = {}
     for raw_line in text.splitlines():
         line = raw_line.strip("\r\n").strip()
@@ -3153,7 +3233,7 @@ def parse_listing(text: str) -> dict[str, str]:
         relpath = relpath.replace("\\", "/")
         if relpath.startswith("./"):
             relpath = relpath[2:]
-        result[relpath.lower()] = sha.lower()
+        result[relpath if keep_case else relpath.lower()] = sha.lower()
     return result
 
 
@@ -3166,12 +3246,12 @@ def hash_directory(root: Path) -> dict[str, str]:
     return result
 
 
-def _verify_local_sha256(path: str, expected: Any) -> None:
+def _verify_local_sha256(path: str, expected: Any, max_bytes: int = VERIFY_SHA256_MAX_BYTES) -> None:
     """Refuse unless the regular file at `path` hashes to `expected` (`check-path --verify-sha256`).
 
     Never hashes a symlink (it can be re-pointed between this hash and the spawn, so the bytes hashed
     need not be the bytes executed), a non-regular file, a missing file, or one over
-    `VERIFY_SHA256_MAX_BYTES`. The size is read from the opened descriptor and checked before any read;
+    `max_bytes` (default `VERIFY_SHA256_MAX_BYTES`). The size is read from the opened descriptor and checked before any read;
     the read itself is capped too, so a file that grows meanwhile is not hashed past the limit.
 
     This narrows the window and does not close it, and it is not a substitute for `verify`: hashing a descriptor and then exec'ing the path stays racy for a regular file renamed over or rewritten after the hash, and only the final path component is checked, so a symlinked directory is followed.
@@ -3179,7 +3259,7 @@ def _verify_local_sha256(path: str, expected: Any) -> None:
     want = str(expected or "").strip().lower()
     if len(want) != 64 or any(c not in "0123456789abcdef" for c in want):
         raise ProvenanceError(f"refusing --verify-sha256 on {path}: the manifest has no valid sha256 for it")
-    limit_mib = VERIFY_SHA256_MAX_BYTES >> 20
+    limit_mib = max_bytes >> 20
     try:
         pre = os.lstat(path)
     except OSError as exc:
@@ -3202,7 +3282,7 @@ def _verify_local_sha256(path: str, expected: Any) -> None:
         st = os.fstat(fd)
         if (st.st_dev, st.st_ino) != (pre.st_dev, pre.st_ino):
             raise ProvenanceError(f"refusing --verify-sha256 on {path}: it changed between the check and the open (a moment ago it was a different file)")
-        if st.st_size > VERIFY_SHA256_MAX_BYTES:
+        if st.st_size > max_bytes:
             raise ProvenanceError(
                 f"refusing --verify-sha256 on {path}: {st.st_size} bytes exceeds the {limit_mib} MiB limit "
                 "(a larger file is size-checked only, not hashed at spawn)"
@@ -3213,7 +3293,7 @@ def _verify_local_sha256(path: str, expected: Any) -> None:
         raise
     with f:
         try:
-            got = _sha256_stream(f, max_bytes=VERIFY_SHA256_MAX_BYTES)
+            got = _sha256_stream(f, max_bytes=max_bytes)
         except ProvenanceError as exc:
             raise ProvenanceError(f"refusing --verify-sha256 on {path}: {exc}") from exc
     if got != want:
@@ -3301,6 +3381,16 @@ def cmd_check_path(args: argparse.Namespace) -> int:
     sha256, so a basename-and-size match is no longer enough. It is for small runtime binaries: the file
     must exist locally as a regular file (not a symlink) of at most `VERIFY_SHA256_MAX_BYTES`.
     """
+    verify_max_mib = getattr(args, "verify_max_mib", None)
+    verify_max_bytes = VERIFY_SHA256_MAX_BYTES
+    if verify_max_mib is not None:
+        if not getattr(args, "verify_sha256", False):
+            raise ProvenanceError("refusing --verify-max-mib without --verify-sha256: it only sets the hash cap")
+        if verify_max_mib < 1 or (verify_max_mib << 20) > VERIFY_SHA256_CEILING_BYTES:
+            raise ProvenanceError(
+                f"refusing --verify-max-mib {verify_max_mib}: it must be between 1 and {VERIFY_SHA256_CEILING_BYTES >> 20}"
+            )
+        verify_max_bytes = verify_max_mib << 20
     manifest = load_manifest(args.manifest)
     target = args.path.replace("\\", "/")
     target_lower = target.lower()
@@ -3367,7 +3457,7 @@ def cmd_check_path(args: argparse.Namespace) -> int:
 
     matched_entry, matched_file = candidates[0]
     if getattr(args, "verify_sha256", False):
-        _verify_local_sha256(args.path, matched_file.get("sha256"))
+        _verify_local_sha256(args.path, matched_file.get("sha256"), max_bytes=verify_max_bytes)
         _check_served_entry(matched_entry, matched_file)
     if args.print_id:
         print(matched_entry["id"])
@@ -3880,6 +3970,11 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--id")
     sp.add_argument("--notes", default="")
     sp.add_argument("--include", action="append", default=[])
+    sp.add_argument(
+        "--local-dir",
+        help="a snapshot directory on this machine: its config/tokenizer text files whose git blob id equals "
+        "upstream's are recorded too (they have no LFS sha256, so --listing cannot match them)",
+    )
     sp.set_defaults(func=cmd_adopt)
 
     sp = sub.add_parser("verify", parents=[common], help="re-hash local files against the manifest")
@@ -3917,6 +4012,11 @@ def build_parser() -> argparse.ArgumentParser:
         "GGUF under it is hashed too). This narrows the window and is not a substitute for `verify`: a "
         "regular file renamed over or rewritten after the hash is not caught, and only the final path "
         "component is checked, so a symlinked directory is followed.",
+    )
+    sp.add_argument(
+        "--verify-max-mib",
+        type=int,
+        help="with --verify-sha256: hash a file up to this many MiB instead of 512 (at most 1024); for a GGUF slot",
     )
     sp.set_defaults(func=cmd_check_path)
 

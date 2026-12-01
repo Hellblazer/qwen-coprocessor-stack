@@ -14,6 +14,9 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 LOGS="$ROOT/logs"
 mkdir -p "$LOGS/gpu"
 
+# The Mac keepalive hands over the GGUF path its RDR-016 gate checked. Read before .env is sourced, so .env cannot set it.
+GATED_GGUF="${QWEN_GATED_GGUF:-}"
+
 if [ -f "$ROOT/.env" ]; then
   # shellcheck disable=SC1091
   set -a; . "$ROOT/.env"; set +a
@@ -30,6 +33,12 @@ RERANK_PATH="$MODELS_DIR/$RERANK_FILE"
 [ -f "$RERANK_PATH" ] || { [ -f "$ROOT/models/$RERANK_FILE" ] && RERANK_PATH="$ROOT/models/$RERANK_FILE"; }
 RERANK_ALIAS="${RERANK_ALIAS:-bge-reranker-v2-m3}"
 RERANK_PORT="${RERANK_PORT:-8082}"
+
+# Refuse to load any file other than the one that was gated (an .env that moved MODELS_DIR or the file name).
+if [ -n "$GATED_GGUF" ] && [ "$RERANK_PATH" != "$GATED_GGUF" ]; then
+  echo "[!] the keepalive gated $GATED_GGUF but this script would load $RERANK_PATH; refusing to start."
+  exit 1
+fi
 
 [ -x "$LLAMA_BIN" ] || { echo "[!] llama-server not built. Run scripts/setup-mac-host.sh first."; exit 1; }
 [ -f "$RERANK_PATH" ] || {
