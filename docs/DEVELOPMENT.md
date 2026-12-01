@@ -178,7 +178,7 @@ produces numbers that look fine and are wrong.
   sample was a flippy-instance selection artifact, not a real selector win.
 
 Fuller write-ups: [`docs/qwen-coding-agent-eval.md`](qwen-coding-agent-eval.md)
-and [`docs/qwen-coding-agent-eval-postmortem.md`](qwen-coding-agent-eval-postmortem.md).
+and [`docs/history/qwen-coding-agent-eval-postmortem.md`](history/qwen-coding-agent-eval-postmortem.md).
 
 ---
 

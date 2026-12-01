@@ -1,3 +1,5 @@
+> Historical record, written 2026-06-10. It describes the stack as it was then and is not maintained. For current documentation see the [README](../../README.md).
+
 # Optimizing the Qwen coprocessor's coding-agent results — findings
 
 Follow-up to `docs/qwen-coding-agent-eval.md` (the RDR-006 three-arm eval) and its

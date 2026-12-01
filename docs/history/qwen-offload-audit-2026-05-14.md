@@ -1,3 +1,5 @@
+> Historical record, written 2026-05-14. It describes the stack as it was then and is not maintained. For current documentation see the [README](../../README.md).
+
 # Qwen offload — next-candidate audit (post-nexus#623/#626/#776)
 
 > **Status (2026-05-16):** nexus#776 (cited in this audit's title) and
