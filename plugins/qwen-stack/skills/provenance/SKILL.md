@@ -90,6 +90,7 @@ to learn which historical revision published those hashes, then `adopt` at that
 sha: it records the files matched **by sha256, not filename** (`local_path`
 keeps the on-disk name), no download, `verified_on: [box]`. This is how the
 2026-08-15 retro entries (Coder-Next, Qwen3.6, gpt-oss) were made.
+`--local-dir SNAPSHOT_DIR` also records the snapshot's config and tokenizer text files (not LFS, so no listing hash): each is kept only when its git blob id equals upstream's, and recorded with its own sha256.
 
 ### `ship --id <id>` (procedure, not a subcommand — three steps)
 
@@ -109,7 +110,7 @@ files (disk event, move, suspected corruption). `--allow-missing GLOB`
 tolerates a member the host legitimately lacks (a Defender-quarantined DLL) and
 records it on the entry as `missing_on_host`; it never excuses a MISMATCH.
 
-### `check-path PATH --host box [--size N] [--id ID] [--print-id] [--verify-sha256]`
+### `check-path PATH --host box [--size N] [--id ID] [--print-id] [--verify-sha256 [--verify-max-mib N]]`
 
 The cheap gate the keepalive calls per respawn (no hashing): the path must
 match a `status: verified` entry verified on that host, with that byte length.
@@ -120,7 +121,7 @@ closed — pass `--id`. The keepalive pins `CODER_MANIFEST_ID` for exactly this.
 manifest file's `sha256`, so a basename-and-size match no longer vouches for a self-built binary.
 It is refused, with the reason, when PATH does not exist here (a box path), is a symlink (a link can
 be re-pointed between the hash and the spawn; pass the real path), is not a regular file, or is over
-512 MiB (a larger file, such as most GGUFs, is size-checked only; the cap is on size alone, so a GGUF under 512 MiB,
+512 MiB (a larger file is size-checked only unless the call passes `--verify-max-mib N`, at most 1024, as the Mac keepalive does for its two bge GGUFs; the cap is on size alone, so a GGUF under 512 MiB,
 such as a small mmproj, is hashed too). `--print-id` prints only after the hash
 passes. Without the flag nothing about the file is read. This narrows the window and does not close it, and it is not a substitute for `verify`: hashing a descriptor and then exec'ing the path stays racy for a regular file renamed over or rewritten after the hash, and only the final path component is checked, so a symlinked directory is followed.
 
@@ -128,7 +129,7 @@ passes. Without the flag nothing about the file is read. This narrows the window
 
 `list` = the manifest as a table. `drift --all` = re-fetch upstream metadata at
 the pinned revisions (and `derived_from_files`) and compare — what CI runs;
-prints `checked=N skipped=M`. `status --served <path> ...` = `list` plus
+prints `checked=N skipped=M`. `derived_from_files` is lineage metadata: the hashes of the origin's weight files at the pinned revision, which nothing fetches or loads. An entry in it marked `load_refused: true` is an origin pickle or ONNX file recorded only because the origin ships no safetensors or GGUF (`adopt` and `register` record it, never open it; `validate` refuses the field anywhere else, including on a `files[]` entry, and any value but `true`). `status --served <path> ...` = `list` plus
 whether each served path (the `CODER_MODEL`/`LL` values in
 `scripts/ops/keepalive-coprocessor.sh`) passes `check-path` for `box`; anything
 failing is a red flag. `match --repo owner/repo --listing FILE` = for files

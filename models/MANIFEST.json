@@ -7443,13 +7443,167 @@
             "jFrogScan": "unscanned"
           },
           "local_path": "tokenizer.json"
+        },
+        {
+          "path": ".gitattributes",
+          "sha256": "34448b82c17d60fec9b65b1f093c115ddbaadc04beb1b0140b6bfed2e012a930",
+          "size": 1570,
+          "hf_security": {
+            "status": "safe",
+            "avScan": "safe",
+            "protectAiScan": "unscanned",
+            "pickleImportScan": "unscanned",
+            "virusTotalScan": "unscanned",
+            "jFrogScan": "unscanned"
+          },
+          "local_path": ".gitattributes"
+        },
+        {
+          "path": "README.md",
+          "sha256": "35388a167239645fa523c831f8d62d354e5a8ac256f5c25a9b07f1bc70e4ceb0",
+          "size": 671,
+          "hf_security": {
+            "status": "safe",
+            "avScan": "safe",
+            "protectAiScan": "safe",
+            "pickleImportScan": "unscanned",
+            "virusTotalScan": "unscanned",
+            "jFrogScan": "unscanned"
+          },
+          "local_path": "README.md"
+        },
+        {
+          "path": "added_tokens.json",
+          "sha256": "58b54bbe36fc752f79a24a271ef66a0a0830054b4dfad94bde757d851968060b",
+          "size": 605,
+          "hf_security": {
+            "status": "safe",
+            "avScan": "safe",
+            "protectAiScan": "safe",
+            "pickleImportScan": "unscanned",
+            "virusTotalScan": "unscanned",
+            "jFrogScan": "unscanned"
+          },
+          "local_path": "added_tokens.json"
+        },
+        {
+          "path": "chat_template.json",
+          "sha256": "ad60d90252ed0b0705ba14e2d0ad0fec0beac1ea955642b54059b36052d8bc96",
+          "size": 1050,
+          "hf_security": {
+            "status": "safe",
+            "avScan": "safe",
+            "protectAiScan": "safe",
+            "pickleImportScan": "unscanned",
+            "virusTotalScan": "unscanned",
+            "jFrogScan": "unscanned"
+          },
+          "local_path": "chat_template.json"
+        },
+        {
+          "path": "config.json",
+          "sha256": "f14d63e180dbe3692f4be18f7a66ab9a75dce0e4814c1e36cec2ce705b758015",
+          "size": 1660,
+          "hf_security": {
+            "status": "safe",
+            "avScan": "safe",
+            "protectAiScan": "safe",
+            "pickleImportScan": "unscanned",
+            "virusTotalScan": "unscanned",
+            "jFrogScan": "unscanned"
+          },
+          "local_path": "config.json"
+        },
+        {
+          "path": "merges.txt",
+          "sha256": "8831e4f1a044471340f7c0a83d7bd71306a5b867e95fd870f74d0c5308a904d5",
+          "size": 1671853,
+          "hf_security": {
+            "status": "safe",
+            "avScan": "safe",
+            "protectAiScan": "unscanned",
+            "pickleImportScan": "unscanned",
+            "virusTotalScan": "unscanned",
+            "jFrogScan": "unscanned"
+          },
+          "local_path": "merges.txt"
+        },
+        {
+          "path": "model.safetensors.index.json",
+          "sha256": "4bce2d33fff4203033576e2e35dbdd78fec40604879f256045c4204d3441e359",
+          "size": 107528,
+          "hf_security": {
+            "status": "safe",
+            "avScan": "safe",
+            "protectAiScan": "safe",
+            "pickleImportScan": "unscanned",
+            "virusTotalScan": "unscanned",
+            "jFrogScan": "unscanned"
+          },
+          "local_path": "model.safetensors.index.json"
+        },
+        {
+          "path": "preprocessor_config.json",
+          "sha256": "f2058c716eef96ccaed1cc1e2d0c08306b62586d535b28d9d08e691b2fab7ca0",
+          "size": 350,
+          "hf_security": {
+            "status": "safe",
+            "avScan": "safe",
+            "protectAiScan": "safe",
+            "pickleImportScan": "unscanned",
+            "virusTotalScan": "unscanned",
+            "jFrogScan": "unscanned"
+          },
+          "local_path": "preprocessor_config.json"
+        },
+        {
+          "path": "special_tokens_map.json",
+          "sha256": "76862e765266b85aa9459767e33cbaf13970f327a0e88d1c65846c2ddd3a1ecd",
+          "size": 613,
+          "hf_security": {
+            "status": "safe",
+            "avScan": "safe",
+            "protectAiScan": "safe",
+            "pickleImportScan": "unscanned",
+            "virusTotalScan": "unscanned",
+            "jFrogScan": "unscanned"
+          },
+          "local_path": "special_tokens_map.json"
+        },
+        {
+          "path": "tokenizer_config.json",
+          "sha256": "2f58f4bbd7bbce15d683f525954ef3a92cd82f5e06415a9c513859bf8ab72436",
+          "size": 7256,
+          "hf_security": {
+            "status": "safe",
+            "avScan": "safe",
+            "protectAiScan": "safe",
+            "pickleImportScan": "unscanned",
+            "virusTotalScan": "unscanned",
+            "jFrogScan": "unscanned"
+          },
+          "local_path": "tokenizer_config.json"
+        },
+        {
+          "path": "vocab.json",
+          "sha256": "ca10d7e9fb3ed18575dd1e277a2579c16d108e32f27439684afa0e10b1440910",
+          "size": 2776833,
+          "hf_security": {
+            "status": "safe",
+            "avScan": "safe",
+            "protectAiScan": "safe",
+            "pickleImportScan": "unscanned",
+            "virusTotalScan": "unscanned",
+            "jFrogScan": "unscanned"
+          },
+          "local_path": "vocab.json"
         }
       ],
       "verified_on": [
         "mac"
       ],
       "verified_at": "2026-12-01T04:03:32Z",
-      "notes": "adopted from existing files on mac at revision fdcc572e8b05ba9daeaf71be8c9e4267c826ff9b (pinned; may not be current main); Retro 2026-11-30 (bead tz3z): served by vision-mac (mlx_vlm.server :8083) from the Mac HF cache since 2026-06-12, before RDR-016. Weights and tokenizer.json matched by LFS sha256; the small non-LFS config/template files carry no upstream sha256 and are not adopted, as for qwen3-coder-next-mlx-4bit.",
+      "notes": "adopted from existing files on mac at revision fdcc572e8b05ba9daeaf71be8c9e4267c826ff9b (pinned; may not be current main); Retro 2026-11-30 (bead tz3z): served by vision-mac (mlx_vlm.server :8083) from the Mac HF cache since 2026-06-12, before RDR-016. Weights and tokenizer.json matched by LFS sha256; the 11 non-LFS files (config, templates, vocab) have no upstream sha256, so each was recorded after its local git blob sha1 matched upstream's blobId at this revision (adopt --local-dir); the vision-mac gate checks the two shards and tokenizer.json only. Lineage pin Qwen/Qwen2.5-VL-7B-Instruct@cc594898 is the origin revision current on 2026-11-30.",
       "derived_from": "Qwen/Qwen2.5-VL-7B-Instruct@cc594898137f460bfe9f0759e9844b3ce807cfb5",
       "derived_from_files": [
         {
@@ -7507,14 +7661,14 @@
             "virusTotalScan": "safe",
             "jFrogScan": "safe"
           },
-          "local_path": "bge-reranker-v2-m3-q8_0.gguf"
+          "local_path": "bge-reranker-v2-m3-Q8_0.gguf"
         }
       ],
       "verified_on": [
         "mac"
       ],
       "verified_at": "2026-12-01T04:04:12Z",
-      "notes": "adopted from existing files on mac at revision 3093af03b1a635e67b084b1d8c03c5f5e020fd05 (pinned; may not be current main); Retro 2026-11-30 (bead tz3z): in ~/.qwen-coprocessor-stack/models since 2026-05-17, before RDR-016; matched by sha256 against the packager's published file, no download. Served by rerank-local (llama-server :8082).",
+      "notes": "adopted from existing files on mac at revision 3093af03b1a635e67b084b1d8c03c5f5e020fd05 (pinned; may not be current main); Retro 2026-11-30 (bead tz3z): in ~/.qwen-coprocessor-stack/models since 2026-05-17, before RDR-016; matched by sha256 against the packager's published file, no download. Served by rerank-local (llama-server :8082). Lineage pin BAAI/bge-reranker-v2-m3@953dc6f6 is the origin revision current on 2026-11-30.",
       "derived_from": "BAAI/bge-reranker-v2-m3@953dc6f6f85a1b2dbfca4c34a2796e7dde08d41e",
       "derived_from_files": [
         {
@@ -7552,14 +7706,14 @@
             "virusTotalScan": "safe",
             "jFrogScan": "safe"
           },
-          "local_path": "bge-m3-q8_0.gguf"
+          "local_path": "bge-m3-Q8_0.gguf"
         }
       ],
       "verified_on": [
         "mac"
       ],
       "verified_at": "2026-12-01T04:10:05Z",
-      "notes": "adopted from existing files on mac at revision 2d48f1737679ad900d5c26c5aad5410e9c70fdca (pinned; may not be current main); Retro 2026-11-30 (bead tz3z): in ~/.qwen-coprocessor-stack/models since 2026-05-17, before RDR-016; matched by sha256 against the packager's published file, no download. Served by embed-local (llama-server :8081). Origin publishes only pickle/ONNX weights; their hashes are recorded, never fetched.",
+      "notes": "adopted from existing files on mac at revision 2d48f1737679ad900d5c26c5aad5410e9c70fdca (pinned; may not be current main); Retro 2026-11-30 (bead tz3z): in ~/.qwen-coprocessor-stack/models since 2026-05-17, before RDR-016; matched by sha256 against the packager's published file, no download. Served by embed-local (llama-server :8081). Origin publishes only pickle/ONNX weights (onnx/model.onnx_data included); their hashes are recorded, never fetched. Lineage pin BAAI/bge-m3@5617a9f6 is the origin revision current on 2026-11-30.",
       "derived_from": "BAAI/bge-m3@5617a9f61b028005a4858fdac845db406aefb181",
       "derived_from_files": [
         {
@@ -7575,6 +7729,12 @@
           "load_refused": true
         },
         {
+          "path": "onnx/model.onnx_data",
+          "sha256": "1eebfb28493f67bba03ce0ef64bfdc7fc5a3bd9d7493f818bb1d78cd798416b4",
+          "size": 2266820608,
+          "load_refused": true
+        },
+        {
           "path": "pytorch_model.bin",
           "sha256": "b5e0ce3470abf5ef3831aa1bd5553b486803e83251590ab7ff35a117cf6aad38",
           "size": 2271145830,
@@ -7585,6 +7745,400 @@
           "sha256": "45c93804d2142b8f6d7ec6914ae23a1eee9c6a1d27d83d908a20d2afb3595ad9",
           "size": 3516,
           "load_refused": true
+        }
+      ]
+    },
+    {
+      "id": "qwen3.6-35b-a3b-mlx-4bit@38740b84",
+      "kind": "model",
+      "status": "verified",
+      "source": {
+        "host": "huggingface",
+        "repo": "mlx-community/Qwen3.6-35B-A3B-4bit",
+        "revision": "38740b847e4cb78f352aba30aa41c76e08e6eb46",
+        "url": "https://huggingface.co/mlx-community/Qwen3.6-35B-A3B-4bit/resolve/38740b847e4cb78f352aba30aa41c76e08e6eb46/"
+      },
+      "format": "safetensors",
+      "trust_tier": "packager",
+      "quantized_by": null,
+      "remote_code_files": [],
+      "remote_code_present": false,
+      "files": [
+        {
+          "path": "model-00001-of-00004.safetensors",
+          "sha256": "09f3e6ecb0b7af6e6a38bc8169a134c821b0924c2679b2bb8f4426ad38d032b8",
+          "size": 5288196018,
+          "hf_security": {
+            "status": "safe",
+            "avScan": "unscanned",
+            "protectAiScan": "safe",
+            "pickleImportScan": "unscanned",
+            "virusTotalScan": "unscanned",
+            "jFrogScan": "safe"
+          },
+          "local_path": "model-00001-of-00004.safetensors"
+        },
+        {
+          "path": "model-00002-of-00004.safetensors",
+          "sha256": "31dcdb1c49eebdb1505bd14e3cb33f9cf900bd2546b638f2464694ae763a033f",
+          "size": 5368472749,
+          "hf_security": {
+            "status": "safe",
+            "avScan": "unscanned",
+            "protectAiScan": "safe",
+            "pickleImportScan": "unscanned",
+            "virusTotalScan": "unscanned",
+            "jFrogScan": "safe"
+          },
+          "local_path": "model-00002-of-00004.safetensors"
+        },
+        {
+          "path": "model-00003-of-00004.safetensors",
+          "sha256": "3e66de06a1f03dade16a612a368cfce4a4c9caa4efd7d28185454384082cec03",
+          "size": 5368324139,
+          "hf_security": {
+            "status": "safe",
+            "avScan": "unscanned",
+            "protectAiScan": "safe",
+            "pickleImportScan": "unscanned",
+            "virusTotalScan": "unscanned",
+            "jFrogScan": "safe"
+          },
+          "local_path": "model-00003-of-00004.safetensors"
+        },
+        {
+          "path": "model-00004-of-00004.safetensors",
+          "sha256": "a5d0cf03519c26f8b506df6b0ba60526e5c08c8cea22d0c21ce92950e58a5422",
+          "size": 4377211365,
+          "hf_security": {
+            "status": "safe",
+            "avScan": "unscanned",
+            "protectAiScan": "safe",
+            "pickleImportScan": "unscanned",
+            "virusTotalScan": "unscanned",
+            "jFrogScan": "safe"
+          },
+          "local_path": "model-00004-of-00004.safetensors"
+        },
+        {
+          "path": "tokenizer.json",
+          "sha256": "87a7830d63fcf43bf241c3c5242e96e62dd3fdc29224ca26fed8ea333db72de4",
+          "size": 19989343,
+          "hf_security": {
+            "status": "safe",
+            "avScan": "safe",
+            "protectAiScan": "safe",
+            "pickleImportScan": "unscanned",
+            "virusTotalScan": "safe",
+            "jFrogScan": "unscanned"
+          },
+          "local_path": "tokenizer.json"
+        },
+        {
+          "path": ".gitattributes",
+          "sha256": "34448b82c17d60fec9b65b1f093c115ddbaadc04beb1b0140b6bfed2e012a930",
+          "size": 1570,
+          "hf_security": {
+            "status": "safe",
+            "avScan": "safe",
+            "protectAiScan": "unscanned",
+            "pickleImportScan": "unscanned",
+            "virusTotalScan": "unscanned",
+            "jFrogScan": "unscanned"
+          },
+          "local_path": ".gitattributes"
+        },
+        {
+          "path": "README.md",
+          "sha256": "6f43151b34a95ac409d70a5ed81c45611004ea669b46431d30f6183d5d0ed253",
+          "size": 724,
+          "hf_security": {
+            "status": "safe",
+            "avScan": "safe",
+            "protectAiScan": "safe",
+            "pickleImportScan": "unscanned",
+            "virusTotalScan": "unscanned",
+            "jFrogScan": "unscanned"
+          },
+          "local_path": "README.md"
+        },
+        {
+          "path": "chat_template.jinja",
+          "sha256": "e84f32a23fdda27689f868aa4a1a5621f41133e51a48d7f3efcbea2839574259",
+          "size": 7764,
+          "hf_security": {
+            "status": "safe",
+            "avScan": "safe",
+            "protectAiScan": "unscanned",
+            "pickleImportScan": "unscanned",
+            "virusTotalScan": "unscanned",
+            "jFrogScan": "unscanned"
+          },
+          "local_path": "chat_template.jinja"
+        },
+        {
+          "path": "config.json",
+          "sha256": "a822a9e48b0aafbe3144ec37d4fb067e178ed96615ce6e4420b3149893cc5767",
+          "size": 23591,
+          "hf_security": {
+            "status": "safe",
+            "avScan": "safe",
+            "protectAiScan": "safe",
+            "pickleImportScan": "unscanned",
+            "virusTotalScan": "unscanned",
+            "jFrogScan": "unscanned"
+          },
+          "local_path": "config.json"
+        },
+        {
+          "path": "configuration.json",
+          "sha256": "c1b09db419119513247e9b8b912c4b9897106c9b20c6cada7e107d993c5435eb",
+          "size": 58,
+          "hf_security": {
+            "status": "safe",
+            "avScan": "safe",
+            "protectAiScan": "safe",
+            "pickleImportScan": "unscanned",
+            "virusTotalScan": "unscanned",
+            "jFrogScan": "unscanned"
+          },
+          "local_path": "configuration.json"
+        },
+        {
+          "path": "generation_config.json",
+          "sha256": "e70c136c1b78ddc1fb0905bac8e733a4dc448d4f852a5dd75143fffc70be550e",
+          "size": 202,
+          "hf_security": {
+            "status": "safe",
+            "avScan": "safe",
+            "protectAiScan": "safe",
+            "pickleImportScan": "unscanned",
+            "virusTotalScan": "unscanned",
+            "jFrogScan": "unscanned"
+          },
+          "local_path": "generation_config.json"
+        },
+        {
+          "path": "model.safetensors.index.json",
+          "sha256": "0b28df60e33753a14e816d3b31577ae2c93884c58430a4a6de6ae9ea483842ea",
+          "size": 215755,
+          "hf_security": {
+            "status": "safe",
+            "avScan": "safe",
+            "protectAiScan": "safe",
+            "pickleImportScan": "unscanned",
+            "virusTotalScan": "unscanned",
+            "jFrogScan": "unscanned"
+          },
+          "local_path": "model.safetensors.index.json"
+        },
+        {
+          "path": "preprocessor_config.json",
+          "sha256": "27225450ac9c6529872ee1924fcb0962ff5634834f817040f444118116f4e516",
+          "size": 390,
+          "hf_security": {
+            "status": "safe",
+            "avScan": "safe",
+            "protectAiScan": "safe",
+            "pickleImportScan": "unscanned",
+            "virusTotalScan": "unscanned",
+            "jFrogScan": "unscanned"
+          },
+          "local_path": "preprocessor_config.json"
+        },
+        {
+          "path": "processor_config.json",
+          "sha256": "51c5f33646392e0bf1ed3e96be02504da47406c21c6cb86925d8908d1a6c4da7",
+          "size": 1312,
+          "hf_security": {
+            "status": "safe",
+            "avScan": "safe",
+            "protectAiScan": "safe",
+            "pickleImportScan": "unscanned",
+            "virusTotalScan": "unscanned",
+            "jFrogScan": "unscanned"
+          },
+          "local_path": "processor_config.json"
+        },
+        {
+          "path": "tokenizer_config.json",
+          "sha256": "e98f1901ac6f0adff67b1d540bfa0c36ac1a0cf59eb72ed78146ef89aafa1182",
+          "size": 1139,
+          "hf_security": {
+            "status": "safe",
+            "avScan": "safe",
+            "protectAiScan": "safe",
+            "pickleImportScan": "unscanned",
+            "virusTotalScan": "unscanned",
+            "jFrogScan": "unscanned"
+          },
+          "local_path": "tokenizer_config.json"
+        },
+        {
+          "path": "video_preprocessor_config.json",
+          "sha256": "7768af27c1fafa9cc9011c1dc20067e03f8915e03b63504550e11d5066986d13",
+          "size": 385,
+          "hf_security": {
+            "status": "safe",
+            "avScan": "safe",
+            "protectAiScan": "safe",
+            "pickleImportScan": "unscanned",
+            "virusTotalScan": "unscanned",
+            "jFrogScan": "unscanned"
+          },
+          "local_path": "video_preprocessor_config.json"
+        },
+        {
+          "path": "vocab.json",
+          "sha256": "ce99b4cb2983d118806ce0a8b777a35b093e2000a503ebde25853284c9dfa003",
+          "size": 6722759,
+          "hf_security": {
+            "status": "safe",
+            "avScan": "safe",
+            "protectAiScan": "safe",
+            "pickleImportScan": "unscanned",
+            "virusTotalScan": "unscanned",
+            "jFrogScan": "unscanned"
+          },
+          "local_path": "vocab.json"
+        }
+      ],
+      "verified_on": [
+        "mac"
+      ],
+      "verified_at": "2026-12-01T04:28:43Z",
+      "notes": "adopted from existing files on mac at revision 38740b847e4cb78f352aba30aa41c76e08e6eb46 (pinned; may not be current main); Retro 2026-11-30 (bead tz3z): the snapshot reason-mac (mlx_lm.server :8084, off by default since 2026-09-12) loads from the Mac HF cache. Weights and tokenizer.json matched by LFS sha256 against upstream, config files by git blob id; the reason-mac gate checks the four shards and tokenizer.json only. Lineage pin Qwen/Qwen3.6-35B-A3B@345d467b is the origin revision current on 2026-11-30.",
+      "derived_from": "Qwen/Qwen3.6-35B-A3B@345d467b117d1fd5eda9b879a5988de9ae5f47a7",
+      "derived_from_files": [
+        {
+          "path": "model-00001-of-00026.safetensors",
+          "sha256": "adee7bcb930aed22e0677e58d4873b48dadb1ed8001cb5c6a0487286eadb3478",
+          "size": 3996199712
+        },
+        {
+          "path": "model-00002-of-00026.safetensors",
+          "sha256": "88f2dfd2b9e73e4b70be533dbf61bcfa3c9a0003758900fcbc9d9b96f5751d4b",
+          "size": 1284907696
+        },
+        {
+          "path": "model-00003-of-00026.safetensors",
+          "sha256": "8f7d72178d3f4431864978e5bcfa4c6cb1c204bc00590644d90bb19d6d522eeb",
+          "size": 3357898360
+        },
+        {
+          "path": "model-00004-of-00026.safetensors",
+          "sha256": "12d7db38689ba3c8af74b23ef8523eca41e0cd95db870583d0663a3ee8a6bd60",
+          "size": 3370808712
+        },
+        {
+          "path": "model-00005-of-00026.safetensors",
+          "sha256": "a836047305d0f7a7b50f0815d09d5c03ec03d59ec2c763fcdc4bf7e9936bf902",
+          "size": 3357898360
+        },
+        {
+          "path": "model-00006-of-00026.safetensors",
+          "sha256": "c9080d718e9c5f9e337443225aa417d4c24d00ae7995d76ee3f1cc296b557d15",
+          "size": 3959424904
+        },
+        {
+          "path": "model-00007-of-00026.safetensors",
+          "sha256": "e8c05e23131b1dd45a455ec38cfac7db14667358268623c3938d00cf3e959a68",
+          "size": 1096788232
+        },
+        {
+          "path": "model-00008-of-00026.safetensors",
+          "sha256": "4b6a6d495053089f4a80e7cbc82e848fba44e2c0c60122233d8fdff79fa7b296",
+          "size": 3946842008
+        },
+        {
+          "path": "model-00009-of-00026.safetensors",
+          "sha256": "a31a954bb72d1c714e751bf0aabf2ff533f5a509693ebf7dd22ad6e90be46f67",
+          "size": 1096460848
+        },
+        {
+          "path": "model-00010-of-00026.safetensors",
+          "sha256": "246560e66570fe746653b8443e245dc334c9b8b831ea43d2d9f1b7d98623994e",
+          "size": 3946841992
+        },
+        {
+          "path": "model-00011-of-00026.safetensors",
+          "sha256": "7180392817fe3ecb3a27a1da43b7ff22c1a94806bac49975f9f122c3126df675",
+          "size": 1096460752
+        },
+        {
+          "path": "model-00012-of-00026.safetensors",
+          "sha256": "043fb525f6625c2f2acb75e65a9959ee3fa7b6e3fdd2034b5cfe1859b01d3cfb",
+          "size": 3409971080
+        },
+        {
+          "path": "model-00013-of-00026.safetensors",
+          "sha256": "33a20fb20a21379bf43c84a43105f9c0cc35bd50d740b1c302dcbe4b700f5425",
+          "size": 1633331664
+        },
+        {
+          "path": "model-00014-of-00026.safetensors",
+          "sha256": "be823e33c5cb6120ad3769d081f34a2449dc2358041fca7c29d636c1ba19130d",
+          "size": 3422553872
+        },
+        {
+          "path": "model-00015-of-00026.safetensors",
+          "sha256": "a89d547c6f9d0b535ee5ea2f2478f163089539f3f0dd330cb23d278a19d76123",
+          "size": 1633659224
+        },
+        {
+          "path": "model-00016-of-00026.safetensors",
+          "sha256": "69fc3ae0316482288afdcdd0b9eb7d626703ae26f7567e89aa3fc8d1ffd4ff5b",
+          "size": 3946842136
+        },
+        {
+          "path": "model-00017-of-00026.safetensors",
+          "sha256": "e356e3943cf3852b76bb8992e674f3256013e27d54b78e8250514151cdc29637",
+          "size": 1096460608
+        },
+        {
+          "path": "model-00018-of-00026.safetensors",
+          "sha256": "9e5e63fd1cc7d6848330c1fa363dfcb661bbc2ac87e672d0e28b71c9cb7f3c7f",
+          "size": 3946841992
+        },
+        {
+          "path": "model-00019-of-00026.safetensors",
+          "sha256": "708644ad34f1de727bf484f396944d8ec628645d52c183e9a992e65671685e21",
+          "size": 1096460808
+        },
+        {
+          "path": "model-00020-of-00026.safetensors",
+          "sha256": "ca083a1d1aa64f8e8a785998f543a43374f13436dc85d396eee4e72c7a84e1ae",
+          "size": 3409971072
+        },
+        {
+          "path": "model-00021-of-00026.safetensors",
+          "sha256": "ada4ae48f3d48fe01b4c53f2f82bce25e798a9631fd33959c881156fef2ccbce",
+          "size": 1633331744
+        },
+        {
+          "path": "model-00022-of-00026.safetensors",
+          "sha256": "def207fb42d7db31efb512755557763c23233c6e4d4c433027cb5102a7bce2f7",
+          "size": 3370808752
+        },
+        {
+          "path": "model-00023-of-00026.safetensors",
+          "sha256": "864d52ca7768a36f514069222e8de8626264ae124097ba8fcce5b5da2c6e2ed7",
+          "size": 3357898392
+        },
+        {
+          "path": "model-00024-of-00026.safetensors",
+          "sha256": "391acd27420cdce5935ff18152423c70620d19dac3c39a5ef1a81d369f82d737",
+          "size": 3370808752
+        },
+        {
+          "path": "model-00025-of-00026.safetensors",
+          "sha256": "778e7f76602f05042b69ba7f3ec91f1fdffef390540b16074041c258fb81d154",
+          "size": 3832888256
+        },
+        {
+          "path": "model-00026-of-00026.safetensors",
+          "sha256": "1a97404220077ed3d4182e10385b152004cab608377f50cec9f54a6b8d28b613",
+          "size": 2231416848
         }
       ]
     }

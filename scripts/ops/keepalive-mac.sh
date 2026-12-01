@@ -29,7 +29,11 @@ VISION_FILE_COUNT=3
 # embed-local and rerank-local are gated on the GGUF their start script will load (RDR-016, bead tz3z).
 EMBED_MANIFEST_ID="${EMBED_MANIFEST_ID:-bge-m3-gguf-q8_0@2d48f173}"
 RERANK_MANIFEST_ID="${RERANK_MANIFEST_ID:-bge-reranker-v2-m3-gguf-q8_0@3093af03}"
-REASON_MODEL="mlx-community/Qwen3.6-35B-A3B-4bit"
+# reason-mac serves the pinned snapshot DIRECTORY of mlx-community/Qwen3.6-35B-A3B-4bit, gated like vision-mac (bead tz3z).
+# REASON_MANIFEST_ID, REASON_SNAPSHOT and REASON_FILE_COUNT change together: 4 weight shards + tokenizer.json.
+REASON_MANIFEST_ID="${REASON_MANIFEST_ID:-qwen3.6-35b-a3b-mlx-4bit@38740b84}"
+REASON_SNAPSHOT="$HF_HOME/hub/models--mlx-community--Qwen3.6-35B-A3B-4bit/snapshots/38740b847e4cb78f352aba30aa41c76e08e6eb46"
+REASON_FILE_COUNT=5
 REASON_ENABLED="${REASON_ENABLED:-0}"  # 2026-09-12: reason-mac OFF by default to free ~20 GB of unified memory for large-model work (DeepSeek-V4-Flash trial). REASON_ENABLED=1 restores it; also re-add the reason-mac backend to ~/.qwen-coprocessor-stack/config.json.
 REASON_MAX_TOKENS="${REASON_MAX_TOKENS:-4096}"  # generation-length guardrail for reason-mac (mlx_lm.server has no --max-kv-size; --max-tokens bounds generation -> bounds KV growth since operator prompts are small). Override via env.
 MIN_FREE_GB="${MIN_FREE_GB:-6}"   # memory backstop: don't (re)spawn a ~4.5G+ MLX model when reclaimable RAM is below this — defers respawn (logs) instead of thrashing disk under pressure (qwen-coprocessor-stack-25s, spec item 4). Override via env.
@@ -83,7 +87,11 @@ PROV_PY_TIMEOUT="${QWEN_PROV_PY_TIMEOUT:-$PROV_PY_TIMEOUT_DEFAULT}"   # per-$PYT
 PYTHON=$(command -v /opt/homebrew/bin/python3 2>/dev/null || command -v python3 2>/dev/null || echo python3)
 PROVENANCE_ENFORCE=${QWEN_PROVENANCE_ENFORCE:-1}
 VISION_PID=0; REASON_PID=0; CODER_PID=0
-VISION_REFUSED=0   # a refusal already logged for this slot; launch_gate clears it on a pass or a bypass
+VISION_REFUSED=0; REASON_REFUSED=0   # a refusal already logged for this slot; launch_gate clears it on a pass or a bypass
+GATE_REFUSAL_CACHE_S="${QWEN_GATE_REFUSAL_CACHE_S:-60}"   # s a refused launch gate is not asked again: each ask runs bounded python, and under a TCC hang that is up to 20 s per slot per tick
+ADOPT_RETRY_FIRST=60; ADOPT_RETRY_EVERY=300; ADOPT_REGATE_EVERY=3600   # adopt-time gate cadence, as inkling's (INKLING_RETRY_*, INKLING_REGATE_EVERY)
+VISION_MODEL_WARNED=""
+GATED_GGUF=""   # the GGUF path the last embed/rerank gate passed; ensure_http hands it to the start script
 VISION_DEADLINE=0; REASON_DEADLINE=0; CODER_DEADLINE=0  # epoch when each in-flight load's budget expires (0 = not loading)
 CODER_REFUSED=0; PROV_REASON=""
 CODER_EXCL_REFUSED=0; CODER_BLOCK_WHY=""   # mutual exclusion with inkling-mac: the coder refusal already logged, and why coder-mac blocks inkling-mac
@@ -192,15 +200,18 @@ coder_prov_ok(){
   done
   [ "$n" -eq "$CODER_FILE_COUNT" ] || { PROV_REASON="$n of $CODER_FILE_COUNT manifested files present in $CODER_SNAPSHOT"; return 1; }
 }
-# RDR-016 gates for vision-mac, embed-local and rerank-local (bead tz3z), modelled on coder_prov_ok: membership in the
-# slot's manifest entry, verified on host mac, at the manifested byte length (no hashing; `provenance.py verify` hashes).
-# Every interpreter call is bounded by py_bounded, so a TCC-blocked python refuses instead of hanging the loop.
-# prov_check_file <path> <manifest id>: sets PROV_REASON on failure.
+# RDR-016 gates for vision-mac, reason-mac, embed-local and rerank-local (bead tz3z), modelled on coder_prov_ok: membership in
+# the slot's manifest entry, verified on host mac, at the manifested byte length (no hashing for a snapshot's multi-GB shards;
+# `provenance.py verify` hashes those). A GGUF slot is also hashed: check-path --verify-sha256 with a raised cap (a 635 MB file
+# reads in about 0.2 s). Every interpreter call is bounded by py_bounded, so a TCC-blocked python refuses instead of hanging the loop.
+# prov_check_file <path> <manifest id> [hash]: sets PROV_REASON on failure; a third argument "hash" adds --verify-sha256.
 prov_check_file(){
   local f="$1" id="$2" sz rc
+  local -a extra=()
+  [ "${3:-}" = hash ] && extra=(--verify-sha256 --verify-max-mib 1024)
   [ -f "$f" ] || { PROV_REASON="missing $f"; return 1; }
   sz=$(wc -c < "$f" | tr -d ' ')
-  py_bounded "$PROV" check-path "$f" --manifest "$PROV_MANIFEST" --host mac --id "$id" --size "$sz" \
+  py_bounded "$PROV" check-path "$f" --manifest "$PROV_MANIFEST" --host mac --id "$id" --size "$sz" ${extra[@]+"${extra[@]}"} \
     >/dev/null 2>"$LOGDIR/slot-prov.err"
   rc=$?
   [ "$rc" -eq 124 ] && { inkling_prov_timeout "check of $(basename "$f")"; return 1; }
@@ -218,36 +229,119 @@ snapshot_prov_ok(){
   done
   [ "$n" -eq "$want" ] || { PROV_REASON="$n of $want manifested files present in $dir"; return 1; }
 }
-vision_prov_ok(){
-  snapshot_prov_ok "$VISION_SNAPSHOT" "$VISION_MANIFEST_ID" "$VISION_FILE_COUNT"
+# snapshot_refs_ok <snapshot dir>: a request that names the repo id loads the cache's refs/main, not the pinned snapshot, so
+# refs/main must be the pinned sha (the snapshot directory's name). An absent refs/main passes: offline, the repo id then
+# resolves to nothing. mlx_vlm.server and mlx_lm.server load whatever model a request names.
+snapshot_refs_ok(){
+  local dir="$1" sha repo main
+  sha=$(basename "$dir"); repo=$(dirname "$(dirname "$dir")")
+  [ -f "$repo/refs/main" ] || return 0
+  main=$(tr -d ' \n\r' < "$repo/refs/main")
+  [ "$main" = "$sha" ] || { PROV_REASON="refs/main of $(basename "$repo") is ${main:-empty}, not the pinned $sha: a request naming the repo id would load it"; return 1; }
 }
-# gguf_path <file name>: the path start-embed-server.sh / start-rerank-server.sh will load, resolved as they do:
-# $MODELS_DIR (default ~/.qwen-coprocessor-stack/models), else the repo's models/ when the file is only there.
+vision_prov_ok(){
+  snapshot_prov_ok "$VISION_SNAPSHOT" "$VISION_MANIFEST_ID" "$VISION_FILE_COUNT" && snapshot_refs_ok "$VISION_SNAPSHOT"
+}
+reason_prov_ok(){
+  snapshot_prov_ok "$REASON_SNAPSHOT" "$REASON_MANIFEST_ID" "$REASON_FILE_COUNT" && snapshot_refs_ok "$REASON_SNAPSHOT"
+}
+# gguf_path <file variable name> <default file name>: the path start-embed-server.sh / start-rerank-server.sh will load,
+# resolved as they do: they source $REPO_ROOT/.env (set -a) before reading MODELS_DIR and EMBED_FILE / RERANK_FILE, so
+# this does too, in a subshell. Then $MODELS_DIR (default ~/.qwen-coprocessor-stack/models), else the repo's models/ when
+# the file is only there. An .env that does not source cleanly prints nothing and the caller refuses.
 gguf_path(){
-  local p="${MODELS_DIR:-$HOME/.qwen-coprocessor-stack/models}/$1"
-  [ -f "$p" ] || { [ -f "$REPO_ROOT/models/$1" ] && p="$REPO_ROOT/models/$1"; }
-  printf '%s' "$p"
+  (
+    set -a
+    # shellcheck disable=SC1091
+    if [ -f "$REPO_ROOT/.env" ]; then . "$REPO_ROOT/.env" || exit 1; fi
+    set +a
+    name="${!1:-$2}"
+    p="${MODELS_DIR:-$HOME/.qwen-coprocessor-stack/models}/$name"
+    [ -f "$p" ] || { [ -f "$REPO_ROOT/models/$name" ] && p="$REPO_ROOT/models/$name"; }
+    printf '%s' "$p"
+  ) 2>/dev/null
+}
+# gguf_prov_ok <file variable> <default name> <manifest id>: sets GATED_GGUF to the checked path on a pass.
+gguf_prov_ok(){
+  local p
+  PROV_REASON=""; GATED_GGUF=""
+  p=$(gguf_path "$1" "$2")
+  [ -n "$p" ] || { PROV_REASON="cannot resolve the path of $2: $REPO_ROOT/.env does not source cleanly"; return 1; }
+  prov_check_file "$p" "$3" hash || return 1
+  GATED_GGUF="$p"
 }
 embed_prov_ok(){
-  PROV_REASON=""
-  prov_check_file "$(gguf_path "${EMBED_FILE:-bge-m3-Q8_0.gguf}")" "$EMBED_MANIFEST_ID"
+  gguf_prov_ok EMBED_FILE bge-m3-Q8_0.gguf "$EMBED_MANIFEST_ID"
 }
 rerank_prov_ok(){
-  PROV_REASON=""
-  prov_check_file "$(gguf_path "${RERANK_FILE:-bge-reranker-v2-m3-Q8_0.gguf}")" "$RERANK_MANIFEST_ID"
+  gguf_prov_ok RERANK_FILE bge-reranker-v2-m3-Q8_0.gguf "$RERANK_MANIFEST_ID"
 }
 # launch_gate <label> <gate fn> <refused-flag var>: 0 = go ahead (the gate passed, or QWEN_PROVENANCE_ENFORCE=0 bypassed it,
-# logged); 1 = refused, one REFUSING line per streak. The same forms and behaviour as start_coder's gate.
+# logged); 1 = refused, one REFUSING line per streak. The same forms and behaviour as start_coder's gate. A refusal is
+# remembered for GATE_REFUSAL_CACHE_S: within that time the gate is not run again (it runs bounded python per file, up to
+# 20 s each under a TCC hang, and an unfixed manifest or file stays unfixed for minutes). The bypass is never cached.
 launch_gate(){
-  local label="$1" gate="$2" refvar="$3"
+  local label="$1" gate="$2" refvar="$3" retryvar="${3}_RETRY_AT"
+  if [ "$PROVENANCE_ENFORCE" != 0 ] && [ "${!refvar:-0}" -eq 1 ] && [ "$SECONDS" -lt "${!retryvar:-0}" ]; then return 1; fi
   if "$gate"; then printf -v "$refvar" '%s' 0; return 0; fi
   if [ "$PROVENANCE_ENFORCE" = 0 ]; then
     log "PROVENANCE BYPASS (QWEN_PROVENANCE_ENFORCE=0): $PROV_REASON — launching $label anyway"
-    printf -v "$refvar" '%s' 0; return 0
+    printf -v "$refvar" '%s' 0; GATED_GGUF=""; return 0
   fi
   [ "${!refvar:-0}" -eq 0 ] && log "REFUSING to launch $label — $PROV_REASON (fix the manifest: /qwen-stack:provenance; or QWEN_PROVENANCE_ENFORCE=0 to bypass, logged)"
-  printf -v "$refvar" '%s' 1
+  printf -v "$refvar" '%s' 1; printf -v "$retryvar" '%s' $((SECONDS + GATE_REFUSAL_CACHE_S))
   return 1
+}
+# adopt_gate <label> <port> <gate fn>: the gate for a server that is already running (adopted at keepalive start, or
+# started by something else, or by an earlier launch). A refusal NEVER stops the server: it logs
+# `ALERT <label> adopt gate: ...` once per cause (again after ADOPT_REGATE_EVERY), retries after ADOPT_RETRY_FIRST s and
+# then every ADOPT_RETRY_EVERY s. A pass is reused for its listener pid for ADOPT_REGATE_EVERY, a new pid is gated at once.
+# QWEN_PROVENANCE_ENFORCE=0 logs the bypass once and goes on. The same policy as the box keepalive's adopt-time gate.
+adopt_gate(){
+  local label="$1" port="$2" gate="$3" pid v key delay
+  v=${label//[^A-Za-z0-9]/_}
+  pid=$(lsof -tiTCP:"$port" -sTCP:LISTEN 2>/dev/null | head -1)
+  if [ -z "$pid" ]; then printf -v "AG_PID_$v" '%s' 0; printf -v "AG_STATE_$v" '%s' ""; printf -v "AG_STREAK_$v" '%s' 0; return 0; fi
+  local pidv="AG_PID_$v" statev="AG_STATE_$v" atv="AG_AT_$v" retryv="AG_RETRY_$v" streakv="AG_STREAK_$v" alertv="AG_ALERT_$v" alertatv="AG_ALERT_AT_$v"
+  if [ "${!pidv:-0}" = "$pid" ]; then
+    case "${!statev:-}" in
+      pass) [ $((SECONDS - ${!atv:-0})) -lt "$ADOPT_REGATE_EVERY" ] && return 0 ;;
+      refused) [ "$SECONDS" -lt "${!retryv:-0}" ] && return 1 ;;
+    esac
+  else
+    printf -v "$streakv" '%s' 0
+  fi
+  if "$gate"; then
+    [ -n "${!alertv:-}" ] && log "$label adopt gate now passes (pid $pid)"
+    printf -v "$pidv" '%s' "$pid"; printf -v "$statev" '%s' pass; printf -v "$atv" '%s' "$SECONDS"; printf -v "$alertv" '%s' ""
+    return 0
+  fi
+  key=$(printf '%s' "$PROV_REASON" | sed -E 's/[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9:,]+ //g')
+  printf -v "$pidv" '%s' "$pid"
+  if [ "$PROVENANCE_ENFORCE" = 0 ]; then
+    [ "${!alertv:-}" = "$key" ] || log "PROVENANCE BYPASS (QWEN_PROVENANCE_ENFORCE=0): adopted $label not verified — $PROV_REASON"
+    printf -v "$statev" '%s' pass; printf -v "$atv" '%s' "$SECONDS"; printf -v "$alertv" '%s' "$key"
+    return 0
+  fi
+  printf -v "$streakv" '%s' $(( ${!streakv:-0} + 1 ))
+  if [ "${!streakv}" -le 1 ]; then delay=$ADOPT_RETRY_FIRST; else delay=$ADOPT_RETRY_EVERY; fi
+  printf -v "$statev" '%s' refused; printf -v "$retryv" '%s' $((SECONDS + delay))
+  if [ "${!alertv:-}" != "$key" ] || [ $((SECONDS - ${!alertatv:-0})) -ge "$ADOPT_REGATE_EVERY" ]; then
+    log "ALERT $label adopt gate: $PROV_REASON — server pid $pid left running, not stopped; retry in ${delay}s"
+    printf -v "$alertatv" '%s' "$SECONDS"
+  fi
+  printf -v "$alertv" '%s' "$key"
+  return 1
+}
+# vision_model_watch: mlx_vlm.server loads whatever model a request names and /health reports it as loaded_model. A request
+# that names the repo id (the backend's `model` in config.json) replaces the pinned snapshot with refs/main, past the gate.
+# WARN once per model, never stops the server; the line clears when the snapshot is loaded again.
+vision_model_watch(){
+  local m
+  m=$(curl -s --max-time 5 "http://localhost:8083/health" 2>/dev/null | sed -n 's/.*"loaded_model": *"\([^"]*\)".*/\1/p')
+  if [ -z "$m" ] || [ "$m" = "$VISION_SNAPSHOT" ]; then VISION_MODEL_WARNED=""; return 0; fi
+  [ "$VISION_MODEL_WARNED" = "$m" ] || log "WARN vision-mac is serving $m, not the pinned snapshot $VISION_SNAPSHOT: a request named another model (the vision-mac backend's \`model\` in config.json must be the snapshot path); the server is left running"
+  VISION_MODEL_WARNED="$m"
 }
 # coder-mac readiness. mlx_lm.server answers /v1/models within seconds of spawn, while its
 # generation thread is still loading 42 GB; if that load raises, the thread dies and the HTTP
@@ -332,9 +426,11 @@ start_reason() {
   # co-residency we engineered away). mlx_lm.server has no --max-kv-size; capping
   # generation bounds KV growth because operator prompts are small. 64K is far
   # above any real answer; the model's native window is 256K (we don't need it).
-  log "starting reason-mac (:8084, $REASON_MODEL, max-tokens $REASON_MAX_TOKENS)"
+  # Gated before the reap, as vision-mac: a refusal leaves whatever is running alone. Serves the pinned snapshot, offline.
+  launch_gate reason-mac reason_prov_ok REASON_REFUSED || return 0
+  log "starting reason-mac (:8084, $REASON_MANIFEST_ID, max-tokens $REASON_MAX_TOKENS)"
   reap_pat "$REASON_PAT" reason-mac   # same SIGKILL-escalating reap (SIGTERM ignored mid-load)
-  "$VENV/bin/mlx_lm.server" --model "$REASON_MODEL" --host 0.0.0.0 --port 8084 \
+  HF_HUB_OFFLINE=1 "$VENV/bin/mlx_lm.server" --model "$REASON_SNAPSHOT" --host 0.0.0.0 --port 8084 \
     --max-tokens "$REASON_MAX_TOKENS" \
     > "$LOGDIR/reason-mac.log" 2>&1 & REASON_PID=$!
   REASON_DEADLINE=$(( $(date +%s) + LOAD_BUDGET ))   # non-blocking: not gated behind vision's load (hxp)
@@ -413,6 +509,19 @@ py_bounded(){
   rc=$?
   [ "$rc" -eq 142 ] && rc=124
   return "$rc"
+}
+# coder_adopt_ok: coder_prov_ok for a server that is already running, with its interpreter calls bounded as the other gates'
+# are (coder_prov_ok itself runs "$PYTHON" bare, which is fine on the launch path it was written for and not once an hour
+# in the loop). PYTHON names a function for the call; the real interpreter is REAL_PYTHON.
+bounded_python(){
+  local rc
+  PYTHON="$REAL_PYTHON" py_bounded "$@"; rc=$?
+  [ "$rc" -eq 124 ] && echo "python timed out after $(inkling_py_timeout)s — probably blocked by macOS TCC (grant Full Disk Access to Homebrew's Python.app)" >&2
+  return "$rc"
+}
+coder_adopt_ok(){
+  local REAL_PYTHON="$PYTHON" PYTHON=bounded_python
+  coder_prov_ok
 }
 # inkling_prov_timeout: $1 = step name; sets PROV_REASON.
 inkling_prov_timeout(){
@@ -853,9 +962,12 @@ ensure_http() {
                        printf -v "$failvar" '%s' 0; printf -v "$duevar" '%s' 0; return 0; }
   [ "$(date +%s)" -lt "${!duevar:-0}" ] && return 0   # backing off — no attempt this tick
   # RDR-016 launch gate (bead tz3z). A refusal is not a failed start: no attempt count, no backoff, asked again next tick.
+  GATED_GGUF=""
   [ -z "$gate" ] || launch_gate "$label" "$gate" "REFUSED_${label//[^A-Za-z0-9]/_}" || return 0
   log "starting $label (:$port) via $(basename "$script")"
-  bash "$script" >> "$LOGDIR/$logf" 2>&1 || true
+  # The start script resolves its model file itself (after sourcing .env); handing it the path the gate checked lets it
+  # refuse any other. Empty when there was no gate, or the bypass is in force.
+  QWEN_GATED_GGUF="$GATED_GGUF" bash "$script" >> "$LOGDIR/$logf" 2>&1 || true
   if uph "$port"; then
     log "$label UP (:$port)"
     printf -v "$failvar" '%s' 0; printf -v "$duevar" '%s' 0
@@ -889,7 +1001,11 @@ while true; do
   # Non-blocking ensures: neither MLX load gates the other (hxp) — both proceed concurrently,
   # and the deadline gate inside ensure_mlx prevents respawn-while-loading (the leak/thrash).
   # The memory backstop lives inside ensure_mlx (mem_ok before any spawn).
+  # Adopt-time gates (bead tz3z): a server that is already up is gated too, and alerted about, never stopped.
+  adopt_gate vision-mac 8083 vision_prov_ok
+  [ "$REASON_ENABLED" = 1 ] && adopt_gate reason-mac 8084 reason_prov_ok
   ensure_mlx 8083 vision-mac VISION_PID VISION_DEADLINE start_vision
+  vision_model_watch
   [ "$REASON_ENABLED" = 1 ] && ensure_mlx 8084 reason-mac REASON_PID REASON_DEADLINE start_reason
   if [ "$CODER_ENABLED" = 1 ]; then
     if [ -e "$CODER_OFF_FILE" ]; then
@@ -899,10 +1015,13 @@ while true; do
       fi
     else
       guard_single "$CODER_PAT" 8085 coder-mac
+      adopt_gate coder-mac 8085 coder_adopt_ok
       ensure_mlx 8085 coder-mac CODER_PID CODER_DEADLINE start_coder "$CODER_MIN_FREE_GB" coder_up
     fi
   fi
   inkling_tick
+  adopt_gate embed-local 8081 embed_prov_ok
+  adopt_gate rerank-local 8082 rerank_prov_ok
   ensure_http 8081 embed-local "$REPO_ROOT/scripts/start-embed-server.sh"  embed-mac.log  EMBED_FAILS  EMBED_DUE embed_prov_ok
   ensure_http 8082 rerank-local "$REPO_ROOT/scripts/start-rerank-server.sh" rerank-mac.log RERANK_FAILS RERANK_DUE rerank_prov_ok
   sleep 20

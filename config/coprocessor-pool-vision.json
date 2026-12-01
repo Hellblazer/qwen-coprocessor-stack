@@ -16,10 +16,10 @@
       ]
     },
     {
-      "_comment": "Fast vision lane on the Mac (MLX, M4 Max, mlx_vlm server :8083). Qwen2.5-VL-7B-Instruct-4bit. Since the 2026-08-16 promotion no longer the SOLE vision backend — unpinned vision round-robins between this (fast, weaker 7B) and coder-box (slower, stronger 27B); pin opts.backend to choose. vision_only: dedicated vision — kept out of the agentic text/chat pool so coding never routes to a VL model.",
+      "_comment": "Fast vision lane on the Mac (MLX, M4 Max, mlx_vlm server :8083). Qwen2.5-VL-7B-Instruct-4bit. `model` must be the pinned snapshot path the keepalive serves: mlx_vlm.server loads whatever model a request names, so the repo id would load refs/main in its place (bead tz3z). Since the 2026-08-16 promotion no longer the SOLE vision backend — unpinned vision round-robins between this (fast, weaker 7B) and coder-box (slower, stronger 27B); pin opts.backend to choose. vision_only: dedicated vision — kept out of the agentic text/chat pool so coding never routes to a VL model.",
       "id": "vision-mac",
       "url": "http://localhost:8083/v1",
-      "model": "mlx-community/Qwen2.5-VL-7B-Instruct-4bit",
+      "model": "/Volumes/SanHell/hf-cache/hub/models--mlx-community--Qwen2.5-VL-7B-Instruct-4bit/snapshots/fdcc572e8b05ba9daeaf71be8c9e4267c826ff9b",
       "tier": "remote",
       "capacity": "fast",
       "weight": 1,
@@ -29,10 +29,10 @@
       "no_schema": true
     },
     {
-      "_comment": "The 35B on the Mac (MLX, mlx_lm server :8084). Qwen3.6-35B-A3B-4bit (the same model that was on the box, moved). Reasoning/general operator backend via role=general/reasoning. no_agentic: it is a reasoning model, not the coder, so keep it out of the agentic coding pool. no_tokenize: MLX has no /tokenize. NOTE: thinking model — needs generous max_tokens (>=800) or no_think for short answers.",
+      "_comment": "The 35B on the Mac (MLX, mlx_lm server :8084). Qwen3.6-35B-A3B-4bit (the same model that was on the box, moved). `model` is default_model, the pinned snapshot the keepalive preloads (mlx_lm.server loads whatever model a request names; bead tz3z). Reasoning/general operator backend via role=general/reasoning. no_agentic: it is a reasoning model, not the coder, so keep it out of the agentic coding pool. no_tokenize: MLX has no /tokenize. NOTE: thinking model — needs generous max_tokens (>=800) or no_think for short answers.",
       "id": "reason-mac",
       "url": "http://localhost:8084/v1",
-      "model": "mlx-community/Qwen3.6-35B-A3B-4bit",
+      "model": "default_model",
       "tier": "remote",
       "capacity": "fast",
       "weight": 1,

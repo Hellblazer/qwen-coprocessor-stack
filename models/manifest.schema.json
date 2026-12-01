@@ -184,7 +184,7 @@
         "path": { "type": "string", "minLength": 1 },
         "sha256": { "type": ["string", "null"] },
         "size": { "type": ["integer", "null"] },
-        "load_refused": { "type": "boolean" }
+        "load_refused": { "type": "boolean", "const": true }
       }
     },
     "build": {

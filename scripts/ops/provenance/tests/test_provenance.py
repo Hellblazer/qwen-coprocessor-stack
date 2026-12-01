@@ -495,6 +495,41 @@ class ValidateTests(ProvenanceTestCase):
         rc = self.run_main(["validate", "--manifest", manifest_path])
         self.assertEqual(rc, 0)
 
+    def _validate_with(self, **overrides) -> int:
+        manifest_path = self.make_manifest_path()
+        Path(manifest_path).write_text(json.dumps({"schema_version": 1, "artifacts": [self._minimal_artifact(**overrides)]}))
+        return self.run_main(["validate", "--manifest", manifest_path])
+
+    def test_load_refused_true_in_derived_from_files_passes(self) -> None:
+        rc = self._validate_with(
+            derived_from="some/repo@" + "a" * 40,
+            derived_from_files=[{"path": "pytorch_model.bin", "sha256": "b" * 64, "size": 1, "load_refused": True}],
+        )
+        self.assertEqual(rc, 0)
+
+    def test_load_refused_false_in_derived_from_files_rejected(self) -> None:
+        # Kills: a boolean schema. "load_refused": false reads as "this file may be loaded" on a lineage record.
+        rc = self._validate_with(
+            derived_from="some/repo@" + "a" * 40,
+            derived_from_files=[{"path": "pytorch_model.bin", "sha256": "b" * 64, "size": 1, "load_refused": False}],
+        )
+        self.assertEqual(rc, 1)
+
+    def test_load_refused_not_a_bool_rejected(self) -> None:
+        # Kills: a const check that coerces (1 == True in Python).
+        rc = self._validate_with(
+            derived_from="some/repo@" + "a" * 40,
+            derived_from_files=[{"path": "pytorch_model.bin", "sha256": "b" * 64, "size": 1, "load_refused": 1}],
+        )
+        self.assertEqual(rc, 1)
+
+    def test_load_refused_on_a_served_file_rejected(self) -> None:
+        # load_refused belongs to lineage records only: a files[] entry is what check-path vouches for and serves.
+        for value in (True, False):
+            with self.subTest(load_refused=value):
+                rc = self._validate_with(files=[{"path": "f", "sha256": "0" * 64, "size": 1, "load_refused": value}])
+                self.assertEqual(rc, 1)
+
 
 # --------------------------------------------------------------------------
 # fetch: allowlist
@@ -822,6 +857,31 @@ class UnknownExtensionTests(ProvenanceTestCase):
             ]
         )
         self.assertEqual(rc, 1)
+
+    def test_unrequested_onnx_and_onnx_data_refused_by_fetch(self) -> None:
+        # The record-only lineage path never fetches; fetch itself must still refuse the formats it records,
+        # because .onnx/.onnx_data classify as "unknown" and only --include lets them through.
+        files = {"config.json": self.basic_config, "onnx/model.onnx": b"ONNX-" * 20, "onnx/model.onnx_data": b"DATA-" * 20}
+        sha = sha1_commit("repo-onnx-fetch")
+        fetched: list[str] = []
+        register_hf_repo(
+            self.server, "Qwen/repo-onnx-fetch", sha,
+            [sibling_text("config.json", self.basic_config), sibling_weight("onnx/model.onnx", files["onnx/model.onnx"]),
+             sibling_weight("onnx/model.onnx_data", files["onnx/model.onnx_data"])],
+            [tree_entry(p, c) for p, c in files.items()], {},
+        )
+        for path, data in files.items():
+            def _trap(path=path, data=data):
+                fetched.append(path)
+                return Response(200, {}, data)
+            self.server.routes[f"/Qwen/repo-onnx-fetch/resolve/{sha}/{path}"] = _trap
+        manifest_path = self.make_manifest_path()
+        rc = self.run_main(
+            ["fetch", "Qwen/repo-onnx-fetch", "--manifest", manifest_path, "--dest", self.make_dest_dir(), "--hf-base", self.server.base_url]
+        )
+        self.assertEqual(rc, 1)
+        self.assertEqual(fetched, [])
+        self.assertEqual(prov.load_manifest(manifest_path)["artifacts"], [])
 
     def test_unknown_extension_allowed_with_include(self) -> None:
         manifest_path = self.make_manifest_path()
@@ -4350,6 +4410,34 @@ class RecordOnlyLineageTests(ProvenanceTestCase):
         got = self._resolve("repo-mixed", sha)
         self.assertEqual([f["path"] for f in got], ["model.safetensors"])
 
+    def test_onnx_external_data_recorded_with_the_onnx_file(self) -> None:
+        # Kills: a suffix set that stops at .onnx. bge-m3's onnx/model.onnx keeps its weights in model.onnx_data,
+        # so recording the graph and not the data records the small half.
+        files = {"onnx/model.onnx": b"ONNX-" * 50, "onnx/model.onnx_data": b"ONNXDATA-" * 50}
+        sha, fetched = self._register("repo-onnxdata", files)
+        got = {f["path"]: f for f in self._resolve("repo-onnxdata", sha)}
+        self.assertEqual(set(got), set(files))
+        self.assertTrue(all(f["load_refused"] is True for f in got.values()))
+        self.assertEqual(fetched, [])
+
+    def test_skipped_record_only_files_are_logged_when_loadable_ones_exist(self) -> None:
+        # Kills: dropping the pickle half of a mixed repo without a trace. Loadable-over-record-only stays the rule;
+        # the log is what shows a reader that lineage omits them.
+        files = {"model.safetensors": b"ST-" * 50, "pytorch_model.bin": b"PICKLE-" * 50, "onnx/model.onnx": b"ONNX-" * 50}
+        sha, _ = self._register("repo-mixed-log", files)
+        with self.assertLogs(prov.LOG, level="INFO") as logs:
+            got = self._resolve("repo-mixed-log", sha)
+        self.assertEqual([f["path"] for f in got], ["model.safetensors"])
+        text = "\n".join(r.getMessage() for r in logs.records if r.levelno == logging.INFO)
+        self.assertIn("pytorch_model.bin", text)
+        self.assertIn("onnx/model.onnx", text)
+        self.assertIn("record-only", text)
+
+    def test_no_skip_log_when_nothing_was_skipped(self) -> None:
+        sha, _ = self._register("repo-clean-log", {"model.safetensors": b"ST-" * 50})
+        with self.assertNoLogs(prov.LOG, level="INFO") if hasattr(self, "assertNoLogs") else contextlib.nullcontext():
+            self._resolve("repo-clean-log", sha)
+
     def test_non_lfs_record_only_files_ignored(self) -> None:
         files = {"training_args.bin": b"SMALL-" * 5, "config.json": b"{}"}
         sha, _ = self._register("repo-nonlfs", files, lfs=False)
@@ -4431,10 +4519,89 @@ class AdoptTests(ProvenanceTestCase):
         self.assertEqual(len(entry["files"]), 1)
         f = entry["files"][0]
         self.assertEqual(f["path"], "model.safetensors")
-        self.assertEqual(f["local_path"], "d:/models/renamed-on-box.gguf")
+        self.assertEqual(f["local_path"], "D:/models/renamed-on-box.gguf")
         self.assertEqual(entry["status"], "verified")
         self.assertEqual(entry["verified_on"], ["box"])
         self.assertIn("adopted from existing files on box", entry["notes"])
+
+    def _adopt(self, listing_text: str, *extra: str, repo: str = "Qwen/repo-basic", sha: str | None = None, host: str = "mac") -> tuple[int, str]:
+        td = tempfile.TemporaryDirectory()
+        self.addCleanup(td.cleanup)
+        listing_path = Path(td.name) / "listing.txt"
+        listing_path.write_text(listing_text)
+        manifest_path = self.make_manifest_path()
+        rc = self.run_main(
+            [
+                "adopt", repo, "--revision", sha or self.basic_sha, "--listing", str(listing_path),
+                "--host", host, "--manifest", manifest_path, "--hf-base", self.server.base_url, *extra,
+            ]
+        )
+        return rc, manifest_path
+
+    def test_adopt_keeps_the_listing_case_in_local_path(self) -> None:
+        # Kills: lowercasing local_path. On a case-sensitive volume verify/ls of the recorded name would miss the file
+        # (bge-m3 was recorded bge-m3-q8_0.gguf for an on-disk bge-m3-Q8_0.gguf); check-path still folds case.
+        listing = f"{hashlib.sha256(self.basic_weights).hexdigest()}  Models/Renamed-On-Box_Q8_0.gguf\n"
+        rc, manifest_path = self._adopt(listing)
+        self.assertEqual(rc, 0)
+        f = prov.load_manifest(manifest_path)["artifacts"][0]["files"][0]
+        self.assertEqual(f["local_path"], "Models/Renamed-On-Box_Q8_0.gguf")
+        for name in ("Renamed-On-Box_Q8_0.gguf", "renamed-on-box_q8_0.gguf"):
+            self.assertEqual(self.run_main(["check-path", name, "--host", "mac", "--manifest", manifest_path]), 0, name)
+
+    def test_adopt_local_dir_records_non_lfs_files_verified_by_blob_id(self) -> None:
+        # The snapshot's config files are not LFS: upstream publishes no sha256 for them, only the git blob id.
+        # With --local-dir the file is read, its blob id compared with upstream's, and the file recorded with its
+        # own sha256 (what fetch records for the same files).
+        listing = f"{hashlib.sha256(self.basic_weights).hexdigest()}  model.safetensors\n"
+        with tempfile.TemporaryDirectory() as snap:
+            (Path(snap) / "config.json").write_bytes(self.basic_config)
+            rc, manifest_path = self._adopt(listing, "--local-dir", snap)
+        self.assertEqual(rc, 0)
+        entry = prov.load_manifest(manifest_path)["artifacts"][0]
+        got = {f["path"]: f for f in entry["files"]}
+        self.assertEqual(set(got), {"model.safetensors", "config.json"})
+        self.assertEqual(got["config.json"]["sha256"], hashlib.sha256(self.basic_config).hexdigest())
+        self.assertEqual(got["config.json"]["size"], len(self.basic_config))
+        self.assertEqual(got["config.json"]["local_path"], "config.json")
+        self.assertEqual(self.run_main(["validate", "--manifest", manifest_path]), 0)
+        # the weights gate is unchanged: check-path on a weight with --id still passes, size-checked
+        rc = self.run_main(["check-path", "model.safetensors", "--host", "mac", "--id", entry["id"], "--size", str(len(self.basic_weights)), "--manifest", manifest_path])
+        self.assertEqual(rc, 0)
+
+    def test_adopt_local_dir_skips_a_non_lfs_file_whose_blob_id_differs(self) -> None:
+        # Kills: recording a local file that is not upstream's. It is left out and logged; the weights still adopt.
+        listing = f"{hashlib.sha256(self.basic_weights).hexdigest()}  model.safetensors\n"
+        with tempfile.TemporaryDirectory() as snap:
+            (Path(snap) / "config.json").write_bytes(b'{"model_type": "tampered"}')
+            with self.assertLogs(prov.LOG, level="WARNING") as logs:
+                rc, manifest_path = self._adopt(listing, "--local-dir", snap)
+        self.assertEqual(rc, 0)
+        self.assertEqual([f["path"] for f in prov.load_manifest(manifest_path)["artifacts"][0]["files"]], ["model.safetensors"])
+        self.assertTrue(any("config.json" in r.getMessage() and "blob" in r.getMessage() for r in logs.records))
+
+    def test_adopt_local_dir_reads_an_hf_cache_snapshot_of_symlinks(self) -> None:
+        # Kills: the resolved-path guard of fetch applied to a read-only snapshot. The HF cache keeps every snapshot
+        # entry as a symlink into ../../blobs/, which that guard calls "outside the destination".
+        listing = f"{hashlib.sha256(self.basic_weights).hexdigest()}  model.safetensors\n"
+        with tempfile.TemporaryDirectory() as td:
+            blobs = Path(td) / "blobs"
+            snap = Path(td) / "snapshots" / "rev"
+            blobs.mkdir()
+            snap.mkdir(parents=True)
+            (blobs / "abc").write_bytes(self.basic_config)
+            (snap / "config.json").symlink_to("../../blobs/abc")
+            rc, manifest_path = self._adopt(listing, "--local-dir", str(snap))
+        self.assertEqual(rc, 0)
+        self.assertEqual(
+            sorted(f["path"] for f in prov.load_manifest(manifest_path)["artifacts"][0]["files"]), ["config.json", "model.safetensors"]
+        )
+
+    def test_adopt_without_local_dir_records_weights_only(self) -> None:
+        listing = f"{hashlib.sha256(self.basic_weights).hexdigest()}  model.safetensors\n"
+        rc, manifest_path = self._adopt(listing)
+        self.assertEqual(rc, 0)
+        self.assertEqual([f["path"] for f in prov.load_manifest(manifest_path)["artifacts"][0]["files"]], ["model.safetensors"])
 
     def test_adopt_no_matching_hashes_refused(self) -> None:
         listing_text = f"{'f' * 64}  some-file.gguf\n"
@@ -4539,6 +4706,72 @@ class AdoptTests(ProvenanceTestCase):
                 ]
             )
         self.assertEqual(rc, 1)
+
+
+class CheckPathVerifyMaxMibTests(unittest.TestCase):
+    """`check-path --verify-sha256 --verify-max-mib N` raises the hash cap for one call, up to a hard ceiling.
+
+    The default cap (512 MiB) keeps the runtime-binary gate cheap; a GGUF slot opts in per call.
+    """
+
+    DATA = b"G" * (3 << 20)
+
+    def setUp(self) -> None:
+        td = tempfile.TemporaryDirectory()
+        self.addCleanup(td.cleanup)
+        self.tmp = Path(td.name)
+        self.path = self.tmp / "m.gguf"
+        self.path.write_bytes(self.DATA)
+        self.manifest_path = str(self.tmp / "MANIFEST.json")
+        entry = {
+            "id": "gg@1", "kind": "model", "status": "verified",
+            "source": {"host": "huggingface", "repo": "a/b", "revision": "0" * 40},
+            "format": "gguf", "trust_tier": "origin",
+            "files": [{"path": "m.gguf", "sha256": hashlib.sha256(self.DATA).hexdigest(), "size": len(self.DATA)}],
+            "verified_on": ["mac"],
+        }
+        Path(self.manifest_path).write_text(json.dumps({"schema_version": 1, "artifacts": [entry]}))
+        cap = mock.patch.object(prov, "VERIFY_SHA256_MAX_BYTES", 1 << 20)  # a 1 MiB default cap: the 3 MiB file is over it
+        cap.start()
+        self.addCleanup(cap.stop)
+
+    def run_check(self, *extra: str) -> tuple[int, list[str]]:
+        with self.assertLogs(prov.LOG, level="DEBUG") as logs:
+            prov.LOG.debug("sentinel")
+            rc = prov.main(["check-path", str(self.path), "--host", "mac", "--manifest", self.manifest_path, "--verify-sha256", *extra])
+        return rc, [r.getMessage() for r in logs.records if r.levelno >= logging.ERROR]
+
+    def test_default_cap_refuses_the_file(self) -> None:
+        rc, errors = self.run_check()
+        self.assertEqual(rc, 1)
+        self.assertTrue(any("exceeds" in e for e in errors), errors)
+
+    def test_override_lets_the_file_through_and_still_hashes_it(self) -> None:
+        self.assertEqual(self.run_check("--verify-max-mib", "4")[0], 0)
+        self.path.write_bytes(b"H" + self.DATA[1:])  # same size, one byte changed
+        rc, errors = self.run_check("--verify-max-mib", "4")
+        self.assertEqual(rc, 1)
+        self.assertTrue(any("sha256 mismatch" in e for e in errors), errors)
+
+    def test_override_below_the_file_size_still_refuses(self) -> None:
+        rc, errors = self.run_check("--verify-max-mib", "2")
+        self.assertEqual(rc, 1)
+        self.assertTrue(any("exceeds" in e for e in errors), errors)
+
+    def test_override_above_the_ceiling_refused(self) -> None:
+        # Kills: an unbounded override, which would let one flag turn the per-respawn gate into a full hash of anything.
+        for bad in ("0", "-1", str((prov.VERIFY_SHA256_CEILING_BYTES >> 20) + 1)):
+            with self.subTest(value=bad):
+                rc, errors = self.run_check("--verify-max-mib", bad)
+                self.assertEqual(rc, 1)
+                self.assertTrue(any("--verify-max-mib" in e for e in errors), errors)
+
+    def test_override_without_verify_sha256_is_refused(self) -> None:
+        with self.assertLogs(prov.LOG, level="DEBUG") as logs:
+            prov.LOG.debug("sentinel")
+            rc = prov.main(["check-path", str(self.path), "--host", "mac", "--manifest", self.manifest_path, "--verify-max-mib", "4"])
+        self.assertEqual(rc, 1)
+        self.assertTrue(any("--verify-sha256" in r.getMessage() for r in logs.records if r.levelno >= logging.ERROR))
 
 
 # --------------------------------------------------------------------------
