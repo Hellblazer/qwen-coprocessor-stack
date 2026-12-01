@@ -574,7 +574,7 @@ flowchart TD
   CMP -->|no| REF["Refuse. Delete the file."]
   CMP -->|yes| MAN["models/MANIFEST.json entry"]
   MAN --> VER["verify on each host<br/>verify --root (Mac), verify --listing --host box"]
-  VER --> CP["Keepalive runs check-path before each launch<br/>membership and size; the Mac inkling binary is also hashed"]
+  VER --> CP["Keepalives run check-path before each launch and at each adopt<br/>name and size; the Mac inkling binary and the bge GGUFs are also hashed"]
   CP -->|pass| SERVE["Server starts"]
   CP -->|fail| HOLD["Server does not start.<br/>The refusal is logged."]
 ```
@@ -589,12 +589,14 @@ In short:
 3. **Hash check.** The upstream sha256 is compared with the local copy.
 4. **Manifest entry.** The entry records the files, their hashes, and the
    hosts that verified them.
-5. **Check-path at launch.** Before a server starts, the keepalive runs
-   `provenance.py check-path`. A refusal stops the launch.
+5. **Check-path at launch and at adopt.** Before a server starts, the keepalive
+   runs `provenance.py check-path`. A refusal stops the launch. A server that is
+   already running is checked too. A refusal there logs an alert and leaves the
+   server running.
 
 The full runbook is in [Model and runtime provenance](MODEL_PROVENANCE.md). The
-known gaps in the gate are listed in
-[Known gaps in the provenance gate](MODEL_PROVENANCE.md#known-gaps-in-the-provenance-gate).
+gaps that remain in the gate are listed in
+[Gaps in the provenance gate](MODEL_PROVENANCE.md#gaps-in-the-provenance-gate).
 
 ---
 

@@ -67,10 +67,12 @@ never written to the log.
 
 ### 1. Get the model files
 
-The manifest status of these files is described in the
-[known gap](../MODEL_PROVENANCE.md#known-gap-manifest-entries). Acquire and record
-them only through the provenance tool, as described in
-[Add a model](../MODEL_PROVENANCE.md#add-a-model).
+Both files have manifest entries: `bge-m3-gguf-q8_0@2d48f173` and
+`bge-reranker-v2-m3-gguf-q8_0@3093af03`. Acquire and record any other copy only
+through the provenance tool, as described in
+[Add a model](../MODEL_PROVENANCE.md#add-a-model). The Mac keepalive checks the
+file's sha256 before it starts each server. See
+[Mac models with manifest entries](../MODEL_PROVENANCE.md#mac-models-with-manifest-entries).
 
 Do not download these files with a raw download command. The start scripts
 print a download hint when a file is missing. Do not follow the hint. The guard
@@ -85,6 +87,14 @@ scripts use these defaults. Set `EMBED_FILE` or `RERANK_FILE` to use another fil
 | `scripts/start-rerank-server.sh` | `bge-reranker-v2-m3-Q8_0.gguf` (override with `RERANK_FILE`) | 8082 (`RERANK_PORT`) | The same folder |
 
 Set `MODELS_DIR` to use another folder.
+
+When the Mac keepalive starts these servers, it first checks the GGUF file that
+the start script will load. It then passes that path in `QWEN_GATED_GGUF`. The
+start script loads only that path. With `QWEN_PROVENANCE_ENFORCE=0` set, nothing is checked and no path is passed. If `.env`, `MODELS_DIR` or the file name
+resolves to a different path, the script prints
+`the keepalive gated ... but this script would load ...` and exits. A manual run
+does not set `QWEN_GATED_GGUF`, so the script loads the file it resolves and
+no check runs.
 
 ### 2. Start the servers
 

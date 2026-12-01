@@ -29,7 +29,7 @@ flowchart TD
     D --> E["Ship with PROVENANCE_TRANSFER=1 scp"]
     E --> F["Hash the copy on the box. verify --host box"]
     F --> G["Manifest entry shows verified_on mac and box"]
-    G --> H{"Keepalive check-path: in manifest, right size?"}
+    G --> H{"Keepalive check-path: in manifest, right size, right hash where the gate hashes?"}
     H -- no --> R2["REFUSING to launch"]
     H -- yes --> I["Server starts"]
 ```
@@ -69,8 +69,8 @@ are:
 
 | List | Entries | Meaning |
 |---|---|---|
-| `origin` | `Qwen`, `openai`, `zai-org`, `moonshotai`, `deepseek-ai`, `google`, `meta-llama`, `mistralai`, `nvidia`, `prism-ml` | Model authors. Accepted as they are. |
-| `packager` | `unsloth`, `ggml-org`, `bartowski`, `mlx-community`, `lmstudio-community` | Re-encoders. Needs `--allow-packager` and `--derived-from`. |
+| `origin` | `Qwen`, `openai`, `zai-org`, `moonshotai`, `deepseek-ai`, `google`, `meta-llama`, `mistralai`, `nvidia`, `prism-ml`, `BAAI` | Model authors. Accepted as they are. |
+| `packager` | `unsloth`, `ggml-org`, `bartowski`, `mlx-community`, `lmstudio-community`, `gpustack` | Re-encoders. Needs `--allow-packager` and `--derived-from`. |
 | `runtime_repos` | `ggml-org/llama.cpp`, `PrismML-Eng/llama.cpp`, `unslothai/llama.cpp` | GitHub repos that publish runtime zips. |
 | `overlay_repos` | `Hellblazer/qwen-coprocessor-stack` | Repos whose workflow runs may produce an overlay file. |
 | `source_repos` | `Hellblazer/phlegethon` | Repos we may build a runtime from. |
@@ -80,6 +80,17 @@ Other repos are refused. To add an owner, open a pull request that changes
 
 `lmstudio-community` was added as a packager for the Inkling entry. The entry
 `inkling-2-mini-gguf@23c938b0` comes from `lmstudio-community/Inkling-2-Mini-GGUF`.
+
+`BAAI` is an origin: it publishes bge-m3 and bge-reranker-v2-m3. Those
+models ship pickle and ONNX weights, not `.safetensors` or `.gguf`, so the
+tool cannot load them from the origin. When an origin has no loadable weight
+files, the entry's `derived_from_files` records its pickle or ONNX files with
+the published hash and `load_refused: true`. A `load_refused` record is a
+reference only. The tool never fetches or loads that file.
+
+`gpustack` is a packager. It publishes the GGUF builds of bge-m3 and
+bge-reranker-v2-m3 that the embed and rerank slots load.
+
 `Hellblazer/lethe` is not on the list yet. It is planned for the next phase of
 RDR-017.
 
@@ -322,7 +333,7 @@ or the tool. There is no schedule, to limit cost.
 | The tool | Fails closed at each step. Each refusal names the sanctioned next step. `validate` checks self-built entries against `source_repos`. `add-source-build` runs the same checks before it writes. |
 | The guard hook, `plugins/qwen-stack/hooks/provenance-guard.sh` | Runs before each Bash command. It denies raw downloads, unmarked weight copies, pickle loads and `trust_remote_code`. It asks before `QWEN_PROVENANCE_ENFORCE=0`. It is wired in the plugin and in `.claude/settings.json`. |
 | The box keepalive, `scripts/ops/keepalive-coprocessor.sh` | Calls `provenance.py check-path <model> --host box` before each launch. It refuses unmanifested or unverified paths. It also refuses when the manifest is malformed or `python3` is missing. Only a well-formed empty manifest counts as bootstrap. `write_state()` records the manifest ids. The refusal line starts with `REFUSING to launch coder-box`. |
-| The Mac keepalive, `scripts/ops/keepalive-mac.sh` | Uses `--host mac`. The coder checks size with `check-path --size`. The self-built engine binary is hashed at every spawn with `--verify-sha256`. Its GGUF is checked for size. |
+| The Mac keepalive, `scripts/ops/keepalive-mac.sh` | Uses `--host mac`. It gates the launch and the adopt of each slot: `vision-mac`, `reason-mac`, `coder-mac`, `embed-local`, `rerank-local`, and `inkling-mac`. The vision, reason and coder shards are checked by name and size. The embed and rerank GGUFs are hashed, and so is the self-built inkling binary, at every spawn. The inkling GGUF is checked for size. |
 
 **Escape hatch for unattended use.** The keepalive runs under launchd. An
 environment variable in your shell does not reach it. To skip the check, do one
@@ -336,18 +347,47 @@ of these:
 Each skipped launch logs `PROVENANCE BYPASS (QWEN_PROVENANCE_ENFORCE=0)`. Undo
 the setting when the manifest is fixed: `launchctl unsetenv QWEN_PROVENANCE_ENFORCE`.
 
-## Known gaps in the provenance gate
+## Mac models with manifest entries
 
-- The Mac keepalive runs `check-path` for `coder-mac` and `inkling-mac`. It does
-  not run it for `vision-mac`, `embed-local`, or `rerank-local`.
-- Manifest coverage for the embed, rerank, and vision models is described in
-  [Known gap: manifest entries](#known-gap-manifest-entries).
+Four Mac slots have manifest entries. Each slot passes its gate before it
+launches, and again when a server that is already running is adopted. The
+manifest ids are these.
 
-## Known gap: manifest entries
+| Slot | Manifest id | What the gate checks |
+|---|---|---|
+| `vision-mac` | `qwen2.5-vl-7b-instruct-mlx-4bit@fdcc572e` | Every `*.safetensors` file and `tokenizer.json` of the pinned snapshot: name and size. The cache's `refs/main` must name the pinned sha. |
+| `reason-mac` (off by default) | `qwen3.6-35b-a3b-mlx-4bit@38740b84` | The same checks as `vision-mac`. |
+| `embed-local` | `bge-m3-gguf-q8_0@2d48f173` | The GGUF that `start-embed-server.sh` loads: sha256 and size. |
+| `rerank-local` | `bge-reranker-v2-m3-gguf-q8_0@3093af03` | The GGUF that `start-rerank-server.sh` loads: sha256 and size. |
 
-The bge-m3 and bge-reranker-v2-m3 models and the Qwen2.5-VL-7B vision model have no manifest entry yet, and until the registration lands, the servers that use them run without one, which the rule at the top of this page does not allow (tracked as bead `qwen-coprocessor-stack-tz3z`).
+The embed and rerank gate finds the GGUF the way the start script does. It
+reads `.env`, then `MODELS_DIR` (default `~/.qwen-coprocessor-stack/models`),
+then the repo's `models/` folder. It hashes the file with
+`--verify-sha256 --verify-max-mib 1024`. It passes the path it checked to the
+start script in `QWEN_GATED_GGUF`. The script refuses to load any other path.
 
-The start scripts do not download these files. They print a hint when a file is missing. Do not invent a manifest id for them. When the registration lands, add each entry with `provenance.py`, using the runbook above. The embed and rerank files are described in [embed, rerank and tokenize](integrations/embed-rerank-tokenize.md).
+A refused launch gate is remembered for 60 seconds for each slot
+(`QWEN_GATE_REFUSAL_CACHE_S`). A fixed manifest or file is seen within that
+time. The bypass, `QWEN_PROVENANCE_ENFORCE=0`, is never remembered.
+
+The embed and rerank files are described in
+[embed, rerank and tokenize](integrations/embed-rerank-tokenize.md).
+
+## Gaps in the provenance gate
+
+These gaps remain in the code after the change that registered the four
+models above.
+
+- The Mac llama-server binary that `start-embed-server.sh` and
+  `start-rerank-server.sh` run (built under `~/src/llama.cpp` by default) has no
+  manifest entry. The keepalive does not check it.
+- `check-path` checks name and size, and does not read the file, except where
+  it hashes. It hashes the Mac inkling binary and the two bge GGUFs. It does not
+  hash the vision, reason, or coder snapshot shards. `provenance.py verify`
+  hashes them when you run it.
+- A running server that fails an adopt gate keeps running. The keepalive logs
+  an `ALERT` and retries. It never stops the server. The box keepalive works the
+  same way for an adopted server.
 
 ## Self-built runtimes (RDR-017)
 
@@ -424,11 +464,13 @@ the keepalive refuses the launch. The naming rule therefore lives only in
 
 `check-path` checks membership, status and size, by path or basename. With
 `--verify-sha256` it also hashes the local file and compares the hash. That option
-covers files up to 512 MiB, including small GGUF files such as an mmproj. This narrows
+covers files up to 512 MiB, including small GGUF files such as an mmproj. `--verify-max-mib`
+raises that cap for one call, up to 1 GiB. This narrows
 the race window between the check and the launch. It does not close the window.
 Only the final path component is checked, so a symlinked directory is followed.
 `check-path --verify-sha256` is not a replacement for `verify`. The Mac keepalive runs it
-on the inkling binary at every spawn (`inkling_prov_ok`). The box keepalive does not use it.
+on the inkling binary at every spawn (`inkling_prov_ok`), and on the embed and rerank GGUFs
+with `--verify-max-mib 1024` at each launch and adopt. The box keepalive does not use it.
 
 ### `add-source-build`
 

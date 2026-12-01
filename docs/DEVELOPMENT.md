@@ -518,10 +518,10 @@ It holds these slots:
 
 | Slot | Port | Model and runtime | Notes |
 |---|---|---|---|
-| `embed-local` | 8081 | bge-m3, llama.cpp (`start-embed-server.sh`) | No manifest entry yet. See the [known gap](MODEL_PROVENANCE.md#known-gap-manifest-entries). |
-| `rerank-local` | 8082 | bge-reranker-v2-m3, llama.cpp (`start-rerank-server.sh`) | No manifest entry yet. See the [known gap](MODEL_PROVENANCE.md#known-gap-manifest-entries). |
-| `vision-mac` | 8083 | Qwen2.5-VL-7B, MLX (`mlx_vlm`) | The only vision backend. No manifest entry yet. See the [known gap](MODEL_PROVENANCE.md#known-gap-manifest-entries). |
-| `reason-mac` | 8084 | Qwen3.6-35B-A3B, MLX (`mlx_lm`) | Off by default. |
+| `embed-local` | 8081 | bge-m3, llama.cpp (`start-embed-server.sh`) | Manifest `bge-m3-gguf-q8_0@2d48f173`. The GGUF is hashed at launch and at adopt. The start script loads only the path the gate checked (`QWEN_GATED_GGUF`). |
+| `rerank-local` | 8082 | bge-reranker-v2-m3, llama.cpp (`start-rerank-server.sh`) | Manifest `bge-reranker-v2-m3-gguf-q8_0@3093af03`. Checked the same way as `embed-local`. |
+| `vision-mac` | 8083 | Qwen2.5-VL-7B, MLX (`mlx_vlm`) | The only vision backend. Manifest `qwen2.5-vl-7b-instruct-mlx-4bit@fdcc572e`. The server loads the pinned snapshot with `HF_HUB_OFFLINE=1`. The `vision-mac` backend's `model` in `config.json` must be the snapshot path, not the repo id (see [Reload a keepalive](#reload-a-keepalive)). |
+| `reason-mac` | 8084 | Qwen3.6-35B-A3B, MLX (`mlx_lm`) | Off by default. Manifest `qwen3.6-35b-a3b-mlx-4bit@38740b84`. Gated like `vision-mac` when enabled. |
 | `coder-mac` | 8085 | Qwen3-Coder-Next 4-bit, MLX (`mlx_lm`), about 45 GB resident | Pooled with `coder-box`. |
 | `inkling-mac` | 8086 | Inkling 2 Mini Q4_K_M, served by `phlegethon serve-openai` | Off by default. Set `INKLING_ENABLED=1` to enable it. The backend is `pin_only`. It cannot run with `coder-mac` at the same time. The runbook is in [The inkling-mac slot](#the-inkling-mac-slot). |
 
@@ -739,7 +739,7 @@ refusal and alert line. The box keepalive's launch steps are in
 |------|-------|
 | `keepalive-mac.sh` lines (LaunchAgent `com.qwen.mac-keepalive`) | `~/.qwen-coprocessor-stack/logs/mac-keepalive.log`, for both stdout and stderr |
 | Each Mac slot server | `vision-mac.log`, `reason-mac.log`, `embed-mac.log`, `rerank-mac.log`, `coder-mac.log`, and `inkling-mac.log`, in the same folder |
-| Provenance tool errors for coder-mac and inkling-mac | `coder-mac-prov.err` and `inkling-mac-prov.err`, in the same folder |
+| Provenance tool errors | `slot-prov.err` (vision-mac, reason-mac, embed-local and rerank-local), `coder-mac-prov.err`, and `inkling-mac-prov.err`, in the same folder |
 | `keepalive-coprocessor.sh` lines (LaunchAgent `com.qwen.coprocessor-keepalive`) | `~/.qwen-coprocessor-stack/logs/keepalive.log` for stdout, and `keepalive.err` for stderr |
 | The box server | `C:\logs\coder-box.log` on the box. llama-server writes it with `--log-file`. |
 
@@ -767,6 +767,18 @@ job whose log path is on an external volume (see
    `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.qwen.mac-keepalive.plist`
 3. If the load fails with return code 5, wait a few seconds and run step 2 again.
 
+Before you reload, check the `vision-mac` backend in
+`~/.qwen-coprocessor-stack/config.json`. Its `model` must be the pinned snapshot
+path, for example
+`/Volumes/SanHell/hf-cache/hub/models--mlx-community--Qwen2.5-VL-7B-Instruct-4bit/snapshots/fdcc572e8b05ba9daeaf71be8c9e4267c826ff9b`.
+The Mac keepalive sets `HF_HOME` to `/Volumes/SanHell/hf-cache`. The server
+loads whatever model a request names. If the name is the repo id, the server
+loads the cache's `refs/main` instead of the checked snapshot. The keepalive
+logs a `WARN` line when the server reports another model. It does not stop the
+server. The example pool, `config/coprocessor-pool-coder-mac.example.json`, has
+the correct value. When `reason-mac` is enabled, its backend's `default_model`
+must be the pinned snapshot path too.
+
 For the box keepalive, use the label `com.qwen.coprocessor-keepalive`. launchd
 reads the plist environment when the job loads. Change a variable in the plist,
 then reload. A reload restarts every child of the Mac keepalive. A reload of the
@@ -784,9 +796,15 @@ The `—` in these lines is part of the printed text.
 | `REFUSING to launch coder-mac — inkling-mac is serving (a server on :8086)` | A server answers on port 8086, so coder-mac does not start. The two models do not fit in memory together. | Touch `inkling-mac.off`. This stops inkling-mac and frees its memory. coder-mac starts on a later tick. |
 | `REFUSING to launch coder-mac — <reason> (fix the manifest: ...)` | The coder-mac provenance gate refused the launch. The reason is one of the coder-mac reasons below. | Fix the named file or the manifest. Run `provenance.py check-path` on that file. See [Model and runtime provenance](MODEL_PROVENANCE.md). |
 | `PROVENANCE BYPASS (QWEN_PROVENANCE_ENFORCE=0): <reason> — launching coder-mac anyway` | The bypass is set, so the failed gate did not stop the launch. | Fix the reason. Then remove the bypass with `launchctl unsetenv QWEN_PROVENANCE_ENFORCE` and reload. |
+| `REFUSING to launch <label> — <reason> (fix the manifest: ...)`, where `<label>` is `vision-mac`, `reason-mac`, `embed-local` or `rerank-local` | The gate for that slot refused the launch. The slot does not start. The line is logged once for each run of the same refusal. A refusal is remembered for 60 s (`QWEN_GATE_REFUSAL_CACHE_S`), then the gate runs again. | Fix the named file or the manifest. The reasons are listed below. |
+| `PROVENANCE BYPASS (QWEN_PROVENANCE_ENFORCE=0): <reason> — launching <label> anyway`, where `<label>` is one of the four slots above | The bypass is set, so the failed gate did not stop the launch. | As in the coder-mac bypass row. |
+| `ALERT <label> adopt gate: <reason> — server pid <n> left running, not stopped; retry in <n>s`, where `<label>` is `vision-mac`, `reason-mac`, `coder-mac`, `embed-local` or `rerank-local` | A server that was already running on its port failed its gate. The keepalive does not stop the server. The gate runs again after 60 s, then every 300 s. The same alert repeats for the same cause after an hour. | Fix the reason. The line stops when the gate passes. |
+| `<label> adopt gate now passes (pid <n>)`, for the same five labels | The adopt gate passed after a failure. | None. |
+| `PROVENANCE BYPASS (QWEN_PROVENANCE_ENFORCE=0): adopted <label> not verified — <reason>`, for the same five labels | The bypass let an adopted server run without passing its gate. | As in the coder-mac bypass row. |
+| `WARN vision-mac is serving <model>, not the pinned snapshot <path>: a request named another model ...` | A request named a model other than the snapshot. The server loaded that model, and the keepalive does not stop it. The `WARN` line appears once for each model. | Set the `vision-mac` backend's `model` to the snapshot path, as in [Reload a keepalive](#reload-a-keepalive). The line clears after the snapshot is loaded again. |
 | `REFUSING to launch inkling-mac — <reason> (fix the manifest: ...)` | The inkling-mac provenance gate refused the launch. The reason is one of the inkling-mac reasons below. | Fix the named item. For a timeout, see the next row. |
 | `REFUSING to launch inkling-mac — <reason> (QWEN_PROVENANCE_ENFORCE=0 cannot launch what is not there, ...)` | The bypass is set, but the binary or model file is missing, or the keepalive cannot see or stop the server. | Put the file at the expected path, or set `INKLING_BIN` to the install path. |
-| `<step> timed out after 20s — ... Python.app ...` | A Python call in the inkling gate did not finish in time. The time bound is `QWEN_PROV_PY_TIMEOUT`, 20 s by default. macOS privacy (TCC) is the usual cause. | Grant Full Disk Access to Homebrew's Python.app, as in [macOS permissions](#mac-macos-permissions-full-disk-access). The next tick runs the gate again. |
+| `<step> timed out after 20s — ... Python.app ...` | A Python call in a Mac gate did not finish in time. The gate can be any slot's gate, including the inkling gate. The time bound is `QWEN_PROV_PY_TIMEOUT`, 20 s by default. macOS privacy (TCC) is the usual cause. | Grant Full Disk Access to Homebrew's Python.app, as in [macOS permissions](#mac-macos-permissions-full-disk-access). The next tick runs the gate again. |
 | `REFUSING to launch inkling-mac — another phlegethon engine is running (pid <n>)` | Only one phlegethon engine runs at a time, and another one is running. | Find the process with `ps -o command= -p <n>`. Stop it if it is not needed. |
 | `REFUSING to launch inkling-mac — <exe> was killed for not opening the GGUF within <n>s (a macOS TCC block): grant Full Disk Access to that binary ...` | macOS blocked the binary from reading its model file. The keepalive killed the process and waits before it tries again. | Grant Full Disk Access to that binary in System Settings. Then touch and remove `inkling-mac.off` to retry at once. The keepalive also retries after the backoff, or at once under a new install path. |
 | `REFUSING to launch\|adopt\|run inkling-mac — coder-mac is up (<why>); the two do not fit in memory together (RDR-017 G2f). Neither server is stopped` | coder-mac is up, or its slot is enabled and `coder-mac.off` is absent. `<why>` is `its server is running on :8085`, or `its slot is enabled and <path> is absent`. | Touch `coder-mac.off`. Or set `CODER_MAC_ENABLED=0` in the plist and reload. |
@@ -821,6 +839,7 @@ The `—` in these lines is part of the printed text.
 
 The variable parts, with their sources:
 
+- **Mac slot reasons** (`prov_check_file`, `snapshot_prov_ok`, `snapshot_refs_ok`, `gguf_prov_ok`, for `vision-mac`, `reason-mac`, `embed-local` and `rerank-local`): `missing <path>`; `<n> of <N> manifested files present in <dir>`; `<file>: <last line of slot-prov.err>`, which is a provenance tool error; `refs/main of <repo> is <sha or empty>, not the pinned <sha>`, which means a request that names the repo id would load another revision; or `cannot resolve the path of <file>: <repo>/.env does not source cleanly`. Fix the named file, then run `provenance.py check-path` on it.
 - **Mac coder-mac reasons** (`coder_prov_ok`): `missing <path>`, `<n> of <N> manifested files present in <snapshot>`, or `<file>: <last line of coder-mac-prov.err>`, which is a provenance tool error. Fix the named file. Then run the check again.
 - **Mac inkling-mac reasons** (`inkling_prov_ok`, `inkling_resolve_bin`, and the process checks): `no install path for <id>: <last line of inkling-mac-prov.err>`; `<exe> is not under a phlegethon-<hex>/ install directory`; `missing <path>`; `<file>: <last line of inkling-mac-prov.err>`; `<n> of 2 inkling-mac files checked`; or a process or argument check, such as `serves <model>, not <path>`, `--port must be given once as 8086`, `pid <n> runs <name>, not <path>`, or `<exe> is newer than pid <n>`. For a binary problem, check the install path and reinstall the binary through `provenance.py`.
 - **Box probe reasons** (`infer_probe`): `all slots busy`; `timed out after 60 s`, with `with an idle slot` added when a slot is idle; `curl rc <n> (transport)`; `HTTP 503`; `HTTP <code>`; or `200 without content`.
