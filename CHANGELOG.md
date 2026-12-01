@@ -14,8 +14,21 @@ the **Claude Code plugin** at `.claude-plugin/plugin.json`.
 
 ## [Unreleased]
 
+### Changed
+
+- The default `llama-server` of `start-embed-server.sh` and `start-rerank-server.sh` moved from
+  `$HOME/src/llama.cpp/build/bin/llama-server` to the installed, manifested
+  `~/.qwen-coprocessor-stack/runtimes/llama.cpp-b12649-macos-arm64/`. Run
+  `provenance.py install-runtime --id llama.cpp@b12649-macos-arm64` first, then pull, then reload the Mac
+  keepalive promptly. `LLAMA_BIN` and `LLAMA_DIR` still override, and the keepalive refuses them (bead 7mks).
+
 ### Added
 
+- `provenance.py install-runtime` and `runtime-path`: install an origin-tier release archive (the macOS llama.cpp
+  build) under `~/.qwen-coprocessor-stack/runtimes/`, after the archive and every member match the manifest, and print
+  where the binary goes. The Mac keepalive now gates the `llama-server` of `embed-local` and `rerank-local`
+  (binary and dylibs hashed at launch and adopt; an adopted server must run the gated binary) and the start scripts
+  run the manifested `llama.cpp@b12649-macos-arm64` by default (bead 7mks).
 - `provenance.py check-path --verify-sha256`: hashes the local file at PATH and compares it with the
   manifest's sha256. Refuses a missing file, a symlink, a non-regular file and anything over 512 MiB.
   Without the flag `check-path` is unchanged (RDR-017 P2, gj36.3.6).

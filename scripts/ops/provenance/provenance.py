@@ -9,7 +9,7 @@ security-scan gating, content-hash verification, and a committed manifest
 (`models/MANIFEST.json`) that records what was fetched from where and
 whether it has been verified on each serving host.
 
-Subcommands: validate, fetch, add-runtime, add-source-build, verify, import-listing, list,
+Subcommands: validate, fetch, add-runtime, install-runtime, runtime-path, add-source-build, verify, import-listing, list,
 hf-meta, drift. Run `provenance.py <command> --help` for details.
 
 Every failure path here is fail-closed: refusal always states the sanctioned
@@ -3367,6 +3367,237 @@ def cmd_install_path(args: argparse.Namespace) -> int:
     return 0
 
 
+# --------------------------------------------------------------------------
+# install-runtime / runtime-path: a prebuilt release archive (bead 7mks)
+# --------------------------------------------------------------------------
+#
+# `add-runtime` records a GitHub release archive: the archive's own sha256 (the `zip:<asset>` row) and a sha256 per
+# member. `install-runtime` is the other half: it puts that archive on disk, checking every byte against those rows
+# first, so a binary that runs is a binary the manifest vouches for. Self-built entries have their own install step
+# (`install-path`, `phlegethon-<binsha12>/`); this one is for the origin-tier archive the macOS embed and rerank
+# servers run (llama.cpp@<build>-macos-arm64).
+
+_ARCHIVE_ENTRY_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._@-]*$")
+ARCHIVE_RUNTIME_BINARY = "llama-server"
+
+
+def _archive_runtime_entry(manifest: dict[str, Any], entry_id: str) -> dict[str, Any]:
+    """The manifest entry `entry_id`, if it is a verified, origin-tier release archive this tool can install."""
+    entry = next((a for a in manifest.get("artifacts", []) if a.get("id") == entry_id), None)
+    if entry is None:
+        raise ProvenanceError(f"refusing: no manifest entry with id {entry_id!r}. Sanctioned next step: pass the id of a runtime entry.")
+    if not _ARCHIVE_ENTRY_ID_RE.fullmatch(entry_id):
+        raise ProvenanceError(f"refusing: entry id {entry_id!r} cannot name an install directory (letters, digits, . _ - @ only)")
+    if entry.get("kind") != "runtime" or entry.get("trust_tier") != "origin" or entry.get("format") != "zip":
+        raise ProvenanceError(
+            f"refusing: entry {entry_id!r} is not an origin-tier runtime release archive "
+            f"(kind {entry.get('kind')!r}, trust_tier {entry.get('trust_tier')!r}, format {entry.get('format')!r}). "
+            "Sanctioned next step: self-built runtimes use install-path; record a release with add-runtime."
+        )
+    if entry.get("status") != "verified":
+        raise ProvenanceError(f"refusing: entry {entry_id!r} has status {entry.get('status')!r}, not verified")
+    return entry
+
+
+def archive_install_dir_name(entry: dict[str, Any]) -> str:
+    """`llama.cpp@b12649-macos-arm64` installs under `llama.cpp-b12649-macos-arm64/`."""
+    return str(entry["id"]).replace("@", "-")
+
+
+def _archive_rows(entry: dict[str, Any]) -> tuple[dict[str, Any], dict[str, dict[str, Any]]]:
+    """(the `zip:` row of the archive itself, the member rows by path)."""
+    archive_rows = [f for f in entry.get("files", []) if str(f.get("path", "")).startswith("zip:")]
+    if len(archive_rows) != 1:
+        raise ProvenanceError(f"refusing: entry {entry.get('id')!r} must have exactly one zip: row, found {len(archive_rows)}")
+    members = {f["path"]: f for f in entry.get("files", []) if not str(f.get("path", "")).startswith("zip:")}
+    return archive_rows[0], members
+
+
+def archive_binary_relpath(entry: dict[str, Any], binary: str = ARCHIVE_RUNTIME_BINARY) -> str:
+    """The member of the entry whose file name is `binary`; exactly one."""
+    _, members = _archive_rows(entry)
+    hits = sorted(p for p in members if PurePosixPath(p).name == binary)
+    if len(hits) != 1:
+        raise ProvenanceError(f"refusing: entry {entry.get('id')!r} has {len(hits)} members named {binary!r}, need exactly one")
+    validate_safe_relpath(hits[0], Path("/"), resolve=False)
+    return hits[0]
+
+
+def cmd_runtime_path(args: argparse.Namespace) -> int:
+    """Print where `install-runtime` puts an entry's binary: `<runtimes dir>/<id with @ as ->/<member path>`.
+
+    The one implementation of the formula, for the keepalive and the start scripts. It reads the entry and prints;
+    it does not check that the file is there or valid (`check-path --verify-sha256` does that).
+    """
+    entry = _archive_runtime_entry(load_manifest(args.manifest), args.id)
+    rel = f"{archive_install_dir_name(entry)}/{archive_binary_relpath(entry, args.binary)}"
+    runtimes = args.runtimes_dir
+    print(f"{runtimes.rstrip('/')}/{rel}" if runtimes else rel)
+    return 0
+
+
+def _tree_fingerprint(root: Path) -> dict[str, tuple[str, str]]:
+    """{relative path: ("file", "<sha256> <mode>") | ("link", target) | ("dir", mode)} of root and everything under it.
+
+    Modes (st_mode & 0o777) are part of it: an install whose binary lost its execute bit, or whose directory became
+    world-writable, is not the install this tool made, and is refused as different rather than called identical.
+    """
+    out: dict[str, tuple[str, str]] = {".": ("dir", f"{os.lstat(root).st_mode & 0o777:04o}")}
+    for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+        for name in sorted(dirnames) + sorted(filenames):
+            p = Path(dirpath) / name
+            rel = p.relative_to(root).as_posix()
+            st = os.lstat(p)
+            if stat.S_ISLNK(st.st_mode):
+                out[rel] = ("link", os.readlink(p))
+            elif stat.S_ISDIR(st.st_mode):
+                out[rel] = ("dir", f"{st.st_mode & 0o777:04o}")
+            elif stat.S_ISREG(st.st_mode):
+                out[rel] = ("file", f"{sha256_file(p)} {st.st_mode & 0o777:04o}")
+            else:
+                out[rel] = ("other", "")
+    return out
+
+
+def _stage_archive(archive: Path, members: dict[str, dict[str, Any]], stage: Path) -> None:
+    """Write the archive's contents under `stage`, refusing anything the manifest does not vouch for.
+
+    Regular files only, each at a manifested path and hashing to its manifested sha256 and size. A symlink (the
+    release's versioned-dylib aliases) is kept when it is a bare file name beside it that resolves, through other such
+    links, to a file that was extracted. Directories are made as needed. Hard links, devices and everything else are refused.
+    """
+    links: dict[str, str] = {}
+    seen: set[str] = set()
+    with tarfile.open(archive) as tf:
+        for info in tf:
+            name = info.name[2:] if info.name.startswith("./") else info.name
+            name = name.rstrip("/")
+            if info.isdir():
+                continue
+            validate_safe_relpath(name, stage)
+            if info.issym():
+                target = info.linkname
+                if not target or "/" in target or target in (".", ".."):
+                    raise ProvenanceError(f"refusing: symlink {name!r} points at {target!r}, which is not a file name beside it")
+                links[name] = target
+                continue
+            if not info.isfile():
+                raise ProvenanceError(f"refusing: archive member {name!r} is not a regular file or a symlink")
+            row = members.get(name)
+            if row is None:
+                raise ProvenanceError(f"refusing: archive member {name!r} is not in the manifest entry")
+            if name in seen:
+                raise ProvenanceError(f"refusing: archive member {name!r} appears twice")
+            seen.add(name)
+            fh = tf.extractfile(info)
+            if fh is None:
+                raise ProvenanceError(f"refusing: cannot read archive member {name!r}")
+            dest = stage / name
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            digest = hashlib.sha256()
+            size = 0
+            with open(dest, "wb") as out:
+                for chunk in iter(lambda: fh.read(1 << 20), b""):
+                    digest.update(chunk)
+                    size += len(chunk)
+                    out.write(chunk)
+            if digest.hexdigest() != str(row.get("sha256", "")).lower() or size != row.get("size"):
+                raise ProvenanceError(
+                    f"refusing: archive member {name!r} does not match the manifest "
+                    f"(sha256 {digest.hexdigest()} / {size} bytes, manifested {row.get('sha256')} / {row.get('size')})"
+                )
+            # keep the execute bits, never setuid/setgid/sticky or group/other write
+            os.chmod(dest, 0o755 if info.mode & 0o111 else 0o644)
+    missing = sorted(set(members) - seen)
+    if missing:
+        raise ProvenanceError(f"refusing: {len(missing)} manifested file(s) are not in the archive, first {missing[0]!r}")
+    for name, target in links.items():
+        parent = PurePosixPath(name).parent
+        resolved = str(parent / target)
+        for _ in range(8):
+            if resolved not in links:
+                break
+            resolved = str(parent / links[resolved])
+        if resolved not in seen:
+            raise ProvenanceError(f"refusing: symlink {name!r} -> {target!r} does not resolve to a manifested file")
+        link_path = stage / name
+        if name in members or os.path.lexists(link_path):
+            raise ProvenanceError(f"refusing: symlink {name!r} has the name of a file in the archive")
+        link_path.parent.mkdir(parents=True, exist_ok=True)
+        os.symlink(target, link_path)
+    # directories get 0755 whatever the umask, so the tree is the same on every install
+    os.chmod(stage, 0o755)
+    for dirpath, dirnames, _ in os.walk(stage, followlinks=False):
+        for d in dirnames:
+            if not os.path.islink(os.path.join(dirpath, d)):
+                os.chmod(os.path.join(dirpath, d), 0o755)
+
+
+def cmd_install_runtime(args: argparse.Namespace) -> int:
+    """Install an origin-tier release archive under `--runtimes-dir`, every byte checked against the manifest.
+
+    The archive is `--archive`, else the copy `add-runtime` left in the download cache, else it is downloaded from the
+    entry's GitHub release. Either way its sha256 must equal the entry's `zip:` row before anything is read from it,
+    and every member must match its own row. The tree is staged beside the destination and renamed into place, so a
+    refusal leaves nothing installed. An install directory that already exists is left alone when it holds exactly
+    the same tree, and refused otherwise (it is never overwritten or deleted here). Prints the binary's path.
+    """
+    allowlist = load_allowlist(args.allowlist)
+    entry = _archive_runtime_entry(load_manifest(args.manifest), args.id)
+    source = entry.get("source") or {}
+    repo, tag, asset = source.get("repo"), source.get("revision"), source.get("asset")
+    if repo not in allowlist.get("runtime_repos", []):
+        raise ProvenanceError(f"refusing: '{repo}' is not in allowlist runtime_repos. Sanctioned next step: review it and add it to scripts/ops/provenance/allowlist.json")
+    if not isinstance(asset, str) or not asset.endswith((".tar.gz", ".tgz")) or "/" in asset:
+        raise ProvenanceError(f"refusing: asset {asset!r} is not a .tar.gz release archive; install-runtime does not read other formats")
+    archive_row, members = _archive_rows(entry)
+    want_sha = str(archive_row.get("sha256", "")).lower()
+    if not _SHA256_RE.fullmatch(want_sha):
+        raise ProvenanceError(f"refusing: the zip: row of {entry['id']!r} has no valid sha256")
+    binary_rel = archive_binary_relpath(entry)
+
+    runtimes = Path(args.runtimes_dir).expanduser()
+    dest = runtimes / archive_install_dir_name(entry)
+    archive = Path(args.archive).expanduser() if args.archive else default_runtime_dest_dir(str(repo), str(tag)) / asset
+    downloaded = False
+    if not archive.exists():
+        if args.archive:
+            raise ProvenanceError(f"refusing: --archive {archive} does not exist")
+        archive.parent.mkdir(parents=True, exist_ok=True)
+        url = f"{args.gh_base}/{repo}/releases/download/{tag}/{asset}"
+        LOG.info("install-runtime: downloading %s", url)
+        download_to_path(url, archive, {})
+        downloaded = True
+    got_sha = sha256_file(archive)
+    if got_sha != want_sha:
+        if downloaded:
+            archive.unlink()
+        raise ProvenanceError(f"refusing: {archive} has sha256 {got_sha}, the manifest entry {entry['id']!r} records {want_sha}")
+
+    runtimes.mkdir(parents=True, exist_ok=True)
+    stage = Path(tempfile.mkdtemp(prefix=f".install-{dest.name}-", dir=runtimes))
+    os.chmod(stage, 0o755)
+    try:
+        _stage_archive(archive, members, stage)
+        if not (stage / binary_rel).is_file():
+            raise ProvenanceError(f"refusing: the archive has no {binary_rel!r}")
+        if dest.exists() or dest.is_symlink():
+            if dest.is_symlink() or not dest.is_dir() or _tree_fingerprint(dest) != _tree_fingerprint(stage):
+                raise ProvenanceError(
+                    f"refusing: {dest} already exists and is not the tree of {entry['id']!r}. "
+                    "Sanctioned next step: move it aside yourself and run install-runtime again."
+                )
+            LOG.warning("install-runtime: %s is already installed and identical", dest)
+        else:
+            os.rename(stage, dest)
+            stage = None  # type: ignore[assignment]
+    finally:
+        if stage is not None:
+            shutil.rmtree(stage, ignore_errors=True)
+    print(dest / binary_rel)
+    return 0
+
+
 def cmd_check_path(args: argparse.Namespace) -> int:
     """Cheap membership+status+size gate -- the keepalive's per-respawn check.
 
@@ -4028,6 +4259,26 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--id", required=True, help="the self-built entry, phlegethon@<commit12>")
     sp.add_argument("--runtimes-dir", help="the directory the runtimes live in; prefixed to the path")
     sp.set_defaults(func=cmd_install_path)
+
+    sp = sub.add_parser(
+        "runtime-path",
+        parents=[common],
+        help="print where install-runtime puts an origin-tier release archive's binary (default llama-server)",
+    )
+    sp.add_argument("--id", required=True, help="the runtime entry, e.g. llama.cpp@b12649-macos-arm64")
+    sp.add_argument("--runtimes-dir", help="the directory the runtimes live in; prefixed to the path")
+    sp.add_argument("--binary", default=ARCHIVE_RUNTIME_BINARY, help="the member to print (a file name)")
+    sp.set_defaults(func=cmd_runtime_path)
+
+    sp = sub.add_parser(
+        "install-runtime",
+        parents=[common, net, allow],
+        help="install an origin-tier release archive (llama.cpp macOS) after checking every byte against the manifest",
+    )
+    sp.add_argument("--id", required=True, help="the runtime entry, e.g. llama.cpp@b12649-macos-arm64")
+    sp.add_argument("--runtimes-dir", default=str(Path.home() / ".qwen-coprocessor-stack" / "runtimes"))
+    sp.add_argument("--archive", help="the release archive; default: the add-runtime download cache, else the GitHub release")
+    sp.set_defaults(func=cmd_install_runtime)
 
     sp = sub.add_parser("list", parents=[common], help="list manifest entries")
     sp.add_argument("--json", action="store_true")

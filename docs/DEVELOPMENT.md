@@ -518,7 +518,7 @@ It holds these slots:
 
 | Slot | Port | Model and runtime | Notes |
 |---|---|---|---|
-| `embed-local` | 8081 | bge-m3, llama.cpp (`start-embed-server.sh`) | Manifest `bge-m3-gguf-q8_0@2d48f173`. The GGUF is hashed at launch and at adopt. The start script loads only the path the gate checked (`QWEN_GATED_GGUF`). |
+| `embed-local` | 8081 | bge-m3, llama.cpp (`start-embed-server.sh`) | Manifest `bge-m3-gguf-q8_0@2d48f173`, run by the manifested `llama.cpp@b12649-macos-arm64` release (`provenance.py install-runtime`). The GGUF, the `llama-server` binary and its dylibs are hashed at launch and at adopt. An adopted server must run the gated binary. The start script runs and loads only the paths the gate checked (`QWEN_GATED_LLAMA_BIN`, `QWEN_GATED_GGUF`). |
 | `rerank-local` | 8082 | bge-reranker-v2-m3, llama.cpp (`start-rerank-server.sh`) | Manifest `bge-reranker-v2-m3-gguf-q8_0@3093af03`. Checked the same way as `embed-local`. |
 | `vision-mac` | 8083 | Qwen2.5-VL-7B, MLX (`mlx_vlm`) | The only vision backend. Manifest `qwen2.5-vl-7b-instruct-mlx-4bit@fdcc572e`. The server loads the pinned snapshot with `HF_HUB_OFFLINE=1`. The `vision-mac` backend's `model` in `config.json` must be the snapshot path, not the repo id (see [Reload a keepalive](#reload-a-keepalive)). |
 | `reason-mac` | 8084 | Qwen3.6-35B-A3B, MLX (`mlx_lm`) | Off by default. Manifest `qwen3.6-35b-a3b-mlx-4bit@38740b84`. Gated like `vision-mac` when enabled. |
@@ -778,6 +778,26 @@ logs a `WARN` line when the server reports another model. It does not stop the
 server. The example pool, `config/coprocessor-pool-coder-mac.example.json`, has
 the correct value. When `reason-mac` is enabled, its backend's `default_model`
 must be the pinned snapshot path too.
+
+**Moving `embed-local` and `rerank-local` onto the manifested llama.cpp** (bead 7mks)
+needs these steps in this order. The keepalive runs out of the repo checkout, so
+the script it runs changes when you pull, and the new gate refuses to launch
+until the runtime is installed.
+
+1. Install the runtime first:
+   `python3 scripts/ops/provenance/provenance.py install-runtime --id llama.cpp@b12649-macos-arm64`.
+   It installs under `~/.qwen-coprocessor-stack/runtimes/llama.cpp-b12649-macos-arm64/`
+   and does nothing when that folder already holds the same tree.
+2. Pull the merged change into the live checkout.
+3. Reload promptly (the steps above). A running bash reads its script by byte
+   offset, so a keepalive left running across the pull can misread it.
+
+Check that neither `.env` nor the plist sets `LLAMA_DIR` or `LLAMA_BIN`: either one
+points the servers at a binary the manifest does not list, and the gate refuses it.
+The reload stops the two old servers (their pidfiles) and the new keepalive starts
+them on the new binary. If an old server survives, the keepalive logs
+`ALERT ... adopt gate: pid N runs ...` and leaves it running. Stop it by pid and the
+next tick starts the new one.
 
 For the box keepalive, use the label `com.qwen.coprocessor-keepalive`. launchd
 reads the plist environment when the job loads. Change a variable in the plist,

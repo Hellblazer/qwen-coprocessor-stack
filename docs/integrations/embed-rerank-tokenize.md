@@ -65,7 +65,26 @@ never written to the log.
 
 ## Setup
 
-### 1. Get the model files
+### 1. Get the llama.cpp runtime and the model files
+
+The servers run the manifested macOS release of llama.cpp, entry
+`llama.cpp@b12649-macos-arm64`, not a local build. Install it once. The tool
+checks the archive and every file in it against the manifest, and refuses
+anything else:
+
+```bash
+python3 scripts/ops/provenance/provenance.py install-runtime \
+  --id llama.cpp@b12649-macos-arm64
+```
+
+It installs under `~/.qwen-coprocessor-stack/runtimes/llama.cpp-b12649-macos-arm64/`
+and prints the path of `llama-server`. On a machine where the keepalive already
+runs, install first, then pull the change that gates it, then reload the keepalive
+promptly; the order is in
+[Reload a keepalive](../DEVELOPMENT.md#reload-a-keepalive). `runtime-path --id <id>` prints the same
+path without installing. A source build is still possible (set `LLAMA_DIR`, or
+`LLAMA_BIN` for one binary), but the Mac keepalive refuses to start or adopt a
+server that runs it, because it is not in the manifest.
 
 Both files have manifest entries: `bge-m3-gguf-q8_0@2d48f173` and
 `bge-reranker-v2-m3-gguf-q8_0@3093af03`. Acquire and record any other copy only
@@ -88,13 +107,20 @@ scripts use these defaults. Set `EMBED_FILE` or `RERANK_FILE` to use another fil
 
 Set `MODELS_DIR` to use another folder.
 
-When the Mac keepalive starts these servers, it first checks the GGUF file that
-the start script will load. It then passes that path in `QWEN_GATED_GGUF`. The
-start script loads only that path. With `QWEN_PROVENANCE_ENFORCE=0` set, nothing is checked and no path is passed. If `.env`, `MODELS_DIR` or the file name
+When the Mac keepalive starts these servers, it first checks the `llama-server`
+binary and every dylib beside it (sha256 against the manifest), and the GGUF
+file that the start script will load. It then passes the two paths in
+`QWEN_GATED_LLAMA_BIN` and `QWEN_GATED_GGUF`. The start script runs and loads
+only those paths. A server that is already running when the keepalive starts is
+adopted only if it runs the gated binary. Otherwise the keepalive logs an
+`ALERT` and leaves the server running; stop it yourself, and the keepalive
+starts the new one. With `QWEN_PROVENANCE_ENFORCE=0` set, nothing is checked and no path is passed. If `.env`, `MODELS_DIR` or the file name
 resolves to a different path, the script prints
-`the keepalive gated ... but this script would load ...` and exits. A manual run
-does not set `QWEN_GATED_GGUF`, so the script loads the file it resolves and
-no check runs.
+`the keepalive gated ... but this script would load ...` and exits. `.env`,
+`LLAMA_BIN` or `LLAMA_DIR` that resolves to a different `llama-server` gives
+`... but this script would run ...`. A manual run does not set
+`QWEN_GATED_GGUF` or `QWEN_GATED_LLAMA_BIN`, so the script runs and loads what
+it resolves and no check runs.
 
 ### 2. Start the servers
 

@@ -3502,16 +3502,19 @@ class CheckPathVerifySha256Tests(unittest.TestCase):
             "SKILL.md": (root / "plugins/qwen-stack/skills/provenance/SKILL.md").read_text(),
             "MODEL_PROVENANCE.md": (root / "docs/MODEL_PROVENANCE.md").read_text(),
         }
+        # docs/MODEL_PROVENANCE.md was rewritten in plain English (#209) and states the same facts in its own words
+        not_a_substitute = {"MODEL_PROVENANCE.md": "not a replacement for `verify`"}
+        gguf_hashed = {"SKILL.md": "a GGUF under 512 MiB", "MODEL_PROVENANCE.md": "files up to 512 MiB, including small GGUF files"}
         for name, raw in places.items():
             text = " ".join(raw.split())
             with self.subTest(place=name):
-                self.assertIn("not a substitute for `verify`", text)
+                self.assertIn(not_a_substitute.get(name, "not a substitute for `verify`"), text)
                 self.assertIn("renamed over or rewritten after the hash", text)
                 self.assertIn("final path component", text)
         for name in ("SKILL.md", "MODEL_PROVENANCE.md"):
             text = " ".join(places[name].split())
             with self.subTest(place=name, item=9):
-                self.assertIn("a GGUF under 512 MiB", text)
+                self.assertIn(gguf_hashed[name], text)
         self.assertNotIn("never a GGUF", " ".join(flag.help.split()))
 
     def test_path_swapped_for_another_file_between_lstat_and_open_refused(self) -> None:
@@ -6287,9 +6290,10 @@ class GhRefCheckTests(ProvenanceTestCase):
         # leaving the budget and the ceiling unstated.
         text = " ".join((prov.REPO_ROOT / "docs" / "MODEL_PROVENANCE.md").read_text().split())
         self.assertNotIn("branch or tag of it (recorded on the entry", text)
-        self.assertIn("checked, not recorded", text)
-        self.assertIn("120 seconds", text)
-        self.assertIn("at most 200 compares", text)
+        # the plain-English rewrite (#209) words these facts differently
+        self.assertIn("does not record it on the entry", text)
+        self.assertIn("120-second budget", text)
+        self.assertIn("reads at most 200 refs", text)
         self.assertIn("100 refs a page", text)
 
     # -- item 2: existing overlay entries (add-runtime) are unaffected ------------------
