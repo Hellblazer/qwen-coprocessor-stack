@@ -19,7 +19,7 @@ hasnt()  { if grep -qF -- "$2" "$3" 2>/dev/null; then echo "FAIL $1: [$2] found 
 
 # --- extract -------------------------------------------------------------------------------------
 : > "$tmp/fns.sh"
-for f in launch_gate; do
+for f in launch_gate mac_bind_check; do
   sed -n "/^$f(){\$/,/^}\$/p" "$ka" >> "$tmp/fns.sh"
   grep -q "^$f(){\$" "$tmp/fns.sh" || { echo "FAIL: $f not found in $ka"; exit 1; }
 done
@@ -46,6 +46,20 @@ expect "no MLX launch line binds a literal 0.0.0.0" 0 "$(printf '%s\n' "$launch_
 # --- start_coder -----------------------------------------------------------------------------------
 . "$tmp/cfg.sh"
 . "$tmp/fns.sh"
+# mac_bind_check (run once at start): only 127.0.0.1, localhost and 0.0.0.0 stand; anything else is one warning and 127.0.0.1
+BL="$tmp/bind.log"
+bind_case() { : > "$BL"; ( log() { echo "$*" >> "$BL"; }; MAC_BIND_HOST=$1; mac_bind_check; echo "$MAC_BIND_HOST" ); }
+for ok in 127.0.0.1 localhost 0.0.0.0; do
+  expect "mac_bind_check: $ok is kept" "$ok" "$(bind_case "$ok")"
+  expect "mac_bind_check: $ok logs nothing" 0 "$(wc -c < "$BL" | tr -d ' ')"
+done
+for bad in 192.168.1.20 ::1 hellmini.local 0.0.0.0/0 "127.0.0.1 --foo"; do
+  expect "mac_bind_check: '$bad' becomes 127.0.0.1" 127.0.0.1 "$(bind_case "$bad")"
+  expect "mac_bind_check: '$bad' logs one warning" 1 "$(grep -c '^WARN MAC_BIND_HOST=' "$BL")"
+done
+grep -q '^mac_bind_check$' "$ka" || { echo "FAIL: the keepalive does not call mac_bind_check at start"; fails=$((fails+1)); }
+expect "the start sequence checks the bind before any server starts" 1 "$(awk '/^mac_bind_check$/{c=NR} /^while true; do/{w=NR} END{print (c>0 && c<w) ? 1 : 0}' "$ka")"
+
 mkdir -p "$tmp/venv/bin" "$tmp/logs"
 cat > "$tmp/venv/bin/mlx_lm.server" <<'EOF'
 #!/bin/sh
