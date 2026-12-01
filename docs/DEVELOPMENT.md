@@ -551,19 +551,31 @@ Rules for the Mac slots:
   not cached returns 404. It does not download anything. The server serves a
   pinned snapshot path, and it has no authentication.
 - The three MLX servers (`vision-mac`, `reason-mac`, `coder-mac`) listen on
-  `127.0.0.1`. Set `MAC_BIND_HOST=0.0.0.0` (or an address) in the plist to
-  reach them from another machine. Every Mac backend in `config.json` uses
-  `localhost`, so the default needs no config change. `embed-local` and
-  `rerank-local` bind as their start scripts say.
+  `127.0.0.1`. Set `MAC_BIND_HOST=0.0.0.0` in the plist to reach them from
+  another machine. Only `127.0.0.1`, `localhost` and `0.0.0.0` are accepted:
+  the keepalive probes `localhost`, so a server bound to another address would
+  read as dead and be restarted in a loop. Any other value logs one
+  `WARN MAC_BIND_HOST=...` line at start and uses `127.0.0.1`. Every Mac
+  backend in `config.json` uses `localhost`, so the default needs no config
+  change. A server that is already running keeps its old bind until the
+  keepalive next starts it (a reload of the LaunchAgent adopts it as it is).
+  `embed-local` and `rerank-local` bind as their start scripts say.
 - Once `coder-mac` is ready, the keepalive sends it a one-token completion
   every 300 seconds (`CODER_LIVE_EVERY`, 0 turns it off), with a 120 second
   bound (`CODER_LIVE_TIMEOUT`). Three failures in a row (`CODER_LIVE_FAILS_MAX`,
   at least 3) mean the generation thread is dead although `/v1/models` still
-  answers, and the slot goes back to the readiness check and is restarted if
-  it stays silent. A timeout while the server used at least 5 seconds of CPU
-  (`CODER_LIVE_BUSY_CPU_S`) is read as a busy server and is not counted. The
-  log lines are `coder-mac liveness probe failed (n/3)` and
-  `ALERT coder-mac: the generation thread looks dead`.
+  answers. By default that logs one `ALERT coder-mac: the generation thread
+  looks dead ... not restarted` line and sends a notification; the server is
+  left running. With `CODER_LIVE_RESTART=1` the slot also goes back to the
+  readiness check and is restarted if it stays silent (the readiness probes
+  then count toward the usual three failed probes before the reap, and the
+  memory floor does not count the old server against its replacement). A
+  restart rereads 42 GB and ends every session, and the busy test below has
+  not been measured on a live generating server, so the restart is opt-in. A
+  timeout while the server used at least 5 seconds of CPU during the probe
+  (`CODER_LIVE_BUSY_CPU_S`) is read as a busy server: it is not counted and it
+  ends the streak, in both stages. The failure line is
+  `coder-mac liveness probe failed (n/3)`.
 - The older rule to serve with `-w1` for agentic runs is retired for `coder-mac`.
   It did not reproduce with `mlx_lm.server` 0.31.3 at two concurrent 121K
   qwen sessions. More than two long qwen sessions are unmeasured.
@@ -756,7 +768,7 @@ refusal and alert line. The box keepalive's launch steps are in
 |------|-------|
 | `keepalive-mac.sh` lines (LaunchAgent `com.qwen.mac-keepalive`) | `~/.qwen-coprocessor-stack/logs/mac-keepalive.log`, for both stdout and stderr |
 | Each Mac slot server | `vision-mac.log`, `reason-mac.log`, `embed-mac.log`, `rerank-mac.log`, `coder-mac.log`, and `inkling-mac.log`, in the same folder |
-| Provenance tool errors | `slot-prov.err` (vision-mac, reason-mac, embed-local and rerank-local), `coder-mac-prov.err`, and `inkling-mac-prov.err`, in the same folder |
+| Provenance tool errors | `slot-prov.err` (vision-mac, reason-mac, coder-mac, embed-local and rerank-local) and `inkling-mac-prov.err`, in the same folder |
 | `keepalive-coprocessor.sh` lines (LaunchAgent `com.qwen.coprocessor-keepalive`) | `~/.qwen-coprocessor-stack/logs/keepalive.log` for stdout, and `keepalive.err` for stderr |
 | The box server | `C:\logs\coder-box.log` on the box. llama-server writes it with `--log-file`. |
 
@@ -852,7 +864,7 @@ The `—` in these lines is part of the printed text.
 | `PROVENANCE BYPASS (QWEN_PROVENANCE_ENFORCE=0): adopted server not verified — <reason>` | The bypass let an adopted inkling-mac server run without passing the gate. | As in the coder-mac bypass row. |
 | `ALERT inkling-mac adopt gate: <reason> — server pid <n> left running, not adopted; retry in <n>s` | The gate refused a server that is already running on port 8086. The keepalive does not stop that server. | Fix the reason. The gate runs again after 60 s, then every 300 s. |
 | `inkling-mac: <path> removed — the TCC block on <exe> is lifted, it may be spawned again` | `inkling-mac.off` was removed after a TCC block. | None. The binary may start again. |
-| `override: PROV_MANIFEST=<path> (...)` | The environment sets `PROV_MANIFEST`. The inkling gate reads that manifest, not the repository's. | Unset it unless it is intended. |
+| `override: PROV_MANIFEST=<path> (...)` | The environment sets `PROV_MANIFEST`. Every slot's gate reads that manifest, not the repository's. | Unset it unless it is intended. |
 | `override: INKLING_MANIFEST_ID=<id>` | The environment sets the inkling manifest id. The current entry is `phlegethon@dd2ebf9c3525`. | Check that the id is the entry you expect. |
 | `override: INKLING_BIN=<path> (not derived from the manifest)` | The environment sets the binary path, so the manifest does not choose it. | Unset it unless it is intended. |
 | `ALERT STANDS: <text>` (two forms: `coder-box inference-dead ... probing OFF` and `inference probe still failing after <n> relaunches`) | Probing is off. The keepalive stopped relaunching a server that answers `/health` but cannot generate. The server stays up. A notification is sent. | Read the box log, `C:\logs\coder-box.log`. Fix the cause, then restart the keepalive. A passing passive probe enables probing again. |
@@ -876,8 +888,8 @@ The `—` in these lines is part of the printed text.
 
 The variable parts, with their sources:
 
-- **Mac slot reasons** (`prov_check_file`, `snapshot_prov_ok`, `snapshot_refs_ok`, `gguf_prov_ok`, for `vision-mac`, `reason-mac`, `embed-local` and `rerank-local`): `missing <path>`; `<n> of <N> manifested files present in <dir>`; `<file>: <last line of slot-prov.err>`, which is a provenance tool error; `refs/main of <repo> is <sha or empty>, not the pinned <sha>`, which means a request that names the repo id would load another revision; or `cannot resolve the path of <file>: <repo>/.env does not source cleanly`. Fix the named file, then run `provenance.py check-path` on it.
-- **Mac coder-mac reasons** (`coder_prov_ok`): `missing <path>`, `<n> of <N> manifested files present in <snapshot>`, or `<file>: <last line of coder-mac-prov.err>`, which is a provenance tool error. Fix the named file. Then run the check again.
+- **Mac slot reasons** (`prov_check_file`, `snapshot_prov_ok`, `snapshot_refs_ok`, `gguf_prov_ok`, for `vision-mac`, `reason-mac`, `coder-mac`, `embed-local` and `rerank-local`; `coder-mac` has no refs/main check): `missing <path>`; `<n> of <N> manifested files present in <dir>`; `<file>: <last line of slot-prov.err>`, which is a provenance tool error; `refs/main of <repo> is <sha or empty>, not the pinned <sha>`, which means a request that names the repo id would load another revision; or `cannot resolve the path of <file>: <repo>/.env does not source cleanly`. Fix the named file, then run `provenance.py check-path` on it.
+- **Mac coder-mac reasons** (`coder_prov_ok`, which is `snapshot_prov_ok` on the coder snapshot, so the reasons above apply): `missing <path>`, `<n> of <N> manifested files present in <snapshot>`, `<file>: <last line of slot-prov.err>`, which is a provenance tool error, or `check of <file> timed out after <n>s — <python> is probably blocked by macOS TCC`, which means the interpreter hung (grant Full Disk Access to Homebrew's `Python.app`). A refusal is remembered for 60 seconds. Fix the named file. Then run the check again.
 - **Mac inkling-mac reasons** (`inkling_prov_ok`, `inkling_resolve_bin`, and the process checks): `no install path for <id>: <last line of inkling-mac-prov.err>`; `<exe> is not under a phlegethon-<hex>/ install directory`; `missing <path>`; `<file>: <last line of inkling-mac-prov.err>`; `<n> of 2 inkling-mac files checked`; or a process or argument check, such as `serves <model>, not <path>`, `--port must be given once as 8086`, `pid <n> runs <name>, not <path>`, or `<exe> is newer than pid <n>`. For a binary problem, check the install path and reinstall the binary through `provenance.py`.
 - **Box probe reasons** (`infer_probe`): `all slots busy`; `timed out after 60 s`, with `with an idle slot` added when a slot is idle; `curl rc <n> (transport)`; `HTTP 503`; `HTTP <code>`; or `200 without content`.
 - **Box preflight reasons** (`preflight`). Each one has its fix:

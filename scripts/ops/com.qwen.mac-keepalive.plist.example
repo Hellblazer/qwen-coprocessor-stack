@@ -18,7 +18,15 @@
          also set INKLING_MANIFEST_ID to that id (the default, phlegethon@unset, matches no entry, so an
          enabled slot logs REFUSING and spawns nothing). Optional: INKLING_EFFORT (0.9),
          INKLING_MIN_FREE_GB (27). Stop it without a restart: touch ~/.qwen-coprocessor-stack/inkling-mac.off.
-         coder-mac stays on unless CODER_MAC_ENABLED=0 is added here. -->
+         coder-mac stays on unless CODER_MAC_ENABLED=0 is added here.
+         Optional, shown with their defaults (add a key and string pair to the dict below to change one):
+           MAC_BIND_HOST         127.0.0.1  address of vision-mac, reason-mac and coder-mac; only 127.0.0.1, localhost
+                                            or 0.0.0.0 (another value is warned about and ignored)
+           CODER_LIVE_EVERY      300        s between coder-mac liveness completions; 0 turns the probe off
+           CODER_LIVE_TIMEOUT    120        s a liveness completion may take
+           CODER_LIVE_FAILS_MAX  3          failed probes in a row before the alert (at least 3)
+           CODER_LIVE_BUSY_CPU_S 5          s of server CPU during a timed-out probe that mean busy, not dead
+           CODER_LIVE_RESTART    0          1 = also restart coder-mac after the alert (default: alert only) -->
     <key>EnvironmentVariables</key>
     <dict>
         <key>INKLING_ENABLED</key>
