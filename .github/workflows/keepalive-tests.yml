@@ -1,5 +1,8 @@
 # Offline tests for the macOS keepalive and the phlegethon build-facts script (RDR-017; beads zteb, 41t3, qz54, hjru.1).
 #
+# The keepalive tests are the inkling slot test (which also runs test-keepalive-mac-gates.sh) and the three coder-mac tests
+# (gate and bounded interpreter, launch and bind address, liveness probe; bead 3emk). They run in this one job, as steps.
+#
 # Both scripts drive stock macOS tools (BSD date/stat, /usr/bin/perl, xcrun, ld, pkgutil, scutil), so the job needs
 # macOS. It runs on hellmini's lab pool, class lab-mac-s (2 cores / 4 GB, single-use runner), on every same-repo PR
 # that touches what the tests read. ~/.claude/rules/ci-cost-discipline.md keeps hosted macOS out of routine PR CI,
@@ -47,7 +50,7 @@ jobs:
         run: |
           set -u
           missing=0
-          for b in /bin/bash /usr/bin/python3 /usr/bin/perl /usr/bin/xcrun /usr/bin/ld /usr/sbin/pkgutil /usr/sbin/scutil git; do
+          for b in /bin/bash /usr/bin/python3 /usr/bin/perl /usr/bin/curl /usr/bin/xcrun /usr/bin/ld /usr/sbin/pkgutil /usr/sbin/scutil git; do
             command -v "$b" >/dev/null 2>&1 || { echo "host missing: $b"; missing=1; }
           done
           exit "$missing"
@@ -70,6 +73,13 @@ jobs:
           python3 -c 'import sys; assert sys.version_info[:2] == (3, 12), sys.version'
           /bin/bash scripts/ops/tests/test-keepalive-mac-inkling.sh
 
+      # The coder-mac tests need python3 (provenance.py, and a stub HTTP server on port 0) and curl; none starts a real server.
+      - name: keepalive-mac coder-mac tests (python 3.12)
+        run: |
+          /bin/bash scripts/ops/tests/test-keepalive-mac-coder.sh
+          /bin/bash scripts/ops/tests/test-keepalive-mac-coder-launch.sh
+          /bin/bash scripts/ops/tests/test-keepalive-mac-coder-live.sh
+
       - name: build-facts test (python 3.12)
         run: /bin/bash scripts/phlegethon/test-build-facts.sh
 
@@ -78,6 +88,9 @@ jobs:
         run: |
           PATH="/usr/bin:/bin:$PATH" python3 -c 'import sys; assert sys.version_info[:2] == (3, 9), sys.version'
           PATH="/usr/bin:/bin:$PATH" /bin/bash scripts/ops/tests/test-keepalive-mac-inkling.sh
+
+      - name: keepalive-mac coder gate test (system python)
+        run: PATH="/usr/bin:/bin:$PATH" /bin/bash scripts/ops/tests/test-keepalive-mac-coder.sh
 
       - name: build-facts test (system python)
         run: PATH="/usr/bin:/bin:$PATH" /bin/bash scripts/phlegethon/test-build-facts.sh

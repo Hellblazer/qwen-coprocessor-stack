@@ -84,9 +84,12 @@ served backend, and `swebench`.
 | Keepalive (macOS) | `/bin/bash scripts/ops/tests/test-keepalive-mac-inkling.sh`, and the other `test-keepalive-*.sh` scripts in that folder | macOS. `/bin/bash` is version 3.2. |
 | Phlegethon build facts | `/bin/bash scripts/phlegethon/test-build-facts.sh` | macOS with the Xcode command line tools |
 
-CI runs the keepalive-mac inkling slot test and the build-facts test twice:
-once with Python 3.12 and once with the system Python 3.9. The keepalive can
-fall back to the system Python, so both versions are tested.
+CI runs the keepalive-mac inkling slot test (which runs
+`test-keepalive-mac-gates.sh`) and the build-facts test twice: once with Python
+3.12 and once with the system Python 3.9. The keepalive can fall back to the
+system Python, so both versions are tested. It also runs the three coder-mac
+tests (`test-keepalive-mac-coder.sh`, `-coder-launch.sh`, `-coder-live.sh`),
+the first under both Pythons and the other two under 3.12.
 
 ## End-to-end shakeout against a live endpoint
 
@@ -225,7 +228,7 @@ flowchart LR
 | Workflow | Runs when | What it does |
 |---|---|---|
 | `ci` | Pull request to `main`, or a manual run | Typechecks, builds, and runs the unit and integration tests for the supervisor. Pin 4 always runs. |
-| `keepalive-tests` | Pull request to `main` that changes `scripts/ops/keepalive-mac.sh`, a plist example in `scripts/ops/`, `scripts/ops/tests/`, `scripts/ops/provenance/`, `scripts/phlegethon/`, `models/MANIFEST.json`, `models/manifest.schema.json`, or the workflow file itself. A manual run also starts it. | Runs the macOS tests for `keepalive-mac.sh` (the inkling slot) and the phlegethon build facts. It runs on `lab-mac-s` on the hellmini pool. When the repo variable `QWEN_COPROCESSOR_STACK_CI_POOL` is `off`, a pull request skips the job, and a manual run uses hosted `macos-15`. A pull request from a fork also skips it. The job does not run `keepalive-coprocessor.sh`. |
+| `keepalive-tests` | Pull request to `main` that changes `scripts/ops/keepalive-mac.sh`, a plist example in `scripts/ops/`, `scripts/ops/tests/`, `scripts/ops/provenance/`, `scripts/phlegethon/`, `models/MANIFEST.json`, `models/manifest.schema.json`, or the workflow file itself. A manual run also starts it. | Runs the macOS tests for `keepalive-mac.sh` (the inkling slot, the gates, the coder-mac slot) and the phlegethon build facts. It runs on `lab-mac-s` on the hellmini pool. When the repo variable `QWEN_COPROCESSOR_STACK_CI_POOL` is `off`, a pull request skips the job, and a manual run uses hosted `macos-15`. A pull request from a fork also skips it. The job does not run `keepalive-coprocessor.sh`. |
 | `provenance` | Pull request to `main` that changes `models/`, `scripts/ops/provenance/`, or the workflow, or a manual run | Checks the manifest against its schema, runs the tool's unit tests, checks upstream drift (metadata only for models, asset bytes for runtimes), and runs the hook guard tests. |
 | `llama-vulkan-patched` | Manual run only | Builds a patched `ggml-vulkan.dll` for a chosen release tag. It is a build tool, not a gate. |
 | `release` | Push of a tag that matches `v*` | Checks that the tag matches `package.json`, builds, runs the unit tests (including version parity), publishes to npm with Trusted Publishing (OIDC, no npm token), and creates a GitHub Release from the CHANGELOG. |
@@ -547,6 +550,20 @@ Rules for the Mac slots:
   model a request names. The keepalive sets `HF_HUB_OFFLINE=1`, so a name that is
   not cached returns 404. It does not download anything. The server serves a
   pinned snapshot path, and it has no authentication.
+- The three MLX servers (`vision-mac`, `reason-mac`, `coder-mac`) listen on
+  `127.0.0.1`. Set `MAC_BIND_HOST=0.0.0.0` (or an address) in the plist to
+  reach them from another machine. Every Mac backend in `config.json` uses
+  `localhost`, so the default needs no config change. `embed-local` and
+  `rerank-local` bind as their start scripts say.
+- Once `coder-mac` is ready, the keepalive sends it a one-token completion
+  every 300 seconds (`CODER_LIVE_EVERY`, 0 turns it off), with a 120 second
+  bound (`CODER_LIVE_TIMEOUT`). Three failures in a row (`CODER_LIVE_FAILS_MAX`,
+  at least 3) mean the generation thread is dead although `/v1/models` still
+  answers, and the slot goes back to the readiness check and is restarted if
+  it stays silent. A timeout while the server used at least 5 seconds of CPU
+  (`CODER_LIVE_BUSY_CPU_S`) is read as a busy server and is not counted. The
+  log lines are `coder-mac liveness probe failed (n/3)` and
+  `ALERT coder-mac: the generation thread looks dead`.
 - The older rule to serve with `-w1` for agentic runs is retired for `coder-mac`.
   It did not reproduce with `mlx_lm.server` 0.31.3 at two concurrent 121K
   qwen sessions. More than two long qwen sessions are unmeasured.
