@@ -43,6 +43,27 @@ from fake_server import FakeServer, Response  # noqa: E402
 REAL_ALLOWLIST = str(prov.PROVENANCE_DIR / "allowlist.json")
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
 
+# Deadline tests (bead bb4d). A test that proves a deadline cut off a blocker must not race scheduler
+# jitter, so it never compares against a tight absolute number. The blocker lasts BLOCK_S (a stalled
+# handler waits that long; a trickle lasts that long), and "cut off" means finishing within the
+# configured deadline plus a third of that. A pass is still proof the blocker was not waited out (it
+# would take BLOCK_S), and the allowance is far above any runner stall. Handlers are released by
+# cleanup, so a passing test does not pay BLOCK_S.
+BLOCK_S = 30.0
+TRICKLE_BYTE_S = 0.05
+TRICKLE_LEN = int(BLOCK_S / TRICKLE_BYTE_S)  # bytes whose trickle alone lasts BLOCK_S
+
+
+def cut_off_limit(deadline_s: float) -> float:
+    """The longest a call may take and still count as cut off by `deadline_s`."""
+    return deadline_s + BLOCK_S / 3
+
+
+def trickle_pad(body: bytes) -> bytes:
+    """JSON `body` plus trailing whitespace, so trickling it out takes BLOCK_S (the parse still succeeds
+    if the deadline fails to cut it off, and the elapsed-time assertion then names the failure)."""
+    return body + b" " * max(0, TRICKLE_LEN - len(body))
+
 
 # --------------------------------------------------------------------------
 # Fixture-repo helpers
@@ -2402,28 +2423,28 @@ class AddRuntimeOverlayTests(ProvenanceTestCase):
         self.addCleanup(release.set)
 
         def stalled() -> Response:
-            release.wait(5)
+            release.wait(BLOCK_S)
             return Response(200, {}, json.dumps({"sha": head_sha}).encode())
 
         self.server.routes[f"/repos/Hellblazer/qwen-coprocessor-stack/commits/{head_sha}"] = stalled
         start = time.monotonic()
         with mock.patch.object(prov, "GH_COMMIT_TIMEOUT_S", 0.3):
             rc, text, _ = self._run_online(6022, local_zip, overlay_dir, patch_path)
-        self.assertLess(time.monotonic() - start, 4.0)
+        self.assertLess(time.monotonic() - start, cut_off_limit(0.3))
         self.assertEqual(rc, 1)
         self.assertIn("timed out", text)
 
     def test_overlay_online_commit_lookup_that_trickles_is_cut_off_by_the_deadline(self) -> None:
         # Bead 3nje: the commit lookup has an overall deadline, not only a per-request timeout.
         head_sha, local_zip, overlay_dir, patch_path = self._online_overlay_with_head(6042)
-        body = json.dumps({"sha": head_sha}).encode()
+        body = trickle_pad(json.dumps({"sha": head_sha}).encode())
         self.server.routes[f"/repos/Hellblazer/qwen-coprocessor-stack/commits/{head_sha}"] = (
-            lambda: Response(200, {}, body, byte_delay=0.05)
+            lambda: Response(200, {}, body, byte_delay=TRICKLE_BYTE_S)
         )
         start = time.monotonic()
         with mock.patch.object(prov, "GH_COMMIT_TIMEOUT_S", 5), mock.patch.object(prov, "GH_COMMIT_BUDGET_S", 0.5):
             rc, text, _ = self._run_online(6042, local_zip, overlay_dir, patch_path)
-        self.assertLess(time.monotonic() - start, 3.0, "the trickle ran past the deadline")
+        self.assertLess(time.monotonic() - start, cut_off_limit(0.5), "the trickle ran past the deadline")
         self.assertEqual(rc, 1)
         self.assertIn("time budget", text)
 
@@ -2433,14 +2454,14 @@ class AddRuntimeOverlayTests(ProvenanceTestCase):
         self.addCleanup(release.set)
 
         def stalled() -> Response:
-            release.wait(5)
+            release.wait(BLOCK_S)
             return Response(200, {}, b'{"status": "behind"}')
 
         self.server.routes[f"/repos/Hellblazer/qwen-coprocessor-stack/compare/main...{head_sha}?per_page=1"] = stalled
         start = time.monotonic()
         with mock.patch.object(prov, "GH_COMMIT_TIMEOUT_S", 0.3):
             rc, text, _ = self._run_online(6023, local_zip, overlay_dir, patch_path)
-        self.assertLess(time.monotonic() - start, 4.0)
+        self.assertLess(time.monotonic() - start, cut_off_limit(0.3))
         self.assertEqual(rc, 1)
         self.assertIn("timed out", text)
 
@@ -2488,7 +2509,7 @@ class AddRuntimeOverlayTests(ProvenanceTestCase):
         self.addCleanup(release.set)
 
         def stalled() -> Response:
-            release.wait(5)
+            release.wait(BLOCK_S)
             return Response(200, {}, body)
 
         self.server.routes[path] = stalled
@@ -2500,7 +2521,7 @@ class AddRuntimeOverlayTests(ProvenanceTestCase):
         start = time.monotonic()
         with mock.patch.object(prov, "GH_META_TIMEOUT_S", 0.3):
             rc, text, _ = self._run_online(6032, local_zip, overlay_dir, patch_path)
-        self.assertLess(time.monotonic() - start, 4.0)
+        self.assertLess(time.monotonic() - start, cut_off_limit(0.3))
         self.assertEqual(rc, 1)
         self.assertIn("could not read the metadata of run", text)
         self.assertIn("timed out", text)
@@ -2511,7 +2532,7 @@ class AddRuntimeOverlayTests(ProvenanceTestCase):
         start = time.monotonic()
         with mock.patch.object(prov, "GH_META_TIMEOUT_S", 0.3):
             rc, text, _ = self._run_online(6033, local_zip, overlay_dir, patch_path)
-        self.assertLess(time.monotonic() - start, 4.0)
+        self.assertLess(time.monotonic() - start, cut_off_limit(0.3))
         self.assertEqual(rc, 1)
         self.assertIn("could not list the artifacts of run", text)
         self.assertIn("timed out", text)
@@ -2521,14 +2542,14 @@ class AddRuntimeOverlayTests(ProvenanceTestCase):
         # deadline can end it. Kills: relying on urlopen's per-socket-operation timeout alone.
         _, local_zip, overlay_dir, patch_path = self._online_overlay_with_head(6034)
         head_sha = sha1_commit("overlay-run-6034")
-        body = json.dumps({"conclusion": "success", "path": prov.OVERLAY_WORKFLOW_PATH, "head_sha": head_sha}).encode()
+        body = trickle_pad(json.dumps({"conclusion": "success", "path": prov.OVERLAY_WORKFLOW_PATH, "head_sha": head_sha}).encode())
         self.server.routes["/repos/Hellblazer/qwen-coprocessor-stack/actions/runs/6034"] = (
-            lambda: Response(200, {}, body, byte_delay=0.05)
+            lambda: Response(200, {}, body, byte_delay=TRICKLE_BYTE_S)
         )
         start = time.monotonic()
         with mock.patch.object(prov, "GH_META_TIMEOUT_S", 5), mock.patch.object(prov, "GH_META_BUDGET_S", 0.5):
             rc, text, _ = self._run_online(6034, local_zip, overlay_dir, patch_path)
-        self.assertLess(time.monotonic() - start, 3.0, "the trickle ran past the deadline")
+        self.assertLess(time.monotonic() - start, cut_off_limit(0.5), "the trickle ran past the deadline")
         self.assertEqual(rc, 1)
         self.assertIn("could not read the metadata of run", text)
         self.assertIn("time budget", text)
@@ -2542,13 +2563,13 @@ class AddRuntimeOverlayTests(ProvenanceTestCase):
 
         def urlopen(req, *a, **kw):
             if req.full_url.endswith("/actions/runs/6035/artifacts"):
-                release.wait(5)
+                release.wait(BLOCK_S)
             return real_urlopen(req, *a, **kw)
 
         start = time.monotonic()
         with mock.patch.object(prov.urllib.request, "urlopen", urlopen), mock.patch.object(prov, "GH_META_BUDGET_S", 0.5):
             rc, text, _ = self._run_online(6035, local_zip, overlay_dir, patch_path)
-        self.assertLess(time.monotonic() - start, 3.0)
+        self.assertLess(time.monotonic() - start, cut_off_limit(0.5))
         self.assertEqual(rc, 1)
         self.assertIn("could not list the artifacts of run", text)
         self.assertIn("time budget", text)
@@ -2610,14 +2631,14 @@ class AddRuntimeOverlayTests(ProvenanceTestCase):
         self.addCleanup(release.set)
 
         def stalled() -> Response:
-            release.wait(5)
+            release.wait(BLOCK_S)
             return Response(200, {}, b"late")
 
         self._redirect_zip(6043, stalled)
         start = time.monotonic()
         with mock.patch.object(prov, "GH_ZIP_TIMEOUT_S", 0.3):
             rc, text, _ = self._run_online(6043, local_zip, overlay_dir, patch_path)
-        self.assertLess(time.monotonic() - start, 4.0)
+        self.assertLess(time.monotonic() - start, cut_off_limit(0.3))
         self.assertEqual(rc, 1)
         self.assertIn("refusing: the artifact zip of run", text)
         self.assertIn("timed out", text)
@@ -2626,11 +2647,11 @@ class AddRuntimeOverlayTests(ProvenanceTestCase):
     def test_overlay_online_artifact_zip_that_trickles_is_cut_off_by_the_wall_clock_cap(self) -> None:
         # A byte every 50 ms never trips a 5 s read timeout; only the total cap can end it.
         _, local_zip, overlay_dir, patch_path = self._online_overlay_with_head(6044)
-        self._redirect_zip(6044, lambda: Response(200, {}, b"x" * 400, byte_delay=0.05))
+        self._redirect_zip(6044, lambda: Response(200, {}, b"x" * TRICKLE_LEN, byte_delay=TRICKLE_BYTE_S))
         start = time.monotonic()
         with mock.patch.object(prov, "GH_ZIP_TIMEOUT_S", 5), mock.patch.object(prov, "GH_ZIP_BUDGET_S", 0.5):
             rc, text, _ = self._run_online(6044, local_zip, overlay_dir, patch_path)
-        self.assertLess(time.monotonic() - start, 3.0, "the trickle ran past the cap")
+        self.assertLess(time.monotonic() - start, cut_off_limit(0.5), "the trickle ran past the cap")
         self.assertEqual(rc, 1)
         self.assertIn("refusing: the artifact download from redirect target", text)
         self.assertIn("time budget", text)
@@ -2639,12 +2660,12 @@ class AddRuntimeOverlayTests(ProvenanceTestCase):
     def test_overlay_online_artifact_zip_cap_covers_a_non_redirect_body_too(self) -> None:
         _, local_zip, overlay_dir, patch_path = self._online_overlay_with_head(6045)
         self.server.routes["/repos/Hellblazer/qwen-coprocessor-stack/actions/artifacts/6045001/zip"] = (
-            lambda: Response(200, {}, b"x" * 400, byte_delay=0.05)
+            lambda: Response(200, {}, b"x" * TRICKLE_LEN, byte_delay=TRICKLE_BYTE_S)
         )
         start = time.monotonic()
         with mock.patch.object(prov, "GH_ZIP_TIMEOUT_S", 5), mock.patch.object(prov, "GH_ZIP_BUDGET_S", 0.5):
             rc, text, _ = self._run_online(6045, local_zip, overlay_dir, patch_path)
-        self.assertLess(time.monotonic() - start, 6.0)
+        self.assertLess(time.monotonic() - start, cut_off_limit(0.5))
         self.assertEqual(rc, 1)
         self.assertIn("time budget", text)
 
@@ -2714,14 +2735,14 @@ class AddRuntimeOverlayTests(ProvenanceTestCase):
 
         def blocking_open(self_, req, *a, **kw):
             if req.full_url.endswith("/artifacts/6053001/zip"):
-                release.wait(5)
+                release.wait(BLOCK_S)
             return real_open(self_, req, *a, **kw)
 
         start = time.monotonic()
         with mock.patch.object(urllib.request.OpenerDirector, "open", blocking_open), \
                 mock.patch.object(prov, "GH_ZIP_BUDGET_S", 0.5):
             rc, text, _ = self._run_online(6053, local_zip, overlay_dir, patch_path)
-        self.assertLess(time.monotonic() - start, 3.0)
+        self.assertLess(time.monotonic() - start, cut_off_limit(0.5))
         self.assertEqual(rc, 1)
         self.assertIn("refusing: the request for the artifact", text)
         self.assertIn("time budget", text)
@@ -2735,13 +2756,13 @@ class AddRuntimeOverlayTests(ProvenanceTestCase):
 
         def blocking_urlopen(req, *a, **kw):
             if "/storage/zip-6054" in req.full_url:
-                release.wait(5)
+                release.wait(BLOCK_S)
             return real_urlopen(req, *a, **kw)
 
         start = time.monotonic()
         with mock.patch.object(urllib.request, "urlopen", blocking_urlopen), mock.patch.object(prov, "GH_ZIP_BUDGET_S", 0.5):
             rc, text, _ = self._run_online(6054, local_zip, overlay_dir, patch_path)
-        self.assertLess(time.monotonic() - start, 3.0)
+        self.assertLess(time.monotonic() - start, cut_off_limit(0.5))
         self.assertEqual(rc, 1)
         self.assertIn("refusing: the artifact download from redirect target", text)
         self.assertIn("time budget", text)
@@ -6141,12 +6162,12 @@ class GhRefCheckTests(ProvenanceTestCase):
     def test_the_deadline_cuts_off_a_body_that_trickles(self) -> None:
         # Bead 3nje. A byte every 50 ms never trips the 5 s per-request timeout; the 0.5 s budget must.
         # Kills: a deadline that only caps each request's socket timeout.
-        body = json.dumps({"default_branch": "main"}).encode()
-        self.server.routes[f"/repos/{self.REPO}"] = lambda: Response(200, {}, body, byte_delay=0.05)
+        body = trickle_pad(json.dumps({"default_branch": "main"}).encode())
+        self.server.routes[f"/repos/{self.REPO}"] = lambda: Response(200, {}, body, byte_delay=TRICKLE_BYTE_S)
         start = time.monotonic()
         with self.assertRaises(prov.DeadlineExceeded) as ctx:
             self.find(timeout=5, budget_s=0.5)
-        self.assertLess(time.monotonic() - start, 3.0)
+        self.assertLess(time.monotonic() - start, cut_off_limit(0.5))
         self.assertIn("did not finish within 0.5 s", str(ctx.exception))
 
     def test_within_deadline_runs_inline_without_a_deadline_and_reraises_the_original_error(self) -> None:
@@ -6558,24 +6579,24 @@ class SourceBuildTests(SourceBuildFixture, ProvenanceTestCase):
         self.addCleanup(release.set)
 
         def stalled() -> Response:
-            release.wait(5)
+            release.wait(BLOCK_S)
             return Response(200, {}, json.dumps({"sha": self.commit}).encode())
 
         self.server.routes[f"/repos/{self.REPO}/commits/{self.commit}"] = stalled
         start = time.monotonic()
         with mock.patch.object(prov, "GH_COMMIT_TIMEOUT_S", 0.3):
             text = self.assertRefuses("GitHub")
-        self.assertLess(time.monotonic() - start, 4.0, "the request must give up at its timeout, not wait for the server")
+        self.assertLess(time.monotonic() - start, cut_off_limit(0.3), "the request must give up at its timeout, not wait for the server")
         self.assertIn("timed out", text)
 
     def test_github_commit_body_that_trickles_is_cut_off_by_the_deadline(self) -> None:
         # Bead 3nje: a byte every 50 ms never trips the 5 s per-request timeout; the 0.5 s budget must.
-        body = json.dumps({"sha": self.commit}).encode()
-        self.server.routes[f"/repos/{self.REPO}/commits/{self.commit}"] = lambda: Response(200, {}, body, byte_delay=0.05)
+        body = trickle_pad(json.dumps({"sha": self.commit}).encode())
+        self.server.routes[f"/repos/{self.REPO}/commits/{self.commit}"] = lambda: Response(200, {}, body, byte_delay=TRICKLE_BYTE_S)
         start = time.monotonic()
         with mock.patch.object(prov, "GH_COMMIT_TIMEOUT_S", 5), mock.patch.object(prov, "GH_COMMIT_BUDGET_S", 0.5):
             text = self.assertRefuses("GitHub")
-        self.assertLess(time.monotonic() - start, 3.0, "the trickle ran past the deadline")
+        self.assertLess(time.monotonic() - start, cut_off_limit(0.5), "the trickle ran past the deadline")
         self.assertIn("time budget", text)
 
     # -- refusal 4b: the commit must be on a branch or tag of the repo itself (bead ty5r) -------
