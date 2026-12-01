@@ -43,9 +43,8 @@ fi
 [ -x "$LLAMA_BIN" ] || { echo "[!] llama-server not built. Run scripts/setup-mac-host.sh first."; exit 1; }
 [ -f "$RERANK_PATH" ] || {
   echo "[!] Reranker model not present at $RERANK_PATH."
-  echo "    Fetch with:"
-  echo "      hf download gpustack/bge-reranker-v2-m3-GGUF $RERANK_FILE --local-dir $MODELS_DIR"
-  echo "    Or override RERANK_FILE=… to point at another reranker GGUF."
+  echo "    Get it through the provenance tool (manifest entry bge-reranker-v2-m3-gguf-q8_0@3093af03):"
+  echo "    scripts/ops/provenance/provenance.py, see docs/MODEL_PROVENANCE.md."
   exit 1
 }
 

@@ -44,9 +44,8 @@ fi
 [ -x "$LLAMA_BIN" ] || { echo "[!] llama-server not built. Run scripts/setup-mac-host.sh first."; exit 1; }
 [ -f "$EMBED_PATH" ] || {
   echo "[!] Embedding model not present at $EMBED_PATH."
-  echo "    Fetch with:"
-  echo "      hf download gpustack/bge-m3-GGUF $EMBED_FILE --local-dir $MODELS_DIR"
-  echo "    Or override EMBED_FILE=… to point at another GGUF you already have."
+  echo "    Get it through the provenance tool (manifest entry bge-m3-gguf-q8_0@2d48f173):"
+  echo "    scripts/ops/provenance/provenance.py, see docs/MODEL_PROVENANCE.md."
   exit 1
 }
 
