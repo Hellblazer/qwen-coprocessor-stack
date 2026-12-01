@@ -20,7 +20,7 @@ A consolidation of everything we've learned about Qwen3.6-35B-A3B as a
 local coprocessor through the nexus integration exploration
 (2026-05-10 → 2026-05-16). Companion to:
 
-- [`docs/integrations/qwen-dispatch-nexus.md`](../integrations/qwen-dispatch-nexus.md) — design sketch + shipped state
+- [`docs/history/qwen-dispatch-nexus.md`](qwen-dispatch-nexus.md) — design sketch + shipped state
 - [`docs/integrations/qwen-offload-audit-2026-05-14.md`](qwen-offload-audit-2026-05-14.md) — original candidate audit
 - [`docs/integrations/qwen-offload-2026-05-session-summary.md`](qwen-offload-2026-05-session-summary.md) — chronological session record
 - nexus [`CHANGELOG.md`](https://github.com/Hellblazer/nexus/blob/main/CHANGELOG.md) `[Unreleased] § Qwen offload integration`
@@ -319,7 +319,7 @@ export NEXUS_TIER_B_DISPATCHER=qwen_agent
 
 **Prerequisite for tier-B routing:** install the `nx` Qwen Code
 extension at `~/.qwen/extensions/nx/qwen-extension.json` (snippet in
-`docs/integrations/qwen-dispatch-nexus.md`).
+`docs/history/qwen-dispatch-nexus.md`).
 
 **Prerequisite for any MCP-stdio integrator:** supervisor must be
 ≥ v0.9.0 (PR #1 pino-to-stderr fix — the only piece of this

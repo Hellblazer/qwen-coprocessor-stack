@@ -1,111 +1,196 @@
 # qwen-coprocessor-stack
 
-A small router that lets Claude Code hand cheap, bulk work to other models —
-local ones on your own hardware, or remote OpenAI-compatible endpoints you
-already pay for.
+This project lets Claude Code send bulk work to other models. The bulk work is
+extraction, JSON output, OCR, embeddings, reranking, and long coding tasks.
+Claude keeps the hard parts: judgment, design, and difficult debugging.
 
-It is, honestly, yet another router. What it routes is the part worth caring
-about: work you'd rather not pay Claude's rate for, or burn Claude's context
-window on.
+The stack has three parts:
 
-## What problem this solves
+- A **supervisor**: a Node process, `qwen-agent-server`, that Claude Code starts
+  as an MCP (Model Context Protocol) server. It exposes the `qwen_*` tools.
+- A **pool** of **backends**. A backend is one OpenAI-compatible endpoint: a
+  llama.cpp or MLX model on your own hardware, or a remote API such as
+  OpenRouter. The supervisor picks a backend for each call.
+- A **plugin**, `qwen-stack`, that installs the supervisor into Claude Code and
+  adds the `/qwen-stack:*` commands.
 
-Claude Code is worth its tokens for the hard parts — judgment, architecture,
-tricky debugging. A lot of the work it gets handed isn't that: bulk extraction,
-schema-bounded JSON, OCR, embeddings and reranking, a long grinding coding task.
-Paying Claude's rate for that, and spending its context window on it, is waste.
+## Host layout
 
-This wires a pool of cheaper models into Claude Code as coprocessors. Claude
-stays in charge and runs unmodified on its normal subscription; it gains a few
-`qwen_*` tools that let it delegate the cheap, bulk work to whatever backend in
-the pool fits — a local model on the Mac, a model on a GPU box, or a remote API.
+The diagram shows one Claude Code session and the backends it can reach. Each
+Claude Code session starts its own supervisor. The Mac slots are held by
+launchd services, the macOS job runner. The GPU box runs one llama.cpp server.
 
 ```mermaid
 flowchart LR
-  CC["Claude Code<br/>(unmodified)"]
-  SUP["qwen-agent-server<br/>(supervisor / router)"]
-  B1["local model<br/>(llama.cpp / MLX, Mac)"]
-  B2["model on a GPU box"]
-  B3["remote API<br/>(OpenRouter, Together, …)"]
+  CC["Claude Code session"]
+  SUP["supervisor<br/>(qwen-agent-server)"]
   CC -->|"qwen_* tools"| SUP
-  SUP --> B1
-  SUP --> B2
-  SUP --> B3
+  subgraph MAC["Mac (keepalive-mac.sh)"]
+    VM["vision-mac :8083<br/>MLX, Qwen2.5-VL"]
+    EL["embed-local :8081<br/>llama.cpp, bge-m3"]
+    RL["rerank-local :8082<br/>llama.cpp, bge-reranker-v2-m3"]
+    CM["coder-mac :8085<br/>MLX, Qwen3-Coder-Next"]
+    IM["inkling-mac :8086<br/>phlegethon, pin_only"]
+  end
+  subgraph BOX["GPU box"]
+    CB["coder-box :1235<br/>llama.cpp, Qwen3-Coder-Next"]
+  end
+  OR["OpenRouter<br/>(remote, OpenAI-compatible)"]
+  SUP --> VM
+  SUP --> EL
+  SUP --> RL
+  SUP --> CM
+  SUP --> IM
+  SUP --> CB
+  SUP --> OR
 ```
 
-Any OpenAI-compatible endpoint can be a backend — llama.cpp, MLX, or a hosted
-provider. Qwen 3.6 on local hardware is the default workhorse, but nothing in the
-router is Qwen-specific.
+`pin_only` means a backend is never picked automatically. Only an explicit
+pin, a role, or a dispatch provider can reach it. See the
+[User Guide](docs/USER_GUIDE.md#paid-and-pin-only-backends).
 
-## Why a router in the middle
+## Install
 
-You could point Claude at a raw endpoint yourself. The supervisor is what makes a
-mixed pool of models actually usable as a delegation target:
+This path was tested on 2026-11-30. You need three things on the machine where
+Claude Code runs:
 
-- It keeps each stateful session **warm on one backend**, so the model isn't
-  re-reading the whole context every turn (~98% prefix-cache hit on turn 2).
-- It **routes across the pool** from a config file — by modality (chat / vision /
-  embedding / rerank), tier (local / remote), a prompt-size capacity heuristic,
-  and health — then load-balances by weighted round-robin.
-- It carries **per-backend credentials** for remote authed providers
-  (`api_key` / `api_key_env`, custom `headers`), so OpenRouter/Together/Fireworks
-  are just more backends.
-- It can hand a spawned coprocessor **exactly the tools a task needs** —
-  per-spawn MCP servers and subagents, or one-flag code-intelligence
-  (`codeIntel: true`, an agent-lsp symbol graph) — without a host-installed
-  extension.
-- It **aborts a runaway** before an open-ended task overruns the context window
-  and crashes the backend.
-- It returns a **typed result** a downstream app can build against, the same
-  whether the work ran locally or on a remote API.
+1. Claude Code.
+2. Node 20 or later.
+3. The Qwen Code CLI, which provides the `qwen` command.
 
-## Quick start
+The plugin starts the published npm package `qwen-agent-server@0.14.0` with
+`npx`. You do not build anything.
 
-Needs Node 20+ and Claude Code on the Mac, plus at least one backend.
+1. Install the Qwen Code CLI:
 
-**With a local backend** (build llama.cpp + Metal, download Qwen 3.6 27B, ~25 GB):
+   ```bash
+   npm install -g @qwen-code/qwen-code
+   qwen --version
+   ```
 
-```bash
-./scripts/setup-mac-host.sh
-./scripts/start-stack.sh
+   If `qwen --version` prints a version, the CLI is on `PATH`. If `qwen` is not
+   on `PATH`, set `QWEN_REAL_BIN` to the absolute path of the `qwen` binary. Set
+   it in the environment that starts Claude Code. The supervisor exits at
+   startup if it finds neither.
 
-# Build the supervisor and install it as a Claude Code plugin.
-( cd mcp-bridges/qwen-agent-server && npm install )
-claude plugin marketplace add /path/to/this/repo
-claude plugin install qwen-stack@qwen-stack
+2. Add the marketplace:
 
-# Run Claude Code anywhere — the qwen_* tools are now available.
-claude
+   ```bash
+   claude plugin marketplace add https://github.com/Hellblazer/qwen-coprocessor-stack.git
+   ```
+
+3. Install the plugin:
+
+   ```bash
+   claude plugin install qwen-stack@qwen-stack
+   ```
+
+4. Start Claude Code. The `qwen_*` tools are now available.
+
+5. Add at least one backend to `~/.qwen-coprocessor-stack/config.json`. See
+   the next section.
+
+6. Check the stack with `/qwen-stack:status`.
+
+## Minimal config
+
+The supervisor reads backends from `~/.qwen-coprocessor-stack/config.json`.
+This file has one local backend. Replace the URL and model with your own.
+
+```json
+{
+  "backends": [
+    {
+      "id": "local",
+      "url": "http://localhost:8080/v1",
+      "model": "your-model-name",
+      "tier": "local",
+      "capacity": "fast",
+      "weight": 1,
+      "ctx_size": 32768,
+      "modality": "text"
+    }
+  ]
+}
 ```
 
-Stop the local server with `./scripts/stop-stack.sh`.
+A local backend is a server that you run yourself. It must speak the
+OpenAI-compatible API. Examples are llama-server and `mlx_lm.server`.
 
-**Remote only, no local GPU:** skip the first two lines. Add a remote backend to
-`~/.qwen-coprocessor-stack/config.json` (start from
-[`config/coprocessor-pool-openrouter.example.json`](config/coprocessor-pool-openrouter.example.json))
-and put its key in the environment via `api_key_env`. See the
-[User Guide](docs/USER_GUIDE.md#recipe-add-and-pool-backends).
+A remote API needs a key. Set `api_key_env` to the name of an environment
+variable, and set that variable in the environment that starts the supervisor.
+Do not write the key in the file. This example uses OpenRouter, and `pin_only`
+keeps it out of automatic choices:
 
-Check health any time with `/qwen-stack:status`.
+```json
+{
+  "backends": [
+    {
+      "id": "openrouter-example",
+      "url": "https://openrouter.ai/api/v1",
+      "model": "vendor/model-name",
+      "tier": "remote",
+      "capacity": "heavy",
+      "modality": "text",
+      "api_key_env": "OPENROUTER_API_KEY",
+      "pin_only": true
+    }
+  ]
+}
+```
 
-## The tools, briefly
+Replace `vendor/model-name` with a model id from OpenRouter. A call reaches this
+backend when it names it with `opts.backend` set to `openrouter-example`, or
+through a dispatch provider that pins it.
 
-Claude usually picks these for you; you just ask it to delegate.
+The example files in [`config/`](config/) show complete pools. The
+[User Guide](docs/USER_GUIDE.md#add-and-pool-backends) explains each field.
 
-| Shape | Tools |
+To run local models, see [Development and operations](docs/DEVELOPMENT.md)
+and [Model provenance](docs/MODEL_PROVENANCE.md). Every model file that a
+backend serves must be in the manifest. Use `provenance.py` to add one.
+
+## First call
+
+After the install, ask Claude in plain words. For example:
+
+> Use qwen_chat to classify these three lines as bug, question or request.
+
+Then paste the three lines. Claude calls `qwen_chat`. The result holds the
+model's reply as text. The first call can take
+longer than later calls, because a local server may need time to load its model.
+
+## Tools
+
+The supervisor registers 21 tools. Claude usually picks them for you. You
+only need to ask Claude to delegate work.
+
+| Group | Tools |
 |---|---|
-| Stateful session | `qwen_spawn` · `qwen_poll` · `qwen_send` · `qwen_stop` · `qwen_sessions` |
-| One-shot | `qwen_oneshot` (text, schema-bounded) · `qwen_oneshot_vision` (image+text) |
-| Agentic dispatch | `qwen_dispatch` (one-shot repo task → typed `Artifact[]`) |
-| Direct modality | `qwen_embed` · `qwen_rerank` · `qwen_tokenize` · `qwen_chat` |
+| Stateful qwen session | `qwen_spawn` · `qwen_poll` · `qwen_send` · `qwen_stop` · `qwen_sessions` |
+| One-shot | `qwen_oneshot` · `qwen_oneshot_vision` |
+| Agentic dispatch (opt-in per Claude Code session) | `qwen_dispatch` |
+| Direct modality | `qwen_chat` · `qwen_embed` · `qwen_rerank` · `qwen_tokenize` |
 | Operate | `qwen_backends` · `qwen_extensions` · `qwen_reload_extensions` · `qwen_settings` |
+| Extension lifecycle | `qwen_extension_install` · `qwen_extension_remove` · `qwen_extension_enable` · `qwen_extension_disable` · `qwen_extension_update` |
 
-## More info
+The [User Guide](docs/USER_GUIDE.md) shows the inputs and the output of each
+group.
 
-- **[User Guide](docs/USER_GUIDE.md)** — what you can hand off and how, with
-  examples; adding and pooling backends; troubleshooting.
-- **[Architecture](docs/ARCHITECTURE.md)** — how the router works and the design
-  choices worth knowing.
-- **[Development & Operations](docs/DEVELOPMENT.md)** — building, testing,
-  releasing, and the operational lessons.
-- **[Decision records](docs/rdr/)** — the full rationale, decision by decision.
+## Documents
+
+- [User Guide](docs/USER_GUIDE.md): recipes for each kind of task, backend
+  setup, dispatch, extensions, and troubleshooting. Its last part is for
+  operators of our own hosts.
+- [Architecture](docs/ARCHITECTURE.md): how the router chooses a backend and how
+  the dispatch path works.
+- [Development and operations](docs/DEVELOPMENT.md): build, test, release, and
+  the operating notes for our hosts.
+- [Model provenance](docs/MODEL_PROVENANCE.md): how a model or runtime enters
+  the manifest.
+- [Embed, rerank, and tokenize](docs/integrations/embed-rerank-tokenize.md): the
+  wire details of the direct calls for these three tools.
+- [Dispatch operator contract](docs/contracts/qwen-dispatch-operator-contract.md):
+  the wire shape of `qwen_dispatch`.
+- [Decision records](docs/rdr/): the reasons for each decision.
+- [History](docs/history/README.md): dated records that are no longer current.

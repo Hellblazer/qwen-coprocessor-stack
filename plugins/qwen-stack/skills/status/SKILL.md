@@ -14,7 +14,7 @@ Single-screen sanity check for the whole stack. Read-only — never writes anyth
 ### 1. Plugin version + repo state
 
 - Resolve the repo root: `pgrep -f qwen-agent-server/dist/server.js | head -1 | xargs -I{} ps -p {} -o args=` and back out the repo root from the `dist/server.js` path (strip the `mcp-bridges/qwen-agent-server/dist/server.js` suffix). If the supervisor isn't running, fall back to `git rev-parse --show-toplevel` from the user's current cwd (only useful when they're inside the repo).
-- `cat <repo>/.claude-plugin/plugin.json` — read `name`, `version`.
+- `cat <repo>/plugins/qwen-stack/.claude-plugin/plugin.json` — read `name`, `version`.
 - `git -C <repo> log -1 --format='%h %s (%cr)'` for the current commit.
 - Optional: `git -C <repo> status --short | head -3` if dirty (note as "uncommitted local changes").
 
@@ -49,7 +49,7 @@ This section is the operator's window into the budget guardrail in action; it's 
 - `~/.qwen-coprocessor-stack/config.json`:
   - if absent: note "absent (built-in default)".
   - if present: show path + size + last-modified.
-- `echo "${QWEN_DEFAULT_EXTENSIONS:-}"`, `echo "${QWEN_ADMIN_TOOLS:-}"`, `echo "${QWEN_MAX_CONTEXT_TOKENS:-}"`, `echo "${QWEN_MAX_TOOL_CALLS:-}"` — operator-facing knobs worth surfacing. Show "(unset)" if not set.
+- `echo "${QWEN_DEFAULT_EXTENSIONS:-}"`, `echo "${QWEN_MAX_CONTEXT_TOKENS:-}"`, `echo "${QWEN_MAX_TOOL_CALLS:-}"` — operator-facing knobs worth surfacing. Show "(unset)" if not set.
 
 ### 6. Red flags
 
@@ -87,7 +87,6 @@ Config
   QWEN_DEFAULT_EXTENSIONS: (unset)
   QWEN_MAX_CONTEXT_TOKENS: (unset)
   QWEN_MAX_TOOL_CALLS:     (unset)
-  QWEN_ADMIN_TOOLS:        (unset)
   config.json:             192 B, modified 3h ago
 
 Notes
