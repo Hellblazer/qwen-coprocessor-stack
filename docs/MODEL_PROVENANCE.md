@@ -384,7 +384,7 @@ its own row, before anything is installed. The tree is built in a staging
 folder and renamed into place. It refuses a member the manifest does not list,
 a manifested file that is missing, a symlink that is not a bare name beside
 itself, any other non-regular file, and an existing install folder that is not
-identical (it never overwrites or deletes one). The versioned-dylib symlinks
+identical, file modes included (it never overwrites or deletes one). Modes are set to 0755 for an executable and 0644 for the rest, whatever the archive says. The versioned-dylib symlinks
 the release carries (`libggml.1.dylib` and the like) are recreated and are not
 hashed on their own.
 
@@ -397,7 +397,7 @@ must be a bare name that resolves in the same folder to a regular dylib. A
 scripts read them. The gate passes the path to the start script in
 `QWEN_GATED_LLAMA_BIN`, and the script refuses another. For a server that is
 already running, the gate also requires that its executable is that path and
-that the file has not changed since the process started. A refusal at adopt is
+that neither it nor any dylib beside it has changed since the process started. A refusal at adopt is
 an `ALERT`, and the server is left running. `LLAMA_RUNTIME_ID` in the
 keepalive's environment names another entry. A new build changes
 `LLAMA_RUNTIME_ID`, `LLAMA_RT_DYLIB_COUNT` and the default in both start scripts together.

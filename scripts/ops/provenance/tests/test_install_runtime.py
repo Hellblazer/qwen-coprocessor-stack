@@ -220,17 +220,34 @@ class InstallRuntimeTests(unittest.TestCase):
         self.assertEqual(rc, 1)
         self.assertRefused(errors, "not a regular file or a symlink")
 
-    def test_a_path_that_escapes_refused(self) -> None:
-        for name in ("../escape", "/abs/path"):
+    def test_a_manifested_path_that_escapes_is_refused_by_the_path_check(self) -> None:
+        # the manifest lists the escaping name too, so only the path check can refuse it
+        for name, needle in (("../escape", "'..' path segment"), ("/abs/path", "absolute path")):
             with self.subTest(name=name):
                 ti = tarfile.TarInfo(name)
                 ti.size = 1
                 build_archive(self.archive, extra=[(ti, b"x")])
-                self.write_manifest(entry_for(self.archive))
+                entry = entry_for(self.archive)
+                entry["files"].append({"path": name, "sha256": hashlib.sha256(b"x").hexdigest(), "size": 1})
+                self.write_manifest(entry)
                 rc, _, errors = self.install()
                 self.assertEqual(rc, 1)
-                self.assertRefused(errors, "refusing")
-                self.assertFalse((self.tmp / "escape").exists())
+                self.assertRefused(errors, needle)
+                self.assertFalse((self.runtimes / "escape").exists())
+                self.assertFalse(self.dest.exists())
+
+    def test_installed_modes_are_normalised_whatever_the_archive_says(self) -> None:
+        files = dict(FILES)
+        files["llama-b1/llama-server"] = (b"#!server\n", 0o4777)   # setuid, group/other writable
+        files["llama-b1/LICENSE"] = (b"mit", 0o666)
+        build_archive(self.archive, files=files)
+        self.write_manifest(entry_for(self.archive, files=files))
+        rc, _, errors = self.install()
+        self.assertEqual((rc, errors), (0, []))
+        self.assertEqual(stat.S_IMODE((self.dest / "llama-b1" / "llama-server").stat().st_mode), 0o755)
+        self.assertEqual(stat.S_IMODE((self.dest / "llama-b1" / "LICENSE").stat().st_mode), 0o644)
+        for d in (self.dest, self.dest / "llama-b1"):
+            self.assertEqual(stat.S_IMODE(d.stat().st_mode), 0o755)
 
     # -- refusals: the entry and the destination --------------------------------------------------------------
     def test_entries_that_are_not_an_origin_release_archive_refused(self) -> None:
@@ -278,6 +295,20 @@ class InstallRuntimeTests(unittest.TestCase):
         rc, _, errors = self.install()
         self.assertEqual(rc, 1)
         self.assertRefused(errors, "already exists")
+
+    def test_an_existing_install_whose_mode_drifted_is_refused(self) -> None:
+        self.write_manifest()
+        self.install()
+        binary = self.dest / "llama-b1" / "llama-server"
+        for path, bad, good in ((binary, 0o644, 0o755), (self.dest / "llama-b1", 0o777, 0o755), (self.dest, 0o700, 0o755)):
+            with self.subTest(path=path.name):
+                os.chmod(path, bad)
+                rc, _, errors = self.install()
+                self.assertEqual(rc, 1)
+                self.assertRefused(errors, "already exists")
+                os.chmod(path, good)
+                rc, _, errors = self.install()
+                self.assertEqual((rc, errors), (0, []), "back to the installed modes it is identical again")
 
     def test_a_missing_explicit_archive_is_refused_not_downloaded(self) -> None:
         self.write_manifest()

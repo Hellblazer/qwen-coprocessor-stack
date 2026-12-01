@@ -360,14 +360,25 @@ for slot in embed rerank; do
   run_ss "" "$tmp/no-llama/build/bin/llama-server"
   hasnt "$slot start script: an .env cannot set the gated llama-server itself" "refusing to start" "$tmp/ss.out"
   rm -f "$root/.env"
-  # with no LLAMA_BIN and no LLAMA_DIR the default is the installed release, as provenance.py runtime-path names it
-  run_ss_default() {   # the same, without LLAMA_DIR; the port is one nothing listens on, and the stand-in server exits at once
-    ( cd "$root" && env HOME="$tmp/home" MODELS_DIR="$tmp/gated" PROV_MANIFEST="$PROV_MANIFEST" QWEN_GATED_GGUF="" QWEN_GATED_LLAMA_BIN="$1" \
-        "${uc}_PORT=1" "${uc}_HEALTH_WAIT_SECS=1" bash "$root/scripts/start-$slot-server.sh" ) > "$tmp/ss.out" 2>&1; }
-  run_ss_default "$RTEXE"
-  hasnt "$slot start script: the default llama-server is the installed release" "refusing to start" "$tmp/ss.out"
-  run_ss_default "$tmp/elsewhere/llama-server"
-  has   "$slot start script: a different gated path is refused against that default" "but this script would run $RTEXE" "$tmp/ss.out"
+  # no LLAMA_BIN and no LLAMA_DIR: under the keepalive the gated path is the llama-server and python is never run here (a TCC-blocked
+  # interpreter would freeze the synchronous loop, bead b1y); on a manual run the installed release is asked of provenance.py, bounded
+  printf '#!/bin/sh\necho called >> "%s"\nexec "%s" "$@"\n' "$tmp/py-called" "$PYTHON" > "$tmp/py-spy"; chmod +x "$tmp/py-spy"
+  run_ss_default() {   # run_ss_default <gated llama-server or empty> [python]; the port is one nothing listens on, the stand-in server exits at once
+    ( cd "$root" && env HOME="$tmp/home" MODELS_DIR="$tmp/gated" PROV_MANIFEST="$PROV_MANIFEST" PYTHON="${2:-$tmp/py-spy}" QWEN_PROV_PY_TIMEOUT=1 \
+        QWEN_GATED_GGUF="" QWEN_GATED_LLAMA_BIN="$1" "${uc}_PORT=1" "${uc}_HEALTH_WAIT_SECS=1" bash "$root/scripts/start-$slot-server.sh" ) > "$tmp/ss.out" 2>&1; }
+  rm -f "$tmp/py-called"; run_ss_default "$RTEXE"
+  hasnt "$slot start script: the gated llama-server is accepted as the default" "refusing to start" "$tmp/ss.out"
+  has   "$slot start script: and it goes on to start it" "Starting llama-server" "$tmp/ss.out"
+  expect "$slot start script: and runs no python to find it" 0 "$([ -f "$tmp/py-called" ] && echo 1 || echo 0)"
+  rm -f "$tmp/py-called"; run_ss_default ""
+  expect "$slot start script: a manual run asks provenance.py for the installed release" 1 "$([ -f "$tmp/py-called" ] && echo 1 || echo 0)"
+  has   "$slot start script: and goes on to start it" "Starting llama-server" "$tmp/ss.out"
+  ( t0=$SECONDS; run_ss_default "" "$tmp/sleepy"; echo "$? $((SECONDS - t0))" > "$tmp/ss.rc" )
+  read -r ssrc sssecs < "$tmp/ss.rc"
+  expect "$slot start script: a hung interpreter ends the script with 1" 1 "$ssrc"
+  [ "$sssecs" -le 5 ] && echo "ok   $slot start script: within the bound (${sssecs}s)" || { echo "FAIL $slot start script took ${sssecs}s with a 1 s bound"; fails=$((fails+1)); }
+  has   "$slot start script: and says the lookup timed out, naming TCC" "timed out after 1s" "$tmp/ss.out"
+  has   "$slot start script: with the Full Disk Access hint" "TCC" "$tmp/ss.out"
 done
 
 # --- timeout bound: a hung interpreter refuses, it does not hang the loop -----------------------------------------
@@ -650,6 +661,14 @@ embed_adopt_ok; expect "adopt: a runtime that fails its hash refuses even when t
 mkrt; sleep 1; chmod 755 "$RTEXE"
 rerank_adopt_ok; expect "adopt: a binary changed after the server started refuses" 1 $?
 case "$(reason)" in *"newer than pid $SP1"*) echo "ok   adopt: and says the process runs an older image"; ;; *) echo "FAIL adopt: reason [$(reason)]"; fails=$((fails+1));; esac
+mkrt
+sleep 60 & SP4=$!   # started after the install
+FAKE_PID=$SP4; FAKE_ARGV0="$RTEXE"
+embed_adopt_ok; expect "adopt: a server started after the install, binary and dylibs, passes" 0 $?
+sleep 1; chmod 640 "$RTD/libllama.1.0.0.dylib"
+embed_adopt_ok; expect "adopt: a dylib changed after the server started refuses" 1 $?
+case "$(reason)" in *"libllama.1.0.0.dylib is newer than pid $SP4"*) echo "ok   adopt: and the reason names the dylib"; ;; *) echo "FAIL adopt: reason [$(reason)]"; fails=$((fails+1));; esac
+command kill "$SP4" 2>/dev/null
 mkrt
 # through adopt_gate: an ALERT, the server left running, and it is retried
 PROVENANCE_ENFORCE=1; SECONDS=9000; AL="$tmp/adopt-llama.log"; : > "$AL"

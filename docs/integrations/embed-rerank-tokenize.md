@@ -78,7 +78,10 @@ python3 scripts/ops/provenance/provenance.py install-runtime \
 ```
 
 It installs under `~/.qwen-coprocessor-stack/runtimes/llama.cpp-b12649-macos-arm64/`
-and prints the path of `llama-server`. `runtime-path --id <id>` prints the same
+and prints the path of `llama-server`. On a machine where the keepalive already
+runs, install first, then pull the change that gates it, then reload the keepalive
+promptly; the order is in
+[Reload a keepalive](../DEVELOPMENT.md#reload-a-keepalive). `runtime-path --id <id>` prints the same
 path without installing. A source build is still possible (set `LLAMA_DIR`, or
 `LLAMA_BIN` for one binary), but the Mac keepalive refuses to start or adopt a
 server that runs it, because it is not in the manifest.

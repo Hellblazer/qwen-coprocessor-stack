@@ -3437,16 +3437,25 @@ def cmd_runtime_path(args: argparse.Namespace) -> int:
 
 
 def _tree_fingerprint(root: Path) -> dict[str, tuple[str, str]]:
-    """{relative path: ("file", sha256) | ("link", target)} of everything under root, directories left out."""
-    out: dict[str, tuple[str, str]] = {}
+    """{relative path: ("file", "<sha256> <mode>") | ("link", target) | ("dir", mode)} of root and everything under it.
+
+    Modes (st_mode & 0o777) are part of it: an install whose binary lost its execute bit, or whose directory became
+    world-writable, is not the install this tool made, and is refused as different rather than called identical.
+    """
+    out: dict[str, tuple[str, str]] = {".": ("dir", f"{os.lstat(root).st_mode & 0o777:04o}")}
     for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
         for name in sorted(dirnames) + sorted(filenames):
             p = Path(dirpath) / name
             rel = p.relative_to(root).as_posix()
-            if p.is_symlink():
+            st = os.lstat(p)
+            if stat.S_ISLNK(st.st_mode):
                 out[rel] = ("link", os.readlink(p))
-            elif p.is_file():
-                out[rel] = ("file", sha256_file(p))
+            elif stat.S_ISDIR(st.st_mode):
+                out[rel] = ("dir", f"{st.st_mode & 0o777:04o}")
+            elif stat.S_ISREG(st.st_mode):
+                out[rel] = ("file", f"{sha256_file(p)} {st.st_mode & 0o777:04o}")
+            else:
+                out[rel] = ("other", "")
     return out
 
 
@@ -3516,6 +3525,12 @@ def _stage_archive(archive: Path, members: dict[str, dict[str, Any]], stage: Pat
             raise ProvenanceError(f"refusing: symlink {name!r} has the name of a file in the archive")
         link_path.parent.mkdir(parents=True, exist_ok=True)
         os.symlink(target, link_path)
+    # directories get 0755 whatever the umask, so the tree is the same on every install
+    os.chmod(stage, 0o755)
+    for dirpath, dirnames, _ in os.walk(stage, followlinks=False):
+        for d in dirnames:
+            if not os.path.islink(os.path.join(dirpath, d)):
+                os.chmod(os.path.join(dirpath, d), 0o755)
 
 
 def cmd_install_runtime(args: argparse.Namespace) -> int:

@@ -23,18 +23,34 @@ if [ -f "$ROOT/.env" ]; then
   set -a; . "$ROOT/.env"; set +a
 fi
 
-# llama-server: LLAMA_BIN if set; else LLAMA_DIR/build/bin/llama-server (a source build) if LLAMA_DIR is set; else the
-# manifested release archive that `scripts/ops/provenance/provenance.py install-runtime --id $LLAMA_RUNTIME_ID` installed
-# under ~/.qwen-coprocessor-stack/runtimes (RDR-016, bead 7mks). Only that one passes the keepalive's gate.
+# llama-server: LLAMA_BIN if set; else LLAMA_DIR/build/bin/llama-server (a source build) if LLAMA_DIR is set; else the path the
+# keepalive gated (QWEN_GATED_LLAMA_BIN, which it asked provenance.py for, bounded); else, for a manual run, the manifested release
+# archive that `scripts/ops/provenance/provenance.py install-runtime --id $LLAMA_RUNTIME_ID` installed under
+# ~/.qwen-coprocessor-stack/runtimes (RDR-016, bead 7mks). Only that one passes the keepalive's gate. The keepalive runs this script
+# synchronously, so the interpreter is never run here on its path, and in a manual run it is bounded: a python blocked by macOS TCC
+# would otherwise hang the loop (bead b1y).
 LLAMA_RUNTIME_ID="${LLAMA_RUNTIME_ID:-llama.cpp@b12649-macos-arm64}"
 if [ -z "${LLAMA_BIN:-}" ]; then
   if [ -n "${LLAMA_DIR:-}" ]; then
     LLAMA_BIN="$LLAMA_DIR/build/bin/llama-server"
+  elif [ -n "$GATED_LLAMA_BIN" ]; then
+    LLAMA_BIN="$GATED_LLAMA_BIN"
   else
-    PYTHON="$(command -v /opt/homebrew/bin/python3 2>/dev/null || command -v python3 2>/dev/null || echo python3)"
-    LLAMA_BIN="$("$PYTHON" "$ROOT/scripts/ops/provenance/provenance.py" runtime-path --manifest "${PROV_MANIFEST:-$ROOT/models/MANIFEST.json}" \
-      --id "$LLAMA_RUNTIME_ID" --runtimes-dir "$HOME/.qwen-coprocessor-stack/runtimes")" \
-      || { echo "[!] no llama-server path for $LLAMA_RUNTIME_ID (see the provenance tool's message above)."; exit 1; }
+    PY_TIMEOUT="${QWEN_PROV_PY_TIMEOUT:-20}"
+    case "$PY_TIMEOUT" in ''|*[!0-9]*|0) PY_TIMEOUT=20 ;; esac
+    PYTHON="${PYTHON:-$(command -v /opt/homebrew/bin/python3 2>/dev/null || command -v python3 2>/dev/null || echo python3)}"
+    py_rc=0
+    LLAMA_BIN="$(/usr/bin/perl -e 'alarm shift; exec @ARGV' "$PY_TIMEOUT" "$PYTHON" "$ROOT/scripts/ops/provenance/provenance.py" runtime-path \
+      --manifest "${PROV_MANIFEST:-$ROOT/models/MANIFEST.json}" --id "$LLAMA_RUNTIME_ID" \
+      --runtimes-dir "$HOME/.qwen-coprocessor-stack/runtimes")" || py_rc=$?
+    if [ "$py_rc" -ne 0 ] || [ -z "$LLAMA_BIN" ]; then
+      if [ "$py_rc" -eq 142 ]; then
+        echo "[!] looking up the llama-server path for $LLAMA_RUNTIME_ID timed out after ${PY_TIMEOUT}s: $PYTHON is probably blocked by macOS TCC (grant Full Disk Access to Homebrew's Python.app)."
+      else
+        echo "[!] no llama-server path for $LLAMA_RUNTIME_ID (see the provenance tool's message above)."
+      fi
+      exit 1
+    fi
   fi
 fi
 # Models live outside the repo (keeps the plugin source tree small enough for

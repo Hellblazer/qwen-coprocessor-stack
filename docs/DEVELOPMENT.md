@@ -779,6 +779,26 @@ server. The example pool, `config/coprocessor-pool-coder-mac.example.json`, has
 the correct value. When `reason-mac` is enabled, its backend's `default_model`
 must be the pinned snapshot path too.
 
+**Moving `embed-local` and `rerank-local` onto the manifested llama.cpp** (bead 7mks)
+needs these steps in this order. The keepalive runs out of the repo checkout, so
+the script it runs changes when you pull, and the new gate refuses to launch
+until the runtime is installed.
+
+1. Install the runtime first:
+   `python3 scripts/ops/provenance/provenance.py install-runtime --id llama.cpp@b12649-macos-arm64`.
+   It installs under `~/.qwen-coprocessor-stack/runtimes/llama.cpp-b12649-macos-arm64/`
+   and does nothing when that folder already holds the same tree.
+2. Pull the merged change into the live checkout.
+3. Reload promptly (the steps above). A running bash reads its script by byte
+   offset, so a keepalive left running across the pull can misread it.
+
+Check that neither `.env` nor the plist sets `LLAMA_DIR` or `LLAMA_BIN`: either one
+points the servers at a binary the manifest does not list, and the gate refuses it.
+The reload stops the two old servers (their pidfiles) and the new keepalive starts
+them on the new binary. If an old server survives, the keepalive logs
+`ALERT ... adopt gate: pid N runs ...` and leaves it running. Stop it by pid and the
+next tick starts the new one.
+
 For the box keepalive, use the label `com.qwen.coprocessor-keepalive`. launchd
 reads the plist environment when the job loads. Change a variable in the plist,
 then reload. A reload restarts every child of the Mac keepalive. A reload of the

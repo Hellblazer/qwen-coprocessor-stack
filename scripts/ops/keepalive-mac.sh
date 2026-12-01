@@ -338,9 +338,9 @@ llama_prov_ok(){
   llama_runtime_check || { LLAMA_EXE=""; return 1; }
 }
 # llama_exe_adopt_ok <port>: the server listening there is running LLAMA_EXE (the path llama_prov_ok just passed), and that
-# file has not changed since the process started (inkling_stale_ok). Nothing listening passes: adopt_gate has nothing to judge.
+# file, and every dylib beside it, has not changed since the process started (inkling_stale_ok). Nothing listening passes: adopt_gate has nothing to judge.
 llama_exe_adopt_ok(){
-  local pid cmd argv0
+  local pid cmd argv0 f
   pid=$(lsof -tiTCP:"$1" -sTCP:LISTEN 2>/dev/null | head -1)
   [ -n "$pid" ] || return 0
   cmd=$(ps -o command= -p "$pid" 2>/dev/null)
@@ -348,7 +348,12 @@ llama_exe_adopt_ok(){
   argv0=${cmd%% *}
   [ -n "$LLAMA_EXE" ] && [ "$(inkling_realpath "$argv0")" = "$(inkling_realpath "$LLAMA_EXE")" ] \
     || { PROV_REASON="pid $pid runs $argv0, not the gated $LLAMA_EXE"; return 1; }
-  inkling_stale_ok "$pid" "$LLAMA_EXE"
+  inkling_stale_ok "$pid" "$LLAMA_EXE" || return 1
+  # the server maps its dylibs at start as it does the binary: one rewritten since then is not the image that was hashed
+  for f in "$(dirname "$LLAMA_EXE")"/*.dylib; do
+    [ -f "$f" ] && [ ! -L "$f" ] || continue
+    inkling_stale_ok "$pid" "$f" || return 1
+  done
 }
 embed_prov_ok(){
   GATED_GGUF=""
