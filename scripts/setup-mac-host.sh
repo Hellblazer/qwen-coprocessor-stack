@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# Build llama.cpp with Metal and download the workhorse Qwen model on the M4 Max.
+# Build llama.cpp with Metal and check for the Qwen model on the M4 Max.
+# Models come only through scripts/ops/provenance/provenance.py (RDR-016); this script downloads none.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 MODELS_DIR="$ROOT/models"
 
-# Override these env vars to swap in a different Qwen quant or repo.
-HF_REPO="${HF_REPO:-unsloth/Qwen3.6-27B-GGUF}"
+# Override HF_FILE to use a different model file that is already in MODELS_DIR.
 HF_FILE="${HF_FILE:-Qwen3.6-27B-UD-Q6_K_XL.gguf}"
 MODEL_PATH="$MODELS_DIR/$HF_FILE"
 
@@ -18,8 +18,6 @@ fi
 echo "[*] Checking Homebrew dependencies..."
 command -v brew >/dev/null || { echo "[!] Homebrew required: https://brew.sh"; exit 1; }
 brew list cmake >/dev/null 2>&1 || brew install cmake
-# Hugging Face renamed `huggingface-cli` to `hf`; the old name now errors out.
-command -v hf >/dev/null 2>&1 || brew install hf
 
 LLAMA_DIR="${LLAMA_DIR:-$HOME/src/llama.cpp}"
 if [ ! -d "$LLAMA_DIR" ]; then
@@ -41,17 +39,10 @@ mkdir -p "$MODELS_DIR"
 if [ -f "$MODEL_PATH" ]; then
   echo "[+] Already present: $MODEL_PATH ($(du -h "$MODEL_PATH" | cut -f1))"
 else
-  echo "[*] Downloading $HF_REPO/$HF_FILE -> $MODELS_DIR (~25.6 GB)"
-  if ! hf download "$HF_REPO" "$HF_FILE" --local-dir "$MODELS_DIR"; then
-    echo
-    echo "[!] hf download failed."
-    echo "    Verify HF_REPO and HF_FILE — likely candidates:"
-    echo "      unsloth/Qwen3.6-27B-GGUF      (UD-Q6_K_XL, UD-Q8_K_XL, Q4_K_M, Q5_K_M, ...)"
-    echo "      bartowski/Qwen_Qwen3.6-27B-GGUF"
-    echo "      lmstudio-community/Qwen3.6-27B-GGUF"
-    echo "    Override with:  HF_REPO=... HF_FILE=... ./scripts/setup-mac-host.sh"
-    exit 1
-  fi
+  echo "[!] Model not present: $MODEL_PATH"
+  echo "    This script does not download models. Get the file through the provenance tool"
+  echo "    (scripts/ops/provenance/provenance.py, see docs/MODEL_PROVENANCE.md), then run this again."
+  exit 1
 fi
 
 cat <<EOF
