@@ -16,18 +16,19 @@ operations, see the [Development guide](DEVELOPMENT.md).
 
 | Term | Meaning in this repository |
 |------|----------------------------|
+| Claude Code session | One run of the Claude Code process. |
 | Supervisor | The Node.js MCP server in `mcp-bridges/qwen-agent-server/`. Claude Code starts it. |
 | Backend | One inference server that the supervisor can call. Each has an id, such as `coder-box`. Backends are declared in `~/.qwen-coprocessor-stack/config.json`. |
 | Pool | The set of backends that the router chooses from. |
 | Router | The code in `backends.ts` that picks one backend for a request. |
-| Session | One multi-turn task started by `qwen_spawn`. Sessions are held in the session pool. |
-| Dispatch | One agentic task that runs in a git worktree. It is started by `qwen_dispatch`. |
+| Qwen session | One multi-turn task started by `qwen_spawn`. The supervisor keeps qwen sessions in memory, up to a cap. |
+| Dispatch | One agentic task that runs in a git worktree. `qwen_dispatch` starts it. |
 | Manifest | `models/MANIFEST.json`. It records each model and runtime file, where it came from, and its hash. |
 | Keepalive | A script that starts a server, watches it, and restarts it when it fails. There are two: `keepalive-mac.sh` and `keepalive-coprocessor.sh`. |
 | Slot | One server that `keepalive-mac.sh` holds on a fixed port. |
 | Check-path | A `provenance.py check-path` call. The keepalive runs it before it starts a server. |
 | Adopt | The keepalive takes over a server that is already running. It does not start a new one. |
-| State json | `C:\claude-coordination\qwen-server-state.json` on the box. The box keepalive writes it on every launch. |
+| State file | `C:\claude-coordination\qwen-server-state.json` on the box. The box keepalive writes it on every launch. |
 | Pin | A request names one backend by id (`opts.backend`). The router does not choose. |
 
 ---
@@ -50,9 +51,9 @@ flowchart LR
 
 Claude Code runs as usual. It gains a set of `qwen_*` tools. When Claude calls
 one of them, the supervisor sends the work to a backend. The supervisor also
-manages the state around that work. It tracks which backend a session uses,
-how long a session lives, how much context it has used, and when to stop a
-run that has gone too far.
+manages the state around that work. It tracks which backend each qwen session
+uses, how long a qwen session lives, how much context it has used, and when to
+stop a run that has gone too far.
 
 The use case is delegation. Claude stays in charge of the task. Local Qwen
 models handle work that is high in volume or sensitive to cost. Examples are
@@ -68,16 +69,17 @@ package `qwen-agent-server` through `npx`. Users do not need to build it.
 A thin proxy would only forward requests. The supervisor does four more things.
 Each one is covered by a design record.
 
-1. **A session pool with fixed backend affinity.** A `qwen_spawn` call creates
-   a session. The session stays on the same backend for its whole life. The
-   backend's prefix cache therefore stays warm from one turn to the next. The
-   pool reaps sessions by least-recent use and by idle time.
+1. **Qwen sessions with fixed backend affinity.** A `qwen_spawn` call creates
+   a qwen session. The qwen session stays on the same backend for its whole
+   life. The backend's prefix cache therefore stays warm from one turn to the
+   next. The supervisor ends idle qwen sessions and removes the least recently
+   used ones when the cap is reached.
    ([RDR-001](rdr/RDR-001-qwen-coprocessor-mcp-server.md))
 2. **Routing from one config file.** The pool is declared as data. It can mix
    a chat model, an embedder, a reranker, and a remote API. Routing filters
    by modality, tier, capacity, and health. Then it balances the load. To add
-   a backend, edit the JSON. The supervisor applies the change on the next
-   spawn.
+   a backend, edit the JSON. The supervisor applies the change before the next
+   new qwen session or direct call.
 3. **A typed contract for dispatch.** A dispatch returns an `Artifact[]` list.
    The TypeScript and Python conformance suites both check the same golden
    fixture. A downstream orchestrator, such as
@@ -106,7 +108,7 @@ modules. The diagram shows the groups. The table after it lists every file in
 ```mermaid
 flowchart TB
   CC["Claude Code"] -->|"MCP stdio"| SRV["server.ts<br/>21 qwen_* tools"]
-  SRV --> POOLG["Pooled sessions<br/>pool.ts, session.ts,<br/>serialize.ts, threads.ts"]
+  SRV --> POOLG["Pooled qwen sessions<br/>pool.ts, session.ts,<br/>serialize.ts, threads.ts"]
   SRV --> DIRECT["Direct calls<br/>chat.ts, vision.ts, embed.ts,<br/>rerank.ts, tokenize.ts, openai-compat.ts"]
   SRV --> DISP["Dispatch<br/>dispatch-tool.ts, dispatch.ts,<br/>dispatch-registry.ts, worktree.ts"]
   SRV --> OPS["Operate<br/>extensions.ts, settings-page.ts,<br/>session-settings.ts, shutdown.ts"]
@@ -129,12 +131,12 @@ flowchart TB
 | `openai-compat.ts` | Shared request code for OpenAI-compatible endpoints. |
 | `permissions.ts` | The permission callback given to the SDK (`makeCanUseTool`). |
 | `pin-only.ts` | Error text for backends marked `pin_only`. It is kept apart from `backends.ts` so other modules can import it. |
-| `pool.ts` | The session pool. It enforces the cap (`QWEN_SUPERVISOR_MAX_SESSIONS`, default 3), evicts by least-recent use, and reaps idle sessions (`QWEN_SUPERVISOR_IDLE_TTL_MS`, default 30 minutes). |
+| `pool.ts` | The qwen session pool. It enforces the cap (`QWEN_SUPERVISOR_MAX_SESSIONS`, default 3). At the cap it removes a complete or error qwen session first. If there is none, it evicts the qwen session that was polled least recently, even if that session is running. It also ends idle qwen sessions (`QWEN_SUPERVISOR_IDLE_TTL_MS`, default 30 minutes). |
 | `rerank.ts` | The direct path for `qwen_rerank`. |
 | `serialize.ts` | A queue that runs tasks one at a time for each key. |
 | `server.ts` | The MCP entry point. It registers the tools. |
-| `session-settings.ts` | Per-session settings that come from the settings page. |
-| `session.ts` | One `QwenSession`. It is a state machine that wraps one SDK query. |
+| `session-settings.ts` | Settings for each qwen session, from the settings page. |
+| `session.ts` | One qwen session. It is a state machine that wraps one SDK query. |
 | `settings-page.ts` | A local settings page for a person to use. It is served on the loopback address. |
 | `shutdown.ts` | Graceful shutdown of the MCP server. |
 | `threads.ts` | In-memory threads for the one-shot tools, so a follow-up can continue an earlier call. |
@@ -148,7 +150,7 @@ The tool surface has 21 `qwen_*` tools. They fall into five groups:
 
 | Group | Tools |
 |-------|-------|
-| Pooled sessions | `qwen_spawn`, `qwen_poll`, `qwen_send`, `qwen_stop`, `qwen_sessions`, `qwen_oneshot` |
+| Pooled qwen sessions | `qwen_spawn`, `qwen_poll`, `qwen_send`, `qwen_stop`, `qwen_sessions`, `qwen_oneshot` |
 | Direct calls | `qwen_oneshot_vision`, `qwen_chat`, `qwen_embed`, `qwen_rerank`, `qwen_tokenize` |
 | Dispatch | `qwen_dispatch` |
 | Operate | `qwen_backends`, `qwen_extensions`, `qwen_reload_extensions`, `qwen_settings` |
@@ -156,43 +158,53 @@ The tool surface has 21 `qwen_*` tools. They fall into five groups:
 
 ---
 
-## How a session moves between states
+## How a qwen session moves between states
 
-A pooled session runs in four steps. `qwen_spawn` starts it. `qwen_poll` reads
-its state. `qwen_send` adds a turn. `qwen_stop` ends it. The supervisor does
-not wait for the model. `qwen_spawn` returns a `task_id` at once. The model
-runs in the background, and the caller polls for the result.
+A pooled qwen session is driven by four tools. `qwen_spawn` starts it.
+`qwen_poll` reads its state. `qwen_send` adds a turn. `qwen_stop` ends it. The
+supervisor does not wait for the model. `qwen_spawn` returns a `task_id` at
+once. The model runs in the background, and the caller polls for the result.
 
 ```mermaid
 stateDiagram-v2
   [*] --> running: qwen_spawn
   running --> idle: turn finishes,<br/>awaiting input
-  running --> complete: agent signals done
   running --> error: backend fault or<br/>budget exceeded
   idle --> running: qwen_send (next turn)
-  idle --> complete: agent ends
-  complete --> [*]: qwen_stop (idempotent)
-  error --> [*]: qwen_stop
+  running --> complete: qwen_stop
+  idle --> complete: qwen_stop
+  error --> [*]: qwen_stop (state stays error)
+  complete --> [*]
 ```
 
 The four states are `running`, `idle`, `complete`, and `error`. They are the
-values of `SessionState` in `types.ts`. `idle` ends a one-shot call. In a
-multi-turn session, `idle` can continue with `qwen_send`.
+values of `SessionState` in `types.ts`.
+
+- **Turn done.** When a turn finishes, the qwen session becomes `idle`. Its
+  result and its last assistant message are then set. A caller polls until the
+  state is `idle` or `error`.
+- **Complete.** `complete` follows `qwen_stop`. The supervisor does not set it
+  when a turn ends.
+- **Error.** `error` means a backend fault or a budget limit. `qwen_stop` does
+  not change an `error` state to `complete`.
+- **One-shot calls.** `qwen_oneshot` waits for `idle`, then stops the qwen
+  session.
 
 The inner model cannot ask a question through the usual tool. The supervisor
 removes `ask_user_question` from its tool list. A question therefore appears
 as plain text in the reply. The caller answers it with `qwen_send`. See
 [RDR-001 §Q1](rdr/RDR-001-qwen-coprocessor-mcp-server.md).
 
-**Multi-turn input.** Each session has one `streamInput` generator. `qwen_send`
-puts a message in a queue and wakes the generator. Messages wait in the queue.
-A wake-up is only a signal, so two quick sends do not merge into one turn.
+**Multi-turn input.** Each qwen session has one `streamInput` generator.
+`qwen_send` puts a message in a queue and wakes the generator. Messages wait in
+the queue. A wake-up is only a signal, so two quick sends do not merge into one
+turn.
 
-**Backend affinity.** A session stays on the backend it got at spawn. This keeps
-the prefix cache warm across turns. If the session moved to another server,
-the cache would start cold on every turn.
+**Backend affinity.** A qwen session stays on the backend it got at spawn. This
+keeps the prefix cache warm across turns. If the qwen session moved to another
+server, the cache would start cold on every turn.
 
-### How the session budget stops a run
+### How the qwen session budget stops a run
 
 The inner model does not compact its context during a run. A long run can add
 tool results until the context is full. The HTTP layer then fails with
@@ -210,8 +222,8 @@ flowchart LR
   P100 -->|yes| ERR["state=error<br/>code=context_exceeded"]
 ```
 
-There are two limits per session. `max_context_tokens` defaults to `111000`. If
-the chosen backend declares a context size, the default is
+There are two limits per qwen session. `max_context_tokens` defaults to
+`111000`. If the chosen backend declares a context size, the default is
 `floor(0.85 × ctx_size)`. `max_tool_calls` defaults to `0`, which means no
 limit. Each `qwen_poll` returns a live `budget` counter. A caller can slow down
 between thresholds. Each pressure event fires once. A caller that only reads
@@ -232,10 +244,10 @@ flowchart TD
   PIN -->|yes| RET["Return the named backend.<br/>No other step runs."]
   PIN -->|no| CF["Chat pool filter<br/>drop vision_only, no_agentic, pin_only;<br/>keep modality text or multimodal"]
   CF --> TIER["Tier filter (opts.tier)<br/>no match: keep the whole chat pool"]
-  TIER --> CAP["Capacity filter (fast or heavy)<br/>no match: keep the whole tier list"]
+  TIER --> CAP["Capacity filter (fast or heavy)<br/>no match: keep all tier candidates"]
   CAP --> SPINE["Shared step: kind exclusions,<br/>health (drop only explicit false),<br/>weighted round-robin"]
   SPINE -->|"one chosen"| OUT["Backend chosen"]
-  SPINE -->|"no survivor"| LOC["Same spine over the chat pool,<br/>tier local only"]
+  SPINE -->|"no healthy candidate"| LOC["Same spine over the chat pool,<br/>tier local only"]
   LOC --> OUT
 ```
 
@@ -257,29 +269,40 @@ The steps for `chooseBackend`, in order:
    is at least `ROUTER_HEAVY_THRESHOLD_TOKENS` (default 2000). A prompt is also
    `heavy` when it contains a word from `ROUTER_HEAVY_KEYWORDS` (default
    `prove,derive,architect,design`). Any other prompt is `fast`. The router
-   keeps backends with that capacity. If none match, it keeps all of them.
+   keeps the backends with that capacity. If no candidate has that capacity,
+   the router keeps every candidate from the tier step. A capacity mismatch
+   does not fail the request.
 5. **Shared step.** The step runs three checks in this order:
    - Kind exclusions. A backend that sets `no_schema` is dropped for requests
      that carry a JSON schema. No other kind exclusion is set in the current
      code.
    - Health. A backend is dropped only when its health probe returned an
-     explicit `false`. An unprobed backend counts as healthy. This keeps a cold
-     spawn from waiting on a probe. Probes run in the background.
+     explicit `false`. An unprobed backend counts as healthy. See
+     [Health probe and expected build](#health-probe-and-expected-build).
    - Weighted round-robin across the survivors. A `weight` of zero or less is
      set to 1.
-6. **Local fallback.** If the shared step finds no survivor, the router runs
-   the same step again. This time the candidates are chat-pool backends with
-   tier `local`.
+6. **Local fallback.** If the shared step finds no healthy candidate, the
+   router runs the same step again. This time the candidates are the chat-pool
+   backends with tier `local`. The fallback runs only in that case.
 
 ### Health probe and expected build
 
 The probe checks `/health` at the host root. If that fails, it checks
-`/v1/models`. When a backend sets `expected_build`, the probe also reads
-`/props` from llama-server. The `build_info` field must contain the expected
-string. If it does not, the backend is marked unhealthy. This stops a
-different llama-server build on the same port from receiving traffic. The
-router logs one warning for each mismatch episode. Without `expected_build`,
-the probe does not call `/props`.
+`/v1/models`. Each URL has a 2 second timeout. When a backend sets
+`expected_build`, the probe also reads `/props` from llama-server. The
+`build_info` field must contain the expected string. If it does not, the
+backend is marked unhealthy. This stops a different llama-server build on the
+same port from receiving traffic. The router logs one warning for each
+mismatch episode. Without `expected_build`, the probe does not call `/props`.
+
+Results are kept for 30 seconds.
+
+- A backend with no cached result is probed inline before the router chooses.
+  A probe that times out counts as unhealthy. That result is kept for 30
+  seconds.
+- A stale result, older than 30 seconds, is returned at once. A background
+  refresh then starts.
+- A null result is stored only when the probe throws. Null counts as healthy.
 
 ### The other two selectors
 
@@ -333,9 +356,13 @@ with `opts.backend`, or route it by role.
 
 ### Config file
 
-The router reads `~/.qwen-coprocessor-stack/config.json`. It caches the file by
-modification time and applies changes on the next spawn. A session that is
-already running stays on its backend. Config edits affect new spawns only.
+The router reads `~/.qwen-coprocessor-stack/config.json`. The supervisor
+re-reads the file before each new qwen session, before `qwen_backends`, before
+the settings page shows its backend list, and before each direct call of
+`qwen_chat`, `qwen_embed`, `qwen_rerank`, or `qwen_tokenize`. The parsed file
+is cached by modification time, so an unchanged file is not parsed again. A
+running qwen session keeps the backend it started with. Config edits therefore
+affect new qwen sessions and direct calls only.
 
 ---
 
@@ -346,7 +373,7 @@ path that fits the work.
 
 ```mermaid
 flowchart TB
-  subgraph pooled["Pooled sessions (fixed backend, multi-turn)"]
+  subgraph pooled["Pooled qwen sessions (fixed backend, multi-turn)"]
     SPAWN["qwen_spawn, qwen_poll, qwen_send, qwen_stop"]
     ONESHOT["qwen_oneshot (spawn, wait, stop,<br/>optional JSON-schema retry)"]
   end
@@ -364,7 +391,7 @@ flowchart TB
 
 | Path | Tools | State kept | Notes |
 |------|-------|------------|-------|
-| Pooled sessions | `qwen_spawn`, `qwen_poll`, `qwen_send`, `qwen_stop`, `qwen_oneshot` | Session in the pool, with backend affinity and the budget | Goes through the SDK. |
+| Pooled qwen sessions | `qwen_spawn`, `qwen_poll`, `qwen_send`, `qwen_stop`, `qwen_oneshot` | Qwen session in memory, with backend affinity and the budget | Goes through the SDK. |
 | Direct calls | `qwen_oneshot_vision`, `qwen_chat`, `qwen_embed`, `qwen_rerank`, `qwen_tokenize` | None | Posts OpenAI-compatible requests straight to a backend. The SDK accepts only text, so vision must use this path. |
 | Dispatch | `qwen_dispatch` | One run in one worktree | Returns a typed `Artifact[]`. This is the contract that an orchestrator calls. |
 
@@ -375,11 +402,11 @@ flowchart TB
 When `codeIntel: true` is set on a spawn, the supervisor adds an `agent-lsp`
 entry to `opts.mcpServers`. It also adds a short guidance block to the system
 prompt. If the caller did not set `max_tool_calls`, the default becomes 12. A
-caller value of 0 still means no limit. The tool list is ten
-read-only navigation tools. The list is enforced when the MCP tools are found,
-so the model cannot use tools outside it. The supervisor does not start the
-language server. It forwards the entry to the inner agent through the SDK
-control protocol.
+caller value of 0 still means no limit. The tool list is ten read-only
+navigation tools. The list is enforced when the MCP tools are found, so the
+model cannot use tools outside it. The supervisor does not start the language
+server. It forwards the entry to the inner agent through the SDK control
+protocol.
 
 - **Caller wins.** If the caller supplies its own `agent-lsp` key, that entry
   is kept. The supervisor logs `codeintel_lsp_key_present` and does not add the
@@ -387,8 +414,8 @@ control protocol.
 - **Missing binary.** If `uvx agent-lsp` is not installed on the host, only that
   spawn lacks the language tools. The spawn itself does not fail.
 - **Process ownership.** The supervisor never touches the language server's
-  process tree, neither at spawn nor at teardown. Ending a session closes the
-  SDK client only. The language server's lifecycle belongs to `agent-lsp`.
+  process tree, neither at spawn nor at teardown. Ending a qwen session closes
+  the SDK client only. The language server's lifecycle belongs to `agent-lsp`.
   This is the contract from RDR-013, reaffirmed by
   [RDR-015](rdr/RDR-015-codeintel-agent-lsp-daemon-lifecycle.md). No supervisor
   or keepalive code manages language server lifecycle.
@@ -397,7 +424,7 @@ control protocol.
   A broker survives supervisor teardown. It stops after about 30 minutes idle.
   A warm `tsserver` uses about 88 MB for each root (RDR-015, Finding 2).
 - **Java.** `jdtls` runs as a child of each spawn's `uvx agent-lsp`. One
-  instance serves all Java roots of that spawn. It stops at session teardown.
+  instance serves all Java roots of that spawn. It stops at qwen session teardown.
   It is not registered as a broker, so the registry stays empty for Java
   (RDR-015, Finding 4). Each concurrent `jdtls` uses about 0.8 to 2 GB
   (Finding 3). No cap exists for it in the supervisor. An operator limits
@@ -466,8 +493,9 @@ explains how to change the fixture safely.
 ## Where each server runs
 
 Two hosts run the inference servers. The Mac runs the supervisor and Claude
-Code. It also runs both keepalives. The box runs one llama-server, and the Mac
-keepalive starts it over SSH.
+Code. It also runs both keepalives. The box runs one llama-server. The box
+keepalive, which runs on the Mac, starts that server over SSH. Strix Halo is the
+AMD name for the Ryzen AI Max platform that the box uses.
 
 ```mermaid
 flowchart LR
@@ -502,89 +530,28 @@ flowchart LR
   KC -->|"writes on every launch"| ST
 ```
 
-### The Mac slots
+### The Mac host
 
-`keepalive-mac.sh` runs as a LaunchAgent. It holds the slots below. Each slot
+The Mac runs `keepalive-mac.sh` as a LaunchAgent. It holds the slots. A slot
 is one server on one port. The keepalive restarts a server that stops.
+`reason-mac` and `inkling-mac` are disabled by default. `coder-mac` is enabled
+by default. The keepalive does not run `coder-mac` and `inkling-mac` at the same
+time. Free-memory figures do not show the swap pressure that memory-mapped model
+weights cause, so the two models do not share memory safely. `inkling-mac` is
+`pin_only`, so the router reaches it only through a pin. The slot table, the
+switches, and the full rules are in
+[Mac: model slots](DEVELOPMENT.md#mac-model-slots).
 
-| Slot | Port | Model and runtime | Default | How to turn it off |
-|------|------|-------------------|---------|--------------------|
-| `vision-mac` | 8083 | Qwen2.5-VL-7B 4-bit, `mlx_vlm` | On | No switch in the keepalive |
-| `embed-local` | 8081 | bge-m3, llama.cpp (via `start-embed-server.sh`) | On | No switch in the keepalive |
-| `rerank-local` | 8082 | bge-reranker-v2-m3, llama.cpp (via `start-rerank-server.sh`) | On | No switch in the keepalive |
-| `coder-mac` | 8085 | Qwen3-Coder-Next 4-bit, `mlx_lm`, about 45 GB resident | On (`CODER_MAC_ENABLED=1`) | `touch ~/.qwen-coprocessor-stack/coder-mac.off` (stops within 20 s; `rm` starts it again) |
-| `inkling-mac` | 8086 | Inkling-2-Mini Q4_K_M, `phlegethon serve-openai` | Off (`INKLING_ENABLED=0`) | `touch ~/.qwen-coprocessor-stack/inkling-mac.off` |
-| `reason-mac` | 8084 | Qwen3.6-35B-A3B, `mlx_lm` | Off (`REASON_ENABLED=0`) | Set `REASON_ENABLED=1` to turn it on |
+### The box host
 
-Rules for the Mac slots:
-
-- `coder-mac` and `inkling-mac` never run together. The keepalive refuses to
-  start one while the other is up. The two models do not fit in memory at the
-  same time.
-- `inkling-mac` is `pin_only`. The router reaches it only through a pin. It is
-  not part of the pooled chat tier.
-- The `coder-mac` backend must use the `default_model` name. `mlx_lm.server`
-  loads whatever model a request names. The keepalive sets `HF_HUB_OFFLINE=1`,
-  so a name that is not cached fails with a 404 and does not download.
-- Do not run `keepalive-mac.sh` by hand. On startup it stops any MLX server
-  that it does not own.
-- launchd needs Full Disk Access to read the external disk where the models are
-  kept. Agent log files must stay on internal storage. Otherwise launchd fails
-  to start the job.
-
-### The box keepalive
-
-`keepalive-coprocessor.sh` runs on the Mac as a LaunchAgent. It starts the box
-server over SSH (`ssh -n`), because a server on the box cannot stay running
-after its SSH session ends. The keepalive then watches the server and restarts
-it when it fails.
-
-1. **Interactive-session guard.** The keepalive waits for auto-login to finish.
-   This lets it survive an unattended reboot.
-2. **Preflight.** The keepalive checks the box before it starts the server. It
-   checks the carve, the pagefile size, and that exactly one launcher exists.
-   It also checks that no inbound firewall rule blocks the server binary. If a
-   check fails, the keepalive does not start the server. `QWEN_PREFLIGHT_ENFORCE=0`
-   turns the check off. The override is logged.
-3. **Provenance gate.** The keepalive runs `check-path` on the model, the
-   projector file if there is one, the runtime binary, and any overlay. If one
-   fails, the server does not start. See [Provenance: how a model or runtime gets onto a host](#provenance-how-a-model-or-runtime-gets-onto-a-host).
-4. **Launch.** The server runs with `C:\llama-b11541-patched\llama-server.exe`
-   and the model `C:\models\qwen3-coder-next\Qwen3-Coder-Next-UD-Q4_K_XL.gguf`.
-   It listens on port 1235 with a context of 262144. The box runs one
-   llama-server at a time. Two large models must never load together.
-5. **State json.** After every launch, the keepalive writes
-   `C:\claude-coordination\qwen-server-state.json`. The file holds the process
-   id and where it came from, the launch arguments, the provenance verdict, and
-   the inference probe counters.
-6. **Adopt.** If a server is already running when the keepalive starts, the
-   keepalive adopts it. It does not restart it. The provenance gate runs again
-   on an adopted server. It runs again when the server's process id changes,
-   and once an hour.
-7. **Inference stall reclaim.** A server can answer `/health` and still hang on
-   every request. The keepalive counts stalled probes. After
-   `QWEN_PROBE_STALL_MAX` stalled probes in a row (default 5, minimum 3, about
-   30 minutes; 0 turns it off), it relaunches the server. Progress is judged by
-   the slot counters in `/slots`. If `/slots` cannot be read, it uses the size
-   of the box log. A relaunch goes through the same gate as a launch. After two
-   relaunches the keepalive stops probing and logs an alert once an hour.
-   This rule was added on 2026-11-28 after a server hung for about 22 hours.
-
-### Box memory
-
-- The BIOS carve is 64 GB for the GPU and 63.6 GB for Windows. The pagefile is
-  fixed at 128 GB. This is the measured best setting. Do not raise the carve.
-- Plan for about 62 GB of dedicated GPU memory for weights, the KV cache, and
-  compute together. This is the working ceiling for one model.
-- Windows limits GPU memory by physical RAM, not by the pagefile. A larger
-  pagefile does not raise the limit.
-- The runtime needs the Gated-DeltaNet normalization fix (upstream PR 28068),
-  which Qwen3-Coder-Next needs. Build `b9596` does not have it. The serving
-  build is `b11541-patched`: upstream `b11541` plus a local patch. The patch
-  makes `GGML_VK_DISABLE_HOST_VISIBLE_VIDMEM` work on unified-memory devices.
-  Upstream PR 22930, in `b9668` and later, moves the model into pageable shared
-  memory on these devices. Each new build must be checked for that change. The
-  [Development guide](DEVELOPMENT.md#operations) has the details.
+The box runs one llama-server. It is the `coder-box` backend on port 1235. The
+box keepalive starts the server over SSH (`ssh -n`), because a server started
+from an SSH session would end with that session. The keepalive runs a preflight
+check, a provenance check, and a GPU residency check around each launch. It
+restarts the server when it fails. It writes the state file on every launch.
+The launch steps, the switches, the state fields, and the memory limits are in
+[The box: keepalive](DEVELOPMENT.md#the-box-keepalive) and
+[Box GPU memory](DEVELOPMENT.md#box-gpu-memory).
 
 ---
 
@@ -594,8 +561,7 @@ Nothing is served unless it is in `models/MANIFEST.json`. The Mac and box
 keepalives enforce this. The supervisor has no provenance code. It sends
 requests to whatever server the keepalives hold. The rule comes from
 [RDR-016](rdr/RDR-016-model-binary-provenance.md). Acquisition uses
-`scripts/ops/provenance/provenance.py`. The step-by-step runbook is in
-[MODEL_PROVENANCE.md](MODEL_PROVENANCE.md).
+`scripts/ops/provenance/provenance.py`.
 
 ```mermaid
 flowchart TD
@@ -608,45 +574,27 @@ flowchart TD
   CMP -->|no| REF["Refuse. Delete the file."]
   CMP -->|yes| MAN["models/MANIFEST.json entry"]
   MAN --> VER["verify on each host<br/>verify --root (Mac), verify --listing --host box"]
-  VER --> CP["Keepalive runs check-path before each launch<br/>membership and size; runtime binaries also sha256"]
+  VER --> CP["Keepalive runs check-path before each launch<br/>membership and size; the Mac inkling binary is also hashed"]
   CP -->|pass| SERVE["Server starts"]
   CP -->|fail| HOLD["Server does not start.<br/>The refusal is logged."]
 ```
 
-The steps, in short:
+In short:
 
 1. **Allowlist.** The origin is one of the model authors listed in
-   `allowlist.json`. A packager, such as `unsloth` or `mlx-community`, is
-   accepted only with `--allow-packager` and `--derived-from`. The
-   `--derived-from` value names the origin weights that the packager repackaged.
+   `allowlist.json`. A packager is accepted only with `--allow-packager` and
+   `--derived-from`.
 2. **Pinned fetch.** The revision must be a 40-character commit sha. Pickle
-   formats, archives, and `.py` files are refused. Remote code needs
-   `--allow-remote-code`.
-3. **Hash.** Each file's sha256 comes from the upstream metadata. The local
-   copy is hashed after it is written. The two hashes must match.
-4. **Manifest.** The entry goes into `models/MANIFEST.json`. The entry records
-   the files, their hashes, and the hosts that verified them.
-5. **Verify on each host.** The Mac checks its own files. For the box, a listing
-   from `Get-ProvenanceListing.ps1` is checked with `verify --listing --host box`.
-6. **Check-path at launch.** Before a server starts, the keepalive runs
-   `provenance.py check-path`. It checks that the file is in the manifest for
-   this host and that its size matches. For a runtime binary it also checks the
-   sha256. A refusal stops the launch.
+   formats, archives, and `.py` files are refused.
+3. **Hash check.** The upstream sha256 is compared with the local copy.
+4. **Manifest entry.** The entry records the files, their hashes, and the
+   hosts that verified them.
+5. **Check-path at launch.** Before a server starts, the keepalive runs
+   `provenance.py check-path`. A refusal stops the launch.
 
-Runtimes come from GitHub releases through `add-runtime`. A self-built binary
-is recorded with `add-source-build`. `adopt` records files that already exist on
-a host. It is not the same as the keepalive's adopt step.
-
-### Known gaps in the provenance gate
-
-The gate is not complete today. The keepalive code shows these facts:
-
-- The Mac keepalive runs `check-path` for `coder-mac` and `inkling-mac`. It does
-  not run it for `vision-mac`, `embed-local`, or `rerank-local`.
-- `models/MANIFEST.json` has no entry for `Qwen2.5-VL-7B` or for the bge models.
-  The bge models are `bge-m3` (embedding) and `bge-reranker-v2-m3` (rerank). This
-  gap is tracked as bead `qwen-coprocessor-stack-tz3z`. Acquire and record these
-  models with `provenance.py`. Do not invent a manifest id for them.
+The full runbook is in [Model and runtime provenance](MODEL_PROVENANCE.md). The
+known gaps in the gate are listed in
+[Known gaps in the provenance gate](MODEL_PROVENANCE.md#known-gaps-in-the-provenance-gate).
 
 ---
 
@@ -680,10 +628,9 @@ minus Arm B measures the supervisor's overhead. Arms A and B minus Arm C
 measures the gap between models.
 
 Scoring, best-of-k, and reporting live in `score.py`, `bestofk.py`, and
-`report.py`. The scoring images changed on 2026-11-22. Scores from before that
-date came from locally built images. Later scores use the prebuilt
-`swebench/` images. Each report records its namespace. The methodology rules,
-such as never comparing numbers across harnesses, are in the
+`report.py`. Scores from before 2026-11-22 came from locally built images.
+Later scores use the prebuilt `swebench/` images. Each report records its
+namespace. The rules for reading these numbers are in the
 [Development guide](DEVELOPMENT.md#evaluation-methodology). The scorecard is in
 [`qwen-coding-agent-eval.md`](qwen-coding-agent-eval.md).
 

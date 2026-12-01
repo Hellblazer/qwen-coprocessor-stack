@@ -2,8 +2,10 @@
 
 This guide gives recipes for each kind of task. Each recipe shows the call and
 what comes back. The guide assumes that the stack is installed and that at
-least one backend is healthy. If not, follow the [install steps in the
-README](../README.md#install) and check with `/qwen-stack:status`.
+least one backend is healthy. The stack needs the Qwen Code CLI (`qwen`) on
+`PATH`, or `QWEN_REAL_BIN` set to its path. If something is missing, follow the
+[install steps in the README](../README.md#install). Then check with
+`/qwen-stack:status`.
 
 For the design, read the [Architecture](ARCHITECTURE.md). For building,
 testing, and releasing, read [Development and operations](DEVELOPMENT.md).
@@ -14,14 +16,22 @@ These terms have one meaning each in this guide.
 
 | Term | Meaning |
 |---|---|
-| Supervisor | The `qwen-agent-server` process. Claude Code starts one per session. It exposes the `qwen_*` tools. |
-| Backend | One OpenAI-compatible endpoint with one model. Set in `config.json`. |
-| Pool | The backends the supervisor can choose from for an unpinned call. |
-| Pin | A caller names one backend by `id`. The supervisor uses that backend. |
-| Session | A stateful run started by `qwen_spawn`. It has a `task_id`. |
-| Dispatch | An agentic run on a repo. Started by `qwen_dispatch`. It is off until a session turns it on. |
+| Claude Code session | One running Claude Code process. Each one starts its own supervisor. |
+| qwen session | One run started by `qwen_spawn`. It has a `task_id`. |
+| Supervisor | The `qwen-agent-server` process. Claude Code starts it as an MCP server. It exposes the `qwen_*` tools. |
+| Backend | One OpenAI-compatible endpoint with one model. You set it in `config.json`. |
+| Pool | The backends that the supervisor can choose from for an unpinned call. |
+| Pin | A caller names one backend by its `id`. The supervisor uses that backend. |
+| `pin_only` | A backend flag. The router never chooses such a backend by itself. Only a pin, a role, or a dispatch provider reaches it. |
+| Role | A label in a backend's `roles` list. A caller can ask for a role, and the router picks a healthy backend that has it. |
+| Tier | A label on each backend: `local` or `remote`. The router uses it to choose. The examples use `remote` for hosted APIs. |
+| Modality | The kind of call a backend serves: `text`, `multimodal`, `embedding`, or `rerank`. |
+| Capacity | A label on each backend: `fast` or `heavy`. The router uses it to match a task's size. |
+| Dispatch | An agent run on a repo, started by `qwen_dispatch`. It is off until a Claude Code session enables it. |
 | Provider | A dispatch setting that says how a dispatch run starts. It can pin a backend. |
+| Worktree | A separate working copy of a git repository. A dispatch run edits files in one. |
 | Manifest | `models/MANIFEST.json`. It lists every model file and runtime that a backend may serve. |
+| Coprocessor | Not used in this guide. The word appears only in file and repository names. |
 
 ## Choose a shape of work
 
@@ -29,10 +39,10 @@ The `qwen_*` tools come in four shapes. Choose by the shape of the task.
 
 | Shape | Tools | Use when |
 |---|---|---|
-| Stateful session | `qwen_spawn` · `qwen_poll` · `qwen_send` · `qwen_stop` | Many turns, and the context must stay. For example, a coding task you watch. |
+| Stateful qwen session | `qwen_spawn` · `qwen_poll` · `qwen_send` · `qwen_stop` | Many turns, and the context must stay. For example, a coding task that you watch. |
 | One-shot | `qwen_oneshot` · `qwen_oneshot_vision` | One request and one answer, optionally with a JSON schema. For example, extraction, classification, or OCR. |
 | Direct modality | `qwen_chat` · `qwen_embed` · `qwen_rerank` · `qwen_tokenize` | One call to a named endpoint. No agent loop. |
-| Agentic dispatch | `qwen_dispatch` | A one-shot agent run that edits a repo. Off until the session turns it on. |
+| Agentic dispatch | `qwen_dispatch` | A one-shot agent run that edits a repo. It is off until a Claude Code session enables it. |
 
 In Claude Code you seldom call these tools by hand. You ask Claude to delegate
 the work, and Claude picks the tool. The recipes below show the underlying call,
@@ -44,9 +54,12 @@ The operate tools (`qwen_backends`, `qwen_sessions`, `qwen_settings`,
 
 ## Delegate a multi-turn task
 
-A session runs in the background. `qwen_spawn` returns a `task_id` at once. Poll
-until the session is finished. Answer a question with `qwen_send`. Then stop the
-session.
+A qwen session runs in the background. `qwen_spawn` returns a `task_id` at once.
+Poll until the state is `idle` (the turn is done) or `error`. Read the result.
+Send a follow-up with `qwen_send` if you need one. When the work is done, stop
+the qwen session with `qwen_stop`. That moves it to `complete`.
+
+The diagram shows one qwen session from start to stop.
 
 ```mermaid
 sequenceDiagram
@@ -55,47 +68,48 @@ sequenceDiagram
   participant Qwen as Backend
   You->>Sup: qwen_spawn({task})
   Sup-->>You: {task_id, chosen_backend}
-  loop until state is complete or error
+  loop until state is idle or error
     You->>Sup: qwen_poll({task_id, opts:{since}})
     Sup->>Qwen: (inference runs)
     Sup-->>You: {state, recent_events, latest_event_id, budget}
   end
-  opt state is idle (model asked a question)
+  opt you send a follow-up
     You->>Sup: qwen_send({task_id, message})
   end
   You->>Sup: qwen_stop({task_id})
 ```
 
-A session has one of four states:
+A qwen session has one of four states:
 
 | State | Meaning |
 |---|---|
-| `running` | The model is working. |
-| `idle` | The model ended a turn and waits for input. This is not the end. |
-| `complete` | The task is done. This is a final state. |
-| `error` | The session failed. This is a final state. |
+| `running` | The model is working on a turn. |
+| `idle` | The turn is done. The result and `last_message` are set. The qwen session can continue with `qwen_send`. |
+| `complete` | The state after `qwen_stop`. This is a final state. |
+| `error` | The qwen session failed. This is a final state. |
 
 Practical notes:
 
 1. Poll with the last `latest_event_id` as `opts.since`. Each poll then returns
    only new events.
-2. An `idle` session is not finished. The model often asks a question in plain
-   text. The supervisor does not give the inner model a question tool. Read the
-   last message and reply with `qwen_send`.
+2. An `idle` qwen session has finished its turn. It has not finished its task.
+   The model often asks a question in plain text. Read the `last_message`, and
+   reply with `qwen_send`. The supervisor does not give the inner model a
+   question tool.
 3. Each poll returns `budget: { est_tokens, max_tokens, tool_calls,
    max_tool_calls }`. If `est_tokens` nears `max_tokens`, ask the model to finish.
-   See [Set a session budget](#set-a-session-budget).
+   See [Set a budget for qwen sessions](#set-a-budget-for-qwen-sessions).
 4. `qwen_stop` is safe to repeat. Stopping an unknown `task_id` returns
    `{ ack: false }`. It does not return an error.
 
-To see every live session, call `qwen_sessions`. See
+To see every live qwen session, call `qwen_sessions`. See
 [Read the operate tools](#read-the-operate-tools).
 
 ## Get structured JSON from one call
 
 Use `qwen_oneshot` with a JSON schema for bulk extraction. The call starts a
-session, waits for the answer, parses it, retries if the parse fails, and stops
-the session. From the caller's side it is one call.
+qwen session, waits for the answer, parses it, retries if the parse fails, and
+stops the qwen session. From the caller's side it is one call.
 
 ```jsonc
 qwen_oneshot({
@@ -142,9 +156,11 @@ qwen_oneshot_vision({
 
 On the Mac, the `vision-mac` slot serves Qwen2.5-VL through MLX. The box model
 is text only, so vision goes to `vision-mac`. If you run your own backend, the
-model must have a vision projector loaded. Check that `GET /v1/models` lists
-`multimodal` in `capabilities`. A `llama-server` backend needs `--mmproj <file>`.
-The file comes from the same repository as the model weights.
+model must have a vision projector loaded. The projector is a separate model
+file, called an mmproj file. It lets the model read images. Check that
+`GET /v1/models` lists `multimodal` in `capabilities`. A `llama-server` backend
+needs `--mmproj <file>`. The file comes from the same repository as the model
+weights.
 
 Rules for image inputs:
 
@@ -161,7 +177,9 @@ Rules for image inputs:
 
 ## Embeddings, rerank, tokenize, and chat
 
-These are direct calls with no agent loop.
+These are direct calls with no agent loop. The wire details of the embed,
+rerank, and tokenize calls are in
+[embed, rerank, and tokenize](integrations/embed-rerank-tokenize.md).
 
 ```jsonc
 qwen_embed({ texts: ["first chunk", "second chunk"] })
@@ -201,12 +219,19 @@ qwen_chat({
   - `model`: a per-request model name that replaces the backend's configured model.
 - `qwen_spawn` and `qwen_oneshot` take no `role`.
 
+Manifest status of these models: see the [provenance guide](MODEL_PROVENANCE.md) (tracked gap, to be closed).
+
 ## Add and pool backends
 
 Backends are data, not code. You add one by editing
 `~/.qwen-coprocessor-stack/config.json`. The supervisor health-checks each
-backend and includes it in the pool. You do not restart the supervisor. The
-change applies to the next spawn.
+backend and includes it in the pool. You do not restart the supervisor.
+
+The supervisor re-reads `config.json` in these cases: before each new qwen
+session starts, before each direct call (`qwen_chat`, `qwen_embed`,
+`qwen_rerank`, and `qwen_tokenize`), when you call `qwen_backends`, and when you
+open the settings page. A qwen session that is already running keeps the backend
+it started with. So a config edit affects new qwen sessions only.
 
 The example pool for the Mac and the box is
 [`config/coprocessor-pool-coder-mac.example.json`](../config/coprocessor-pool-coder-mac.example.json).
@@ -224,15 +249,15 @@ ids and URLs. Copy the entries you need.
 }
 ```
 
-Manage the file with the slash commands. Each command edits the file in place.
+You manage the file with slash commands. Each command edits the file in place.
 
-| Command | Does |
+| Command | What it does |
 |---|---|
 | `/qwen-stack:status` | Shows process state, build freshness, the health of each backend, env overrides, and red flags. |
 | `/qwen-stack:backends list \| add \| remove \| test` | Lists, adds, removes, or tests backends. |
-| `/qwen-stack:defaults list \| set <a,b,c> \| set --none \| clear` | Sets the default extension list for new sessions. |
-| `/qwen-stack:budget list \| set […] \| clear [field]` | Sets the session budget caps. |
-| `/qwen-stack:dispatch` | Opens this session's settings page. See [Turn dispatch on](#turn-dispatch-on). |
+| `/qwen-stack:defaults list \| set <a,b,c> \| set --none \| clear` | Sets the default extension list for new qwen sessions. |
+| `/qwen-stack:budget list \| set […] \| clear [field]` | Sets the budget caps for qwen sessions. |
+| `/qwen-stack:dispatch` | Opens the settings page for this Claude Code session. See [Enable dispatch](#enable-dispatch). |
 | `/qwen-stack:extensions` | Lists, installs, removes, enables, disables, or updates Qwen Code extensions. |
 | `/qwen-stack:provenance` | Fetches and verifies a model or runtime, and adds it to the manifest. |
 
@@ -245,11 +270,19 @@ The fields that matter most:
 | `model` | The model name the endpoint expects. |
 | `modality` | `text` (default), `multimodal`, `embedding`, or `rerank`. The router uses it to pick the right backend for each kind of call. |
 | `tier` | `local` or `remote`. |
-| `capacity` | `fast` or `heavy`. The router estimates the size of each task from its prompt and a few keywords, and prefers a backend with the matching capacity. If no backend of that kind is healthy, it falls back to local. |
+| `capacity` | `fast` or `heavy`. The router estimates the size of each task from its prompt and a few keywords. It prefers a backend with the matching capacity. If no backend in the tier has that capacity, the router keeps every backend in the tier. |
 | `weight` | The share within a tier and capacity group, used for weighted round-robin. A weight of 0 is set to 1. |
 | `ctx_size` | The context window in tokens. Used for the budget. |
 | `roles` | Labels for explicit routing, such as `["code"]`. A caller can route by role instead of by pin. |
 | `expected_build` | Text that must appear in the server's reported build string (`/props` `build_info`). If it does not, the health check reports the backend unhealthy. Use it when a server build change would silently change behaviour. |
+
+The router has two fallback rules. Both are in `src/backends.ts`.
+
+1. If no backend in the tier has the wanted capacity, the router keeps every
+   backend in the tier.
+2. If no candidate is healthy after the weighted round-robin step, the router
+   retries over the chat pool, limited to the `local` tier. A `pin_only` backend
+   is never in the chat pool.
 
 Control flags remove a backend from one path each:
 
@@ -325,6 +358,8 @@ page, with `pin_only` shown. It still health-checks the backend. The flag must b
 a boolean. A value such as `"pin_only": "true"` is skipped at load, with a
 `config_invalid` warning. A typo cannot put a paid backend back into the rotation.
 
+The diagram shows which paths can reach a `pin_only` backend. Automatic selection never does.
+
 ```mermaid
 flowchart LR
   AUTO["Automatic selection<br/>unpinned spawn, oneshot, chat,<br/>embed, rerank, tokenize"]
@@ -348,12 +383,12 @@ There are three ways to reach a `pin_only` backend:
 2. **Route by role.** Call `qwen_chat` with `opts.role: "deepseek"`. The router
    picks a healthy backend whose `roles` contains that value, `pin_only` or not.
    A call with no role never picks a `pin_only` backend. Give a `pin_only`
-   backend a role that no pooled backend has, here `deepseek` and not `code`.
-   Two backends that share a role take turns. Pin by `id` to choose one.
+   backend a role that no pooled backend has. Here the role is `deepseek`, not
+   `code`. Two backends that share a role take turns. Pin by `id` to choose one.
    `qwen_spawn` and `qwen_oneshot` take no role.
 3. **Make it a dispatch provider.** Pin the provider's `backend` in
    `QWEN_AGENT_PROVIDERS`, or tick the backend on the settings page. See
-   [Turn dispatch on](#turn-dispatch-on).
+   [Enable dispatch](#enable-dispatch).
 
 The DeepSeek and GLM entries in
 [`config/coprocessor-pool-openrouter.example.json`](../config/coprocessor-pool-openrouter.example.json)
@@ -366,15 +401,18 @@ The call returns the changes as typed artifacts. You can review them and apply
 them yourself. The wire shape is in the
 [dispatch operator contract](contracts/qwen-dispatch-operator-contract.md).
 
-Dispatch is off by default. A session turns it on in one of two ways.
+Dispatch is off by default. A Claude Code session enables it in one of two ways.
 
-### Turn dispatch on
+### Enable dispatch
+
+The diagram follows one dispatch call. It shows the order of the checks: the
+gate, the provider, the backend, the worktree, the run, and the harvest.
 
 ```mermaid
 flowchart TD
   ENV["Launch env: QWEN_DISPATCH_ENABLE=1"]
-  PAGE["Settings page: dispatch on<br/>(/qwen-stack:dispatch)"]
-  GATE{"Dispatch enabled<br/>for this session?"}
+  PAGE["Settings page: dispatch enabled<br/>(/qwen-stack:dispatch)"]
+  GATE{"Dispatch enabled<br/>for this Claude Code session?"}
   ERR["error: dispatch_not_enabled"]
   PROV{"Provider with a backend pin?"}
   PINNED["Use the pinned backend"]
@@ -401,12 +439,11 @@ flowchart TD
   HARV --> OUT
 ```
 
-The diagram follows one dispatch call. The steps are checked in this order: the
-gate, the provider, the backend, the worktree, the run, and the harvest.
+To enable dispatch, use one of these two ways:
 
-1. **Launch env.** Start Claude Code with the variables set. The supervisor
-   inherits the environment of the shell that starts it. Only that session is
-   affected:
+1. **Launch environment.** Start Claude Code with the variables set. The
+   supervisor inherits the environment of the shell that starts it. Only that
+   Claude Code session is affected:
 
    ```bash
    QWEN_DISPATCH_ENABLE=1 \
@@ -414,10 +451,11 @@ gate, the provider, the backend, the worktree, the run, and the harvest.
      claude
    ```
 
-2. **Settings page.** From a running session, type `/qwen-stack:dispatch`, or ask
-   Claude to call `qwen_settings`. See [Use the settings page](#use-the-settings-page).
+2. **Settings page.** From a running Claude Code session, type
+   `/qwen-stack:dispatch`, or ask Claude to call `qwen_settings`. See
+   [Use the settings page](#use-the-settings-page).
 
-Other sessions on the same machine see `dispatch_not_enabled`.
+Other Claude Code sessions on the same machine see `dispatch_not_enabled`.
 
 Rules for providers:
 
@@ -428,12 +466,12 @@ Rules for providers:
   `dispatch_backend_unpinned` when this happens. A `pin_only` backend is never in
   that rotation, so a paid backend stays out of dispatch unless a provider pins it.
 - A pin that names a backend not in the pool fails with `backend_unavailable`.
-- For two backends in one session, declare two providers. Choose one with
-  `provider_id`.
-- **Do not put providers in `config.json`.** Every session reads that file. The
-  dispatch gate is checked before the provider lookup, so a provider in the file
-  cannot turn dispatch on anyway. Declare providers in the launch environment or
-  on the settings page.
+- For two backends in one Claude Code session, declare two providers. Choose one
+  with `provider_id`.
+- **Do not put providers in `config.json`.** Every Claude Code session reads that
+  file. The dispatch gate is checked before the provider lookup, so a provider in
+  the file cannot turn dispatch on anyway. Declare providers in the launch
+  environment or on the settings page.
 - Dispatch reports `cost: 0` for every backend, pinned or not.
 
 ### Inputs
@@ -462,7 +500,9 @@ a `kind`: `patch`, `value`, `entity`, or `tier`.
 
 | `outcome` | Meaning |
 |---|---|
-| `completed` | The run ended and produced its artifacts. |
+| `completed` | The run ended on its own and produced its artifacts. |
+| `timeout` | The wall-clock limit (`timeout_ms`) fired before the run ended. |
+| `turn_limit` | The run reached `max_turns`. |
 | `error` | The run failed. See the rules below. |
 
 The rules for an empty result:
@@ -480,28 +520,28 @@ change is needed. An unchanged worktree is then a valid result.
 ### Use the settings page
 
 The launch environment must be set before `claude` starts. The settings page
-does the same job from inside a running session. Type `/qwen-stack:dispatch`, or
-ask Claude to call `qwen_settings`. The call returns a URL. Open the URL in your
-browser. On the page you can:
+does the same job from inside a running Claude Code session. Type
+`/qwen-stack:dispatch`, or ask Claude to call `qwen_settings`. The call returns a
+URL. Open the URL in your browser. On the page you can:
 
-- turn `qwen_dispatch` on or off for this session, or leave it to the launch
-  environment;
+- enable or disable `qwen_dispatch` for this Claude Code session, or leave it to
+  the launch environment;
 - tick the backends that dispatch may use. Backends marked `pin_only` are labelled
   and can be ticked. Each ticked text backend becomes a provider that pins that
   backend. If you tick none, the providers come from `QWEN_AGENT_PROVIDERS` as
   before;
-- choose the default extension loadout for the session from the installed list,
-  or leave the default. The choice replaces `QWEN_DEFAULT_EXTENSIONS` and the
-  `default_extensions` config field for this session. It applies to every spawn
-  that does not pass `opts.extensions`, not only to dispatch;
+- choose the default extension loadout for the Claude Code session from the
+  installed list, or leave the default. The choice replaces `QWEN_DEFAULT_EXTENSIONS`
+  and the `default_extensions` config field for this Claude Code session. It applies to every
+  qwen session that does not pass `opts.extensions`, not only to dispatch;
 - see the live health of each backend, and what the launch environment says.
 
 What the page is and is not:
 
-- **Per session and in memory.** The settings live in this session's
-  supervisor. Nothing is written to `config.json` or to any other file. Other
-  sessions are not affected. A new `claude` resets the settings. When the page
-  has set nothing, the environment variables work as before.
+- **Per Claude Code session, and in memory.** The settings live in the supervisor
+  of this Claude Code session. Nothing is written to `config.json` or to any other
+  file. Other Claude Code sessions are not affected. A new `claude` resets the
+  settings. When the page has set nothing, the environment variables work as before.
 - **Human-operated.** `qwen_settings` is read-only. It returns the page URL and
   the current state. It takes no argument that changes a setting. The only write
   is the page's own `POST`. Claude is told to give you the URL, not to fetch it.
@@ -515,48 +555,12 @@ What the page is and is not:
 - **Same checks as before.** A provider chosen on the page must still pin a
   backend in the pool. Otherwise the call fails with `backend_unavailable`.
 
-### Record a dispatched task
-
-The battery measures the toolkit on fixed tasks. This record shows how dispatch
-does on real work, so that the evidence is kept.
-
-1. **Label.** Give any bead whose work was done by a dispatch (`qwen_dispatch`,
-   or the `qwen-relay` agent) the label `qwen-dogfood`:
-   `bd label add <id> qwen-dogfood`. List them with `bd list --label qwen-dogfood`.
-2. **Outcome.** When the work is complete, the orchestrating Claude session adds
-   one line with `bd note <id> "<line>"`. The session is Claude, not Qwen and
-   not the relay. The format is:
-
-   ```text
-   qwen-dogfood: family=<debug|implement-tdd|docs-explain|other> outcome=<accepted-as-is|accepted-with-edits|rejected> toolkit=<version|none> backend=<backend id> wall=<minutes> turns=<n|?> wrong=<what went wrong>
-   ```
-
-   `wrong=` is the last field and runs to the end of the line. It is required.
-   For `accepted-with-edits` or `rejected`, it must say what was edited or what
-   failed. `wrong=none` is allowed only with `accepted-as-is`. `turns` comes from
-   the dispatch result. Write `?` when the relay did not report it.
-3. **Toolkit version.** `toolkit=` is the `version` in the qwen-toolkit manifest
-   (`qwen-extension.json`) that the dispatch loaded, or `none`. Do not assume the
-   version from `main`. Run `qwen extensions list` in the dispatch's worktree.
-   Check that `qwen-toolkit` is listed and enabled. The file
-   `~/.qwen/extensions/extension-enablement.json` shows enablement, but it does
-   not show the scope. A link install loads whatever its linked checkout holds.
-   A link that points at the wrong checkout gives no toolkit, and gives no error.
-4. **Feedback.** When the same cause appears in `wrong=` on two or more records,
-   fix it in the toolkit's `QWEN.md` contract or its agents. Any change to those
-   files is a toolkit revision. Bump `version` in
-   `extensions/qwen-toolkit/qwen-extension.json` in the same commit. Then run the
-   battery (`extensions/qwen-toolkit/battery/`, see its README) before relying on
-   the new revision.
-
-This is manual on purpose. Automate a step only when enough records show that the
-manual step is the bottleneck.
-
-## Give one session its own extension loadout
+## Give one Claude Code session its own extension loadout
 
 `QWEN_DEFAULT_EXTENSIONS` in the launching shell sets the extensions for one
-session. The supervisor inherits the shell's environment. `qwen_dispatch` passes
-no extension options of its own, so a dispatch run loads the session's default:
+Claude Code session. The supervisor inherits the shell's environment. `qwen_dispatch`
+passes no extension options of its own, so a dispatch run loads the Claude Code session's
+default:
 
 ```bash
 QWEN_DISPATCH_ENABLE=1 \
@@ -565,16 +569,16 @@ QWEN_DISPATCH_ENABLE=1 \
   claude
 ```
 
-The list is an exact set, not an addition. A session that names only
+The list is an exact set, not an addition. A Claude Code session that names only
 `qwen-toolkit` gets that extension and no other, including no `nx` tools.
 Names are checked against the supervisor's list of installed extensions. An
 unknown name fails the spawn with `spawn_error`. After you install or remove an
-extension during a session, call `qwen_reload_extensions`.
+extension during a Claude Code session, call `qwen_reload_extensions`.
 
 **Install an extension default-off.** An installed extension is enabled by default.
-Every session that sets no list then loads it, including sessions of other
-people on the same machine. To keep it installed but off by default, disable it
-for all paths after you link it:
+Every Claude Code session that sets no list then loads it, including sessions of
+other people on the same machine. To keep it installed but off by default, disable
+it for all paths after you link it:
 
 ```jsonc
 // ~/.qwen/extensions/extension-enablement.json
@@ -588,14 +592,14 @@ disables it. `qwen extensions disable <name> --scope user` writes only
 extension everywhere, write `!/**` yourself. `qwen extensions link` writes an
 enable rule and asks for consent. It has no `--consent` flag. `install` has one.
 
-A session that names an extension explicitly still gets it. An explicit list
+A qwen session that names an extension explicitly still gets it. An explicit list
 overrides the disable rule. This was measured on 2026-09-15 with `qwen-toolkit`
 installed under `!/**`. A spawn with no extension options did not see the
 toolkit's coding contract. A spawn that named it with `opts.extensions.only` did.
-On 2026-09-16 the environment variable alone was tested. A session started with
-`QWEN_DEFAULT_EXTENSIONS='qwen-toolkit'` saw the contract with no per-call
-options, and its spawns had no `nx` tools. This is why a dogfood run can record
-a real `toolkit=<version>`.
+On 2026-09-16 the environment variable alone was tested. A Claude Code session
+started with `QWEN_DEFAULT_EXTENSIONS='qwen-toolkit'` saw the contract with no
+per-call options, and its spawns had no `nx` tools. This is why a dogfood run can
+record a real `toolkit=<version>`.
 
 ## Manage extensions
 
@@ -658,7 +662,7 @@ The `/qwen-stack:extensions` skill wraps these tools in a table, with the same
 error handling. Use the skill from the CLI. Call the tools directly from your
 own application.
 
-## Set a session budget
+## Set a budget for qwen sessions
 
 If a long task fails with `ECONNRESET`, the model overran its context window and
 the backend crashed before the budget stopped the run. Set a cap:
@@ -682,17 +686,17 @@ taken from the first source that sets it, in this order:
 4. `floor(0.85 × backend.ctx_size)`.
 5. The built-in value, 111000.
 
-When a cap is reached, the session goes to `state: "error"` with
+When a cap is reached, the qwen session goes to `state: "error"` with
 `error.code: "context_exceeded"`. The message gives both counters. The events
 `context_pressure` fire at 50, 75, and 90 percent. Use them as the signal to ask
 the model to finish.
 
-## Give a spawn its own tools and subagents
+## Give one qwen session its own tools and subagents
 
 `qwen_spawn` and `qwen_oneshot` can give the agent extra MCP servers and subagent
-definitions. These apply to one spawn only. You do not need an extension installed
-on the host. The supervisor passes them to the Qwen Code agent when the session
-starts.
+definitions. These apply to one qwen session only. You do not need an extension
+installed on the host. The supervisor passes them to the Qwen Code agent when the
+qwen session starts.
 
 ```jsonc
 qwen_spawn({
@@ -716,15 +720,15 @@ Two rules:
   out, so the definitions have no effect. The supervisor logs
   `agents_without_allow_subagents`.
 - **`mcpServers` is trusted input.** A stdio server's `command` starts when the
-  SDK session starts. That is before any tool call. The permission mode and
-  `write_authority` do not apply to it. A read-only spawn that has a stdio server
-  is not read-only. Pass only servers that you trust. The in-process
+  qwen session starts in the SDK. That is before any tool call. The permission mode and
+  `write_authority` do not apply to it. A read-only qwen session that has a stdio
+  server is not read-only. Pass only servers that you trust. The in-process
   `type: "sdk"` form is refused at the tool boundary, because it cannot cross
   MCP. Use stdio, SSE, or HTTP.
 
 `codeIntel` is the ready-made version of this for code navigation.
 
-## Give a coprocessor code intelligence (codeIntel)
+## Give a qwen session code intelligence (codeIntel)
 
 A model that works across files wastes turns on grep and on whole files. Set
 `codeIntel: true`. The agent then gets a symbol graph from a language server:
@@ -740,7 +744,7 @@ qwen_spawn({
 })
 ```
 
-Before the session starts, the supervisor adds three things. You write none of them:
+Before the qwen session starts, the supervisor adds three things. You write none of them:
 
 1. An **agent-lsp** MCP server, started with `uvx agent-lsp` over stdio, under the
    reserved key `agent-lsp`. It is limited to ten read-only navigation tools:
@@ -754,7 +758,7 @@ Before the session starts, the supervisor adds three things. You write none of t
 
 **The tool limit is enforced.** agent-lsp offers about 65 tools. The supervisor
 applies the list at discovery time, so the model sees only the ten above. This
-was checked against the SDK and a live spawn (RDR-014 RF-4).
+was checked against the SDK and a live qwen session (RDR-014 RF-4).
 
 **The output is a symbol graph, not `file:line`.** Each line looks like
 `@NNN <kind> <name> SCORE lsp_resolved`. The file paths are on the graph nodes.
@@ -775,7 +779,7 @@ to the subdirectory that has one. The guidance tells the agent to call `start_ls
 first, with `root_dir` set to the directory of the manifest and a
 `ready_timeout_seconds`. If workspace search returns "No Project", the agent
 opens one file with `list_symbols` and tries again. A wrong root makes the agent
-fall back to grep (RDR-014 follow-up, bead `14t`).
+fall back to grep (RDR-014 follow-up).
 
 **Caller wins.** If you pass your own `agent-lsp` entry in `opts.mcpServers`, the
 supervisor keeps your entry. It logs a `codeintel_lsp_key_present` warning and
@@ -787,22 +791,22 @@ be on the **coprocessor host**. The supervisor does not install them. Install
 with `uvx agent-lsp` or `pip install agent-lsp`. Check the language servers with
 `agent-lsp doctor`. If the tools are missing, the spawn still starts, because the
 supervisor does not check MCP servers. The SDK reports the failure inside the
-session: the `agent-lsp` tools do not appear, and the agent says it cannot
+qwen session: the `agent-lsp` tools do not appear, and the agent says it cannot
 navigate. Other backends and the rest of the spawn are not affected. To tell this
-apart from a routing or credential failure, check that the session started and
+apart from a routing or credential failure, check that the qwen session started and
 that only the `mcp__agent-lsp__*` tools are missing.
 
-**Security.** `codeIntel: true` starts `uvx agent-lsp` when the SDK session
-starts. That is before any tool call, whatever `write_authority` says. Treat it
+**Security.** `codeIntel: true` starts `uvx agent-lsp` when the qwen session
+starts in the SDK. That is before any tool call, whatever `write_authority` says. Treat it
 as trusted input. The supervisor does not sandbox it (inherited RDR-013 trust
 model).
 
-### Language server lifecycle across spawns
+### Language server lifecycle across qwen sessions
 
 TypeScript and Go servers can be reused between spawns. Java servers cannot.
 
 - **TypeScript and Go.** agent-lsp keeps one daemon per root and language. The
-  daemon outlives the session. A second `codeIntel` spawn on the same root gets
+  daemon outlives the qwen session. A second `codeIntel` spawn on the same root gets
   warm lookups without more setup. A daemon stops itself after about 30 minutes
   idle, so the number of daemons is bounded. One `tsserver` uses about 88 MB per
   root. The supervisor does not touch the agent-lsp process tree. Stopping the
@@ -839,7 +843,7 @@ Returns one entry per backend in the pool, as a JSON array.
   "tier": "local",
   "capacity": "heavy",
   "healthy": true,                  // true, false, or null
-  "active_sessions": 0,             // sessions in the pool that use this backend
+  "active_sessions": 0,             // qwen sessions in the pool that use this backend
   "modality": "text",               // only when set in the config
   "pin_only": false,                // only when set in the config
   "expected_build": "b11541"        // only when set in the config
@@ -851,7 +855,7 @@ unhealthy. The router does not pick a backend whose `healthy` is `false`.
 
 ### qwen_sessions
 
-Returns one entry per live session in the pool, as a JSON array:
+Returns one entry per live qwen session in the pool, as a JSON array:
 
 ```jsonc
 [{
@@ -864,7 +868,7 @@ Returns one entry per live session in the pool, as a JSON array:
 }]
 ```
 
-A session whose `last_polled_at` is old may have been left without a poll.
+A qwen session whose `last_polled_at` is old may have been left without a poll.
 Stop it with `qwen_stop`.
 
 ### qwen_settings
@@ -896,7 +900,7 @@ when the Qwen Code binary is not set, or when the list command fails.
 ```
 
 Fields that the list output does not show are left out. Use this tool to check
-which extensions a spawn can load. For the operations, see
+which extensions a qwen session can load. For the operations, see
 [Manage extensions](#manage-extensions).
 
 ## Use the stack from your own application
@@ -909,9 +913,9 @@ it in two ways.
    to the backend's `/v1` URL from your own HTTP client. This is the lowest
    latency. You give up pooling and cache affinity. A stateless call does not
    need either.
-2. **Agentic path, through `qwen_dispatch`.** Dispatch is off until the session
-   turns it on. See [Dispatch a repo task](#dispatch-a-repo-task). Call the MCP
-   tool with a `prompt`, a `worktree` or a `repo`, and a `base_commit`. You get
+2. **Agentic path, through `qwen_dispatch`.** Dispatch is off until a Claude Code
+   Claude Code session enables it. See [Dispatch a repo task](#dispatch-a-repo-task). Call the
+   MCP tool with a `prompt`, a `worktree` or a `repo`, and a `base_commit`. You get
    back `Artifact[]` with `patch` or `value` kinds. The wire shape is published
    and tested. See the [dispatch operator contract](contracts/qwen-dispatch-operator-contract.md)
    and [Architecture](ARCHITECTURE.md#how-the-dispatch-contract-is-built-in-layers).
@@ -927,21 +931,33 @@ health of each backend, and the environment overrides in one view. The error
 codes say what failed. The cases below are the ones where the cause is not clear
 from the message.
 
-- **A session is `idle` and looks stuck.** It is not stuck. The model asked a
-  question in plain text. Read the last assistant message and reply with `qwen_send`.
+- **Supervisor exits at start, or no `qwen_*` tools appear.** Claude Code lists
+  the qwen-stack MCP server as failed. The supervisor's stderr shows
+  `QWEN_REAL_BIN unset and 'qwen' not on PATH — install Qwen Code or set QWEN_REAL_BIN`.
+  Fix it in one of two ways:
+  1. Install the CLI with `npm install -g @qwen-code/qwen-code`.
+  2. Or set `QWEN_REAL_BIN` to the absolute path of the `qwen` binary, in the
+     environment that starts Claude Code.
+
+  Then restart Claude Code. The [install steps](../README.md#install) cover the
+  same check.
+- **A qwen session is `idle` and looks stuck.** It is not stuck. The turn is done,
+  and the model often asked a question in plain text. Read the `last_message` and
+  reply with `qwen_send`.
 - **`ECONNRESET` in the middle of a task.** The context overran and the backend
   crashed before the budget stopped the run. Lower `max_context_tokens` so that
   the clean `context_exceeded` error comes first. Also make sure the backend sets
   `ctx_size`.
 - **A config edit has no effect.** Either an environment variable overrides the
-  file (`/qwen-stack:status` shows this), or the edit applies only to new spawns,
-  and the session you are watching started earlier.
+  file (`/qwen-stack:status` shows this), or the edit applies only to new qwen
+  sessions. The qwen session you are watching may have started earlier, and it
+  keeps its backend.
 - **A backend is `healthy: false` after a server change.** If the backend sets
   `expected_build`, the health check fails when the server reports a different
   build. Update `expected_build` in `config.json` to the new build, or revert the
   server.
-- **`dispatch_not_enabled`.** Dispatch is off in this session. Start the session
-  with `QWEN_DISPATCH_ENABLE=1`, or turn it on in the settings page
+- **`dispatch_not_enabled`.** Dispatch is off in this Claude Code session. Start
+  Claude Code with `QWEN_DISPATCH_ENABLE=1`, or enable it on the settings page
   (`/qwen-stack:dispatch`).
 - **`backend_unavailable` on a dispatch or pinned call.** The pinned backend is
   not in the pool. Check the `id` against `qwen_backends`.
@@ -952,8 +968,8 @@ from the message.
   `QWEN_ALLOW_REMOTE_INSTALL=1` on the supervisor, or install from a local path.
 - **`codeIntel: true` but no `mcp__agent-lsp__*` tools.** `uvx` or `agent-lsp` is
   missing on the coprocessor host. The spawn still starts. Install with
-  `uvx agent-lsp` and check with `agent-lsp doctor`. If the session did not start,
-  the cause is routing or credentials, not agent-lsp.
+  `uvx agent-lsp` and check with `agent-lsp doctor`. If the qwen session did not
+  start, the cause is routing or credentials, not agent-lsp.
 
 ---
 
@@ -964,37 +980,75 @@ need local access, services, or keys that a typical user does not have. Each one
 names the host or the tool it depends on. The operating notes for the box and the
 Mac keepalives are in [Development and operations](DEVELOPMENT.md).
 
+The project uses `bd` (beads), an issue tracker, for its work items. A bead is one
+`bd` issue.
+
+### Record a dispatched task
+
+The battery measures the toolkit on fixed tasks. This record shows how dispatch
+does on real work, so that the evidence is kept.
+
+1. **Label.** Give any `bd` issue whose work was done by a dispatch (`qwen_dispatch`,
+   or the `qwen-relay` agent) the label `qwen-dogfood`:
+   `bd label add <id> qwen-dogfood`. List them with `bd list --label qwen-dogfood`.
+2. **Outcome.** When the work is complete, the orchestrating Claude Code session
+   adds one line with `bd note <id> "<line>"`. The orchestrating Claude Code
+   session is Claude, not Qwen and not the relay. The format is:
+
+   ```text
+   qwen-dogfood: family=<debug|implement-tdd|docs-explain|other> outcome=<accepted-as-is|accepted-with-edits|rejected> toolkit=<version|none> backend=<backend id> wall=<minutes> turns=<n|?> wrong=<what went wrong>
+   ```
+
+   `wrong=` is the last field and runs to the end of the line. It is required.
+   For `accepted-with-edits` or `rejected`, it must say what was edited or what
+   failed. `wrong=none` is allowed only with `accepted-as-is`. `turns` comes from
+   the dispatch result. Write `?` when the relay did not report it.
+3. **Toolkit version.** `toolkit=` is the `version` in the qwen-toolkit manifest
+   (`qwen-extension.json`) that the dispatch loaded, or `none`. Do not assume the
+   version from `main`. Run `qwen extensions list` in the dispatch's worktree.
+   Check that `qwen-toolkit` is listed and enabled. The file
+   `~/.qwen/extensions/extension-enablement.json` shows enablement, but it does
+   not show the scope. A link install loads whatever its linked checkout holds.
+   A link that points at the wrong checkout gives no toolkit, and gives no error.
+4. **Feedback.** When the same cause appears in `wrong=` on two or more records,
+   fix it in the toolkit's `QWEN.md` contract or its agents. Any change to those
+   files is a toolkit revision. Bump `version` in
+   `extensions/qwen-toolkit/qwen-extension.json` in the same commit. Then run the
+   battery (`extensions/qwen-toolkit/battery/`, see its README) before relying on
+   the new revision.
+
+This is manual on purpose. Automate a step only when enough records show that the
+manual step is the bottleneck.
+
 ### Recipe: hand a coding task to DeepSeek in DeepSeek Harness (dsh)
 
-Routing DeepSeek coding work through DeepSeek Harness (`dsh`) is suspended (bead
-73bg, 2026-11-15). Use this recipe only when you want dsh by name.
+Routing DeepSeek coding work through DeepSeek Harness (`dsh`) was suspended on
+2026-11-15. Use this recipe only when you want dsh by name.
 
 The routing rested on one battery. Its dsh arm had fetched the merged solutions
-from GitHub (T2 `ab-iso1-dsh-contamination-github-fetch-2026-10-29`). In that
-battery, four merged beads were replayed from their base commit and scored with
-the tests that their PRs added. The run had 20 sessions: one session per bead and
-arm, except bpv, which had two. DeepSeek v4.1-flash in dsh gained a mean of 7.4
-tests over the no-op floor. The same model in Claude Code gained 0.4 to 1.4. Most
-of the gap came from two beads (55q and q5mj). On q5mj the Claude Code arms also
-broke tests that already passed. The two bpv sessions in dsh scored +5 and +0. dsh
-sends no reasoning-effort setting and used about three times as much thinking per
-session, so the harness and the reasoning budget were not separated. dsh cost 1.5
-to 2 times as much per session (USD 0.02 to 0.05). DeepSeek through `qwen_dispatch`
-was not measured. Records: T2 `deepseek-bead-replay-isolated-2026-10-18` and
-`deepseek-harness-headless-bead-replay-2026-10-18`.
+from GitHub. In that battery, four merged tasks were replayed from their base
+commit and scored with the tests that their PRs added. The battery had 20 runs:
+one per task and arm, except one task, which had two. DeepSeek v4.1-flash in dsh
+gained a mean of 7.4 tests over the no-op floor. The same model in Claude Code
+gained 0.4 to 1.4. Most of the gap came from two of the four tasks. On one of
+those tasks the Claude Code arms also broke tests that already passed. The two dsh
+runs on the other task scored +5 and +0. dsh sends no reasoning-effort setting
+and used about three times as much thinking per run, so the harness and the
+reasoning budget were not separated. dsh cost 1.5 to 2 times as much per run
+(USD 0.02 to 0.05). DeepSeek through `qwen_dispatch` was not measured.
 
 The battery was run again on 2026-11-15, with every arm in an allow-list sandbox.
-The network reached only the local proxy. There were 32 sessions, two per bead
+The network reached only the local proxy. There were 32 runs, two per task
 and arm. dsh gained -0.50 tests over the floor. The best Claude Code arm gained
-+0.50. dsh tried to fetch from upstream in 7 of 8 sessions (T2
-`dsh-remeasure-results-2026-11-15`). Do not run dsh against a repository whose
-answers are online, unless the network is isolated. The supervisor's DeepSeek
-backends remain available for `qwen_chat` and for pinned calls.
++0.50. dsh tried to fetch from upstream in 7 of 8 runs. Do not run dsh against
+a repository whose answers are online, unless the network is isolated. The
+supervisor's DeepSeek backends remain available for `qwen_chat` and for pinned
+calls.
 
-Running a session:
+Running a dsh run:
 
 `scripts/dsh/dsh-run.sh WORKTREE TASK_FILE [OUTDIR]` runs one headless dsh
-session in a linked worktree. It prints one JSON line with `turns`, `is_error`,
+run in a linked worktree. It prints one JSON line with `turns`, `is_error`,
 `usage` (with `cost` in USD), `result`, and `outdir`. It exits with 1 when
 `is_error` is true. It needs DeepSeek Harness in `/Applications` (or `DSH_BIN`)
 and `timeout` from coreutils.
@@ -1007,9 +1061,9 @@ and `timeout` from coreutils.
   usage, cost, and serving provider of each request to `OUTDIR/usage.jsonl`. It
   never writes request bodies or keys.
 - The OpenRouter key goes only to the proxy, on stdin. dsh gets a dummy key. The
-  session's shell has no OpenRouter variable (checked 2026-10-19). That does not
-  keep the key from the session. The session runs as you. If the key is in the
-  Keychain item `ds-openrouter`, a command in the session can probably read it
+  run's shell has no OpenRouter variable (checked 2026-10-19). That does not
+  keep the key from the run. The run executes as you. If the key is in the
+  Keychain item `ds-openrouter`, a command in the run can probably read it
   with `security`, as the launcher does. Use a key with a spending limit.
 - The launcher runs dsh in `workspace-write` mode, whatever the caller's
   environment says. It uses a private `TMPDIR` and telemetry is off. Writes go
@@ -1020,7 +1074,7 @@ and `timeout` from coreutils.
 - The launcher refuses the main checkout. It also refuses an `OUTDIR` inside the
   worktree or in a temp directory. The default `OUTDIR` is under
   `~/.cache/dsh-run`.
-- When a session ends or times out, the launcher kills dsh's process group. Then
+- When a run ends or times out, the launcher kills dsh's process group. Then
   `scripts/dsh/reap.py` kills orphaned processes. These are jobs that started
   during the run and whose working directory is in the worktree or dsh's temp
   directory. The JSON lists them under `reaped`, and `reap_error` if the check
@@ -1031,14 +1085,14 @@ and `timeout` from coreutils.
   `DSH_MODEL` picks the model (default `deepseek/deepseek-v4.1-flash-1017`).
   `DSH_TIMEOUT` sets the wall limit in seconds (default 1500).
 
-From a Claude session, the `dsh-relay` agent wraps the launcher, the way
+From a Claude Code session, the `dsh-relay` agent wraps the launcher, the way
 `qwen-relay` wraps `qwen_dispatch`. The caller creates the worktree outside
-`/tmp`. The agent runs one session. `scripts/dsh/relay-check.py` builds the patch,
+`/tmp`. The agent runs one dsh run. `scripts/dsh/relay-check.py` builds the patch,
 checks its scope, and runs an optional test command. The caller reviews the
 patch and applies it. The test command runs under `scripts/dsh/test-sandbox.sb`.
 That sandbox writes only to the worktree, temp, and the tool caches. The key is
 not given to the command. The command still runs model-written code before
-review. The agent caps a session at 570 s. For longer work, run `dsh-run.sh`
+review. The agent caps a run at 570 s. For longer work, run `dsh-run.sh`
 directly. Offline tests: `/bin/bash scripts/dsh/tests/test-dsh-run.sh`.
 
 ### Recipe: run Claude Code on Kimi K3.1 Pro
@@ -1049,16 +1103,16 @@ endpoint. Every model role (opus, sonnet, fable, haiku, and subagents) is set to
 `kimi -c`, and `kimi -p "task"` work as they do with `claude`. Link it onto your
 PATH once: `ln -sf "$PWD/scripts/kimi/kimi" ~/.local/bin/kimi`.
 
-The session uses your normal `~/.claude`: settings, plugins, hooks, memory, and
-the mailbox. Like the `claude` shell function, the launcher adds
-`--channels plugin:conexus@nexus-plugins`. It names the session
+The Claude Code session uses your normal `~/.claude`: settings, plugins, hooks,
+memory, and the mailbox. Like the `claude` shell function, the launcher adds
+`--channels plugin:conexus@nexus-plugins`. It names the Claude Code session
 `kimi_<dir>_<hex>`. The name has no hyphen, so the close gates do not read it as
-a bead id. The launcher does this unless you pass `-n` or `-p`. To move an
-existing session onto Kimi, resume it with `kimi --resume <id>`. Resuming it with
-`claude` sends the Kimi model name to Anthropic, and that fails. The OpenRouter
-token takes precedence over the claude.ai login, so the claude.ai connectors are
-off in this session. On 2026-10-23 a headless run with an Explore subagent sent
-all of its requests to Kimi, and none went to Anthropic.
+an issue id. The launcher does this unless you pass `-n` or `-p`. To move an
+existing Claude Code session onto Kimi, resume it with `kimi --resume <id>`.
+Resuming it with `claude` sends the Kimi model name to Anthropic, and that fails.
+The OpenRouter token takes precedence over the claude.ai login, so the claude.ai
+connectors are off in this Claude Code session. On 2026-10-23 a headless run with an Explore
+subagent sent all of its requests to Kimi, and none went to Anthropic.
 
 - Moonshot is the only provider. It serves mxfp4 weights at USD 2 and 10 per
   million input and output tokens. The `highspeed` tier costs twice that. The
@@ -1066,272 +1120,31 @@ all of its requests to Kimi, and none went to Anthropic.
   Code to use the full 1M. `KIMI_CONTEXT_1M=0` leaves it out. Auto-compact runs at
   250K tokens, not near 1M. The script sets `CLAUDE_CODE_AUTO_COMPACT_WINDOW`
   from `KIMI_COMPACT_WINDOW` (default `250000`, range 100k to 1M). On 2026-10-23
-  a session that grew to 330 to 580K tokens cost about USD 0.12 per request, with
+  a Claude Code session that grew to 330 to 580K tokens cost about USD 0.12 per request, with
   97% cache reads. It spent USD 37 in six hours.
-- Kimi works only in a session that `kimi` started. The endpoint is fixed at
-  launch. Choosing the Kimi model with `/model` in a `claude` session sends the
-  request to Anthropic, and that fails with `model_not_found`. `/model` also
-  saves the choice as the default in the shared `~/.claude/settings.json`. A Kimi
-  name there breaks new `claude` sessions. In a `kimi` session there is nothing to
-  choose, because every role is already Kimi.
+- Kimi works only in a Claude Code session that `kimi` started. The endpoint is
+  fixed at launch. Choosing the Kimi model with `/model` in a Claude Code session
+  that `claude` started sends the request to Anthropic, and that fails with
+  `model_not_found`. `/model` also saves the choice as the default in the shared
+  `~/.claude/settings.json`. A Kimi name there breaks new Claude Code sessions
+  started with `claude`. In a Claude Code session that `kimi` started there is
+  nothing to choose, because every role is already Kimi.
 - Claude Code's `total_cost_usd` is an estimate for models other than Claude. Read
   the real cost on the OpenRouter activity page.
 - The key comes from `OPENROUTER_API_KEY`. If that is not set, from the Keychain
   item `kimi-openrouter`. If that is not set, from `ds-openrouter`. Give Kimi its
   own key. One turn at about 380K prompt tokens costs about USD 0.76 uncached. On
-  the shared `ds-openrouter` key, a long session spent the limit that dsh and the
-  supervisor's OpenRouter backends depend on. That happened on 2026-10-23. Add a
-  key with `security add-generic-password -a "$USER" -s kimi-openrouter -w`. The
-  key is in the session's environment as `ANTHROPIC_AUTH_TOKEN`, so the session's
-  shell can read it (checked 2026-10-23). Use a key with a spending limit.
-- Kimi has not been run through the bead-replay battery (bead zmp7). Its quality
-  in this harness is not measured.
+  the shared `ds-openrouter` key, a long Claude Code session spent the limit that
+  dsh and the supervisor's OpenRouter backends depend on. That happened on
+  2026-10-23. Add a key with `security add-generic-password -a "$USER" -s kimi-openrouter -w`.
+  The key is in the Claude Code session's environment as `ANTHROPIC_AUTH_TOKEN`,
+  so the shell of that Claude Code session can read it (checked 2026-10-23). Use a key with a spending limit.
+- Kimi has not been run through the bead-replay battery. Its quality in this
+  harness is not measured.
 
 ### Recipe: the inkling-mac slot (off by default)
 
-`scripts/ops/keepalive-mac.sh` can hold an Inkling slot on the Mac, `inkling-mac`.
-It serves Inkling-2-Mini Q4_K_M on `:8086`. The engine is the self-built
-phlegethon program (`phlegethon serve-openai`, RDR-017). The slot is **off by
-default**. With `INKLING_ENABLED` unset or `0`, the keepalive never probes `:8086`,
-never looks for an engine process, and never stops one. The other slots are not
-changed by it.
-
-Turn the slot on only when all of these are true:
-
-1. `models/MANIFEST.json` has a verified `phlegethon@<commit12>` entry. It comes
-   from `provenance.py add-source-build`. The binary is at its install path,
-   `~/.qwen-coprocessor-stack/runtimes/phlegethon-<binsha12>/phlegethon`. The 12
-   hex digits are the first 12 of the binary's own sha256, not of the commit.
-2. `INKLING_MANIFEST_ID` in the launch agent's `EnvironmentVariables` names that
-   entry. The default, `phlegethon@unset`, matches nothing. A slot that is on
-   with no matching entry logs `REFUSING to launch inkling-mac` once and starts
-   nothing.
-3. `INKLING_ENABLED=1` is set in the same dictionary. Reload the keepalive with
-   `launchctl`. Do not run the script by hand, because it stops MLX servers when it
-   starts.
-
-**Grant Full Disk Access first.** Each new
-`runtimes/phlegethon-<binsha12>/phlegethon` is a new, unsigned binary for macOS.
-launchd cannot start it against `/Volumes/SanHell` until it has Full Disk Access.
-Grant the access before the reload that points `INKLING_MANIFEST_ID` at the new
-path. Without the grant, the engine hangs before it opens the GGUF. This took 47
-minutes on 2026-11-29. A second new binary the same day took about 20 minutes.
-The vision slot reads the same volume, so it stalls too.
-
-The keepalive now detects this. If the engine has not opened the GGUF, and is not
-listening, `INKLING_FIRST_OPEN_S` seconds after a spawn (default 90, 0 turns the
-check off), the keepalive does the following:
-
-1. Kills that one process.
-2. Logs `ALERT inkling-mac: pid N (<binary>) has not opened <GGUF> ... a macOS TCC
-   block`, which names the binary.
-3. Posts a macOS notification. `QWEN_KEEPALIVE_NOTIFY=0` turns it off.
-4. Refuses that path with `REFUSING to launch inkling-mac` for one hour.
-
-A different path starts at once. The same path is tried again after the hour.
-After you grant Full Disk Access, run `touch` and then `rm` on
-`~/.qwen-coprocessor-stack/inkling-mac.off`, with about 20 seconds between them.
-You can also wait the hour. Removing the off-file lifts the block. The log
-records `the TCC block on <binary> is lifted`. The next tick starts that path.
-An engine that is loading the model is never stopped. The 900-second load budget
-still applies to it.
-
-What the slot does:
-
-- **Gate before each spawn.** The binary is hashed against the manifest with
-  `check-path --verify-sha256`, so a changed byte is refused even when the size
-  is the same. The GGUF is checked by its manifested size only. It is not hashed
-  at spawn. Both checks must pass. A missing file, a wrong size, a changed byte,
-  or an unknown id logs `REFUSING`, and the slot stays down. `QWEN_PROVENANCE_ENFORCE=0`
-  logs `PROVENANCE BYPASS` and starts anyway. It does not start when there is no
-  binary or no GGUF to run, or when the binary is outside a `phlegethon-<hex>/`
-  directory under `~/.qwen-coprocessor-stack/runtimes`. If the manifest cannot be
-  read, the install path cannot be found. The bypass then starts nothing, unless
-  `INKLING_BIN` is also set.
-- **One engine at a time.** While another `phlegethon` engine runs (a CLI run, or
-  a benchmark from a build directory), the slot refuses with
-  `REFUSING ... another phlegethon engine is running (pid N)`.
-- **Reap and adopt by one pattern.** The slot finds its processes with
-  `.*/phlegethon-[0-9a-f]+/phlegethon serve-openai .*--port 8086( |$)`. That matches
-  any install directory, but only port 8086. A server that outlived the previous
-  keepalive is adopted if the pattern matches it and the adopt gate passes. The
-  server may be serving or still loading (`/health` returns 200 or 503). The gate
-  reads the command line the way the engine does. `-m` and `--model` are aliases,
-  and the last one wins. The gate counts them together. The command line must be:
-  - the manifested binary as `argv0`, by real path;
-  - the `serve-openai` subcommand;
-  - exactly one model flag, whose value is the manifested GGUF path;
-  - exactly one `--port 8086`;
-  - `--host` absent, or exactly `--host 127.0.0.1`;
-  - `-c` or `--ctx`, and `--effort`, each with a value.
-
-  Nothing else is allowed. `-m=PATH`, a positional argument, another flag, and a
-  path with a space are all refused. The binary on disk is hashed and the GGUF
-  size is checked, as at spawn. The binary must not have changed since the process
-  started. The check compares the change time (`stat -f %c`) with the start time
-  (`ps -o lstart=`). It uses the change time, not the modification time, because
-  `cp -p` and `rsync -t` restore the modification time. A start time or change
-  time that cannot be read is a refusal.
-
-  A server that fails the gate is not adopted. The gate and the normal path never
-  stop it. The off-file is the one exception. The keepalive logs
-  `ALERT inkling-mac adopt gate: <reason>`. It retries after 60 seconds, then every
-  300 seconds. It repeats the alert for the same cause once an hour. It does
-  nothing else with that server. It does not prune duplicates, reap after a
-  probe failure, or start a second engine. A passing process ID is checked again
-  each hour, and at once when the ID changes. Fix the cause, or stop the server
-  yourself. The next retry logs `adopt gate now passes`.
-
-  The off-file is the exception to "never stopped". When
-  `~/.qwen-coprocessor-stack/inkling-mac.off` exists, each tick stops any server
-  that `INKLING_PAT` matches. A refused server is stopped too, because the off-file
-  is an operator stop. The hash is taken from the file at the install path. The
-  change-time check catches a server started from a binary that was replaced
-  later. With `QWEN_PROVENANCE_ENFORCE=0`, a failed gate logs `PROVENANCE BYPASS`,
-  and the server is managed anyway. A shutdown stops the slot's server, but not
-  one that the gate refused.
-
-  After `INKLING_MANIFEST_ID` changes, the running server's `argv0` no longer
-  matches the manifested binary. The gate refuses it, and it is not replaced. To
-  swap in the new binary, run `touch ~/.qwen-coprocessor-stack/inkling-mac.off`.
-  Wait one tick, so that the old server stops. Then run `rm` on the file. The slot
-  starts again from the new entry.
-- **A foreign listener.** A process on `:8086` that `INKLING_PAT` does not match
-  (a hand-run engine from a build directory, or another server) is outside the
-  keepalive. It is not gated, not reported, and not signalled. No engine starts
-  beside it. The keepalive logs `ALERT inkling-mac: foreign listener on :8086
-  (pid N, <argv0>) is not gated` at start, again for each new process ID, and
-  then hourly while it stays.
-- **Memory floor.** A restart is deferred, with a log line, while reclaimable RAM
-  is below `INKLING_MIN_FREE_GB` (default 27). The default is made of 16.3 GB of
-  weights, a 4 GB parked-context cap, 1.6 GB of prefill scratch, 4 GB of KV cache at
-  128K, and 0.5 GB of checkpoints. The deferral is logged once per run of deferrals.
-- **Not at the same time as coder-mac.** The two slots cannot run together (bead
-  mnz4). With coder-mac loaded next to inkling, the Mac had 49 GB reclaimable but
-  only 24.3 of 25.6 GB of swap free (RDR-017 G2f). So the memory floor cannot keep
-  them apart. These rules apply. Each logs one `REFUSING` line per change of state.
-  Neither server is ever stopped by the other's rule.
-  1. If the coder-mac server is running, loading, or something listens on `:8085`,
-     inkling-mac is never started or adopted. A tick that finds both servers up
-     leaves both alone (`REFUSING to run inkling-mac`). Stop one with its off-file.
-  2. If an inkling-mac server is running, coder-mac is never started
-     (`REFUSING to launch coder-mac, inkling-mac is serving`).
-  3. If neither is running, a new inkling-mac is refused while the coder-mac slot
-     is enabled and `~/.qwen-coprocessor-stack/coder-mac.off` is absent. The reason:
-     coder-mac starts on its own tick and takes the memory. inkling-mac may start
-     when the coder-mac slot is disabled, or when `coder-mac.off` exists.
-  4. An inkling-mac server that is already running stays managed when the coder-mac
-     slot is enabled but its server is down. For example, the off-file was removed
-     while inkling served. A stalled server is restarted in place. If it crashes
-     instead, rule 3 refuses a new one, and coder-mac starts on the next tick. It
-     takes the memory.
-
-  To run inkling-mac: run `touch coder-mac.off`, wait one tick for coder-mac to
-  stop, then remove `inkling-mac.off`. To go back: run `touch inkling-mac.off`, wait
-  one tick, then remove `coder-mac.off`. Adopting a running inkling-mac server at
-  keepalive start is refused only under rule 1. `QWEN_PROVENANCE_ENFORCE=0` does
-  not lift any of these rules. When the inkling slot is disabled, none of this runs,
-  and coder-mac is not affected.
-- **Ready.** The slot is ready when `/health` answers. Until the first success
-  after a start, it also needs a one-token completion to succeed.
-- **Off switch.** `touch ~/.qwen-coprocessor-stack/inkling-mac.off` stops the slot
-  within one tick and keeps it down. `rm` starts it again.
-
-Settings:
-
-| Setting | Default | Meaning |
-|---|---|---|
-| `INKLING_ENABLED` | `0` | Turns the slot on. |
-| `INKLING_MANIFEST_ID` | `phlegethon@unset` | The manifest entry to serve. |
-| `INKLING_EFFORT` | `0.9` | The engine's `--effort` at spawn. |
-| `INKLING_MIN_FREE_GB` | `27` | The memory floor. |
-| `INKLING_BIN` | the install path of the entry | An override. It must still be in a `phlegethon-<hex>/` directory under `~/.qwen-coprocessor-stack/runtimes`. `provenance.py install-path` prints the default. |
-| `PROV_MANIFEST` | `models/MANIFEST.json` | The manifest the gate reads. |
-| `QWEN_PROV_PY_TIMEOUT` | `20` | Seconds per gate call. 0 or a non-number means 20. |
-
-When `PROV_MANIFEST`, `INKLING_MANIFEST_ID`, or `INKLING_BIN` is set, the
-keepalive logs one `override:` line for each at start. Each one replaces an input
-of the gate. The server log is `~/.qwen-coprocessor-stack/logs/inkling-mac.log`.
-The backend entry for `config.json` is
-`config/coprocessor-pool-inkling-mac.example.json`.
-
-**Backend entry.** The example has `id: inkling-mac`, `url: http://localhost:8086/v1`,
-`tier: remote`, `capacity: heavy`, `ctx_size: 131072`, `modality: text`,
-`no_schema`, `no_tokenize`, and `pin_only: true`. The `pin_only` flag keeps the
-backend out of every automatic choice. It has no `roles`, so a role does not
-choose it either. Only `opts.backend: "inkling-mac"`, or a dispatch provider that
-pins it, reaches it. `expected_build` must contain the commit12 of the manifested
-build. For the current entry, that is `phlegethon-dd2ebf9c3525`. The example holds
-a placeholder. When `INKLING_MANIFEST_ID` changes, change `expected_build` in the
-live `~/.qwen-coprocessor-stack/config.json` as well. Otherwise the health check
-reports the backend unhealthy.
-
-The slot serves Inkling 2 Mini from the `Hellblazer/phlegethon` fork. It runs one
-engine at a time, on the laptop only, not on hellmini. The current build is the
-manifest entry `phlegethon@dd2ebf9c3525`. The launch agent's `INKLING_MANIFEST_ID`
-names that entry. The keepalive serves only the
-`phlegethon-<binsha12>/phlegethon` install form.
-
-**Turn it on and off.**
-
-- The off-file, `touch ~/.qwen-coprocessor-stack/inkling-mac.off`, is the normal
-  switch. It stops the slot within one tick. `rm` serves it again. Keep
-  `coder-mac.off` in place while you measure, because the two slots share memory
-  and bandwidth (546 GB/s).
-- The launch agent's `INKLING_ENABLED`, `INKLING_MANIFEST_ID`, and `INKLING_EFFORT`
-  are in its `EnvironmentVariables`. `INKLING_EFFORT` becomes the engine's
-  `--effort` at spawn. `0.9` is the script default. `0.1` was the P3 arm B. A change
-  to any of the three needs a reload, and a reload restarts every keepalive child.
-- A reload (`launchctl bootout`, then `bootstrap`) restarts vision-mac, embed, and
-  rerank as well as inkling-mac. Embed and rerank were back within 15 seconds. A
-  `bootstrap` right after `bootout` can fail with rc 5. Retry after a few seconds.
-- Full Disk Access. A new unsigned binary needs the grant before its first launchd
-  start. A missing grant shows no error. On 2026-11-29 the first reload hung for 47
-  minutes. The engine did not open the GGUF on `/Volumes/SanHell`, and the gate's
-  interpreter lookup timed out, until the grant was made. The same thing happened
-  on 2026-11-29 for the P3 binary, a pre-rename build (bead gj36.4.4). The first
-  spawn stalled for about 20 minutes, and vision-mac stalled with it. Both new
-  install directories stalled at their first spawn until a grant was made. It is
-  not known whether the grant applies to the path, the hash, or the job. So grant
-  Full Disk Access to each new `runtimes/phlegethon-<binsha12>/phlegethon` before
-  its first spawn. While the engine is blocked, other keepalive children that read
-  the same volume stall too. Vision-mac sat at 0% CPU and was restarted every 900
-  seconds.
-
-**P3 results and the pooling decision (RDR-017).**
-
-Battery: `extensions/qwen-toolkit/battery/run_battery.py`, 3 tasks with 3 repeats,
-run in series, coder-mac off, `max_output_tokens` 16,384. The runner pins
-`inkling-mac`. Build 9792189fa312 (pre-rename), Q4_K_M GGUF, M4 fallback prefill
-path, with the pinned shared head.
-
-| Arm | `--effort` | Pass | Median wall |
-|-----|-----------|------|-------------|
-| A | 0.9 | 9/9 | 53.1 s |
-| B | 0.1 | 9/9 | 31.57 s |
-
-Arm B is the counting arm, the faster arm that passed (bead z33i). Goals G3a and
-G3b are met (31.57 s against 134 s). G3c is triggered (at or under 67 s). The median
-is a statistic for cheap tasks. The three `001-interval-debug` dispatches are the
-slowest in both arms and do not affect it. The pinned head saves about 10 seconds
-per dispatch. Results are in
-`extensions/qwen-toolkit/battery/results/run-inkling-mac-arm-{A,B}-2026-11-29*.json`,
-with `.metrics.json` files. The critique (T2
-`qwen-coprocessor-stack/critique-41f08ee-qwen-coprocessor-stack-gj36.4.6-2026-11-29`)
-found that the gate call stands.
-
-SWE-bench Verified gold-clean 25 (bead gj36.4.8, mini-swe-agent, network off).
-The served config was Q4_K_M at effort 0.1, on the fallback prefill path. Result:
-15 of 25 resolved. That is the same count as `gajx` (15/25). It took 3.36 hours,
-against 16.2 hours for `gajx`. One context overflow happened (sphinx-9229). Each
-arm ran once. The runtime, quantization, effort, and prefix cache all differ from
-`gajx`, so the difference cannot be attributed to one of them.
-
-Pooling (Sam, 2026-11-29, "keep it off, close 4.7"): not pooled. Sam's reason,
-recorded on bead gj36.4.7 on 2026-11-30, is coexistence with coder-mac. inkling-mac
-stays `pin_only`. It was turned off after P3 with `inkling-mac.off`.
-`INKLING_EFFORT` is reset to 0.9 in the plist. To use the slot, remove the off-file
-and pin `opts.backend`. To measure at effort 0.1 again, set `INKLING_EFFORT=0.1`
-and reload.
-
-Tests (offline, no server started): `bash scripts/ops/tests/test-keepalive-mac-inkling.sh`.
+The inkling-mac slot is an optional model server on the Mac. It serves Inkling 2
+Mini on port 8086 through the phlegethon engine. It is `pin_only` and off by
+default. The full runbook is in
+[The inkling-mac slot](DEVELOPMENT.md#the-inkling-mac-slot).

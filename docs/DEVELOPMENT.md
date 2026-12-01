@@ -13,10 +13,13 @@ Terms used on this page:
 
 - **Backend**: one model server that the supervisor can call, such as `coder-box`.
 - **Pool**: the set of backends the router chooses from for automatic work.
-- **Supervisor**: the MCP server process. Claude Code starts one for each session.
-- **Session**: one stateful task run inside the supervisor.
+- **Supervisor**: the MCP server process. Claude Code starts one for each Claude
+  Code session. A Claude Code session is one run of the Claude Code process.
+- **Qwen session**: one stateful task that `qwen_spawn` starts inside the
+  supervisor.
 - **Keepalive**: a script that a macOS LaunchAgent runs. It starts a model
   server, watches it, and restarts it when it fails.
+- **Slot**: one server that `keepalive-mac.sh` holds on a fixed port.
 - **Manifest**: `models/MANIFEST.json`, the list of model and runtime files the
   stack may serve.
 
@@ -37,7 +40,7 @@ To run one test file, use `npx vitest run tests/backends.test.ts`.
 
 The package runs the build again before it is published (`prepublishOnly`).
 
-## Integration tests
+## Integration tests: which need a model server
 
 `npm run test:integration` runs the tests in `tests/integration/`. A test that
 needs a model server on `localhost:8080` skips when that port does not answer.
@@ -46,7 +49,7 @@ The file `sdk-behavior.test.ts` holds four SDK pin tests. Pins 1 to 3 need the
 backend. Pin 4 does not, so CI runs pin 4 on every pull request. See
 [The SDK pin policy](#the-sdk-pin-policy).
 
-## Evaluation harness (Python)
+## Evaluation harness (Python): setup and offline gate
 
 Create the virtual environment once. The `.venv` folder is gitignored.
 
@@ -70,7 +73,7 @@ SWE-bench snapshot over the network. To skip it, run
 `pytest tests/ -q --ignore=tests/test_subset.py`. A live eval needs Docker, a
 served backend, and `swebench`.
 
-## Other test suites
+## Other test suites and what they need
 
 | Suite | Command | Needs |
 |---|---|---|
@@ -81,11 +84,11 @@ served backend, and `swebench`.
 | Keepalive (macOS) | `/bin/bash scripts/ops/tests/test-keepalive-mac-inkling.sh`, and the other `test-keepalive-*.sh` scripts in that folder | macOS. `/bin/bash` is version 3.2. |
 | Phlegethon build facts | `/bin/bash scripts/phlegethon/test-build-facts.sh` | macOS with the Xcode command line tools |
 
-CI runs the Mac keepalive and build-facts tests twice: once with Python 3.12
-and once with the system Python 3.9. The keepalive can fall back to the system
-Python, so both versions are tested.
+CI runs the keepalive-mac inkling slot test and the build-facts test twice:
+once with Python 3.12 and once with the system Python 3.9. The keepalive can
+fall back to the system Python, so both versions are tested.
 
-## End-to-end shakeout
+## End-to-end shakeout against a live endpoint
 
 Against a live endpoint:
 
@@ -105,7 +108,7 @@ explains how the files fit together. There are two entry points.
 
 - **Supervisor** (`mcp-bridges/qwen-agent-server/src/`): start at `server.ts`
   (the tool surface) and `backends.ts` (the router). `session.ts` is the state
-  machine for one session. `dispatch*.ts` holds the executor contract. `types.ts`
+  machine for one qwen session. `dispatch*.ts` holds the executor contract. `types.ts`
   holds the wire types.
 - **Eval harness** (`scripts/coding-eval/`): `run_arm.py` is the shared fairness
   core. `arm_a.py`, `arm_b.py` and `arm_c.py` are the three drivers.
@@ -113,7 +116,7 @@ explains how the files fit together. There are two entry points.
 
 ---
 
-## The RDR lifecycle
+## The RDR lifecycle: from design record to closed work
 
 Design decisions are written as RDRs (Research-Design-Review documents) in
 [`docs/rdr/`](rdr/) before they are built. The conexus plugin skills drive the
@@ -137,7 +140,7 @@ before it grows. The index of all RDRs and their status is
 [`docs/rdr/README.md`](rdr/README.md). RDR-001 is the primary design document.
 RDRs 007 to 011 form the dispatch-contract set.
 
-### Review discipline
+### Review discipline: two reviews before each pull request
 
 A non-trivial change gets two reviews before its PR. First,
 `code-review-expert` checks correctness, security, and line-level bugs. Then
@@ -153,15 +156,6 @@ crosses two languages. The supervisor, written in TypeScript, produces the wire
 shape. The eval harness and any other consumer, written in Python, reads it.
 The project has no shared schema compiler. Instead, one golden fixture file is
 checked by a test on each side, so any drift makes a test fail.
-
-```mermaid
-flowchart LR
-  FIX["docs/contracts/fixtures/agent-shapes.json<br/>(single golden fixture)"]
-  TS["TS conformance suite<br/>contract-conformance.test.ts"]
-  PY["Python conformance suite<br/>test_contract_conformance.py"]
-  FIX --> TS
-  FIX --> PY
-```
 
 Both suites check the four-kind `Artifact` union and the shape of each kind
 against this one file. To change the contract:
@@ -214,7 +208,7 @@ and [`docs/history/qwen-coding-agent-eval-postmortem.md`](history/qwen-coding-ag
 
 ---
 
-## CI and release pipeline
+## CI and release workflows: what runs and when
 
 The workflows run in these cases. No workflow runs when a change merges to
 `main`, because each pull request is tested before it merges.
@@ -222,7 +216,7 @@ The workflows run in these cases. No workflow runs when a change merges to
 ```mermaid
 flowchart LR
   PR["Pull request to main"] --> CI["ci: build, typecheck, unit and integration tests"]
-  PR -->|"keepalive or phlegethon paths change"| KT["keepalive-tests: macOS runner"]
+  PR -->|"keepalive-mac, plist, phlegethon or manifest paths change"| KT["keepalive-tests: macOS runner"]
   PR -->|"models/ or provenance tool changes"| PV["provenance: schema, tool tests, upstream drift"]
   MAN["Manual run"] --> LV["llama-vulkan-patched: builds a patched ggml-vulkan.dll"]
   TAG["Tag vX.Y.Z pushed by the releaser"] --> REL["release: parity check, build, tests, npm publish, GitHub Release"]
@@ -231,7 +225,7 @@ flowchart LR
 | Workflow | Runs when | What it does |
 |---|---|---|
 | `ci` | Pull request to `main`, or a manual run | Typechecks, builds, and runs the unit and integration tests for the supervisor. Pin 4 always runs. |
-| `keepalive-tests` | Pull request to `main` that changes keepalive, phlegethon, provenance, manifest, or plist files, or a manual run | Runs the macOS tests for the keepalive and the phlegethon build facts. It runs on `lab-mac-s` on the hellmini pool. When the repo variable `QWEN_COPROCESSOR_STACK_CI_POOL` is `off`, a pull request skips the job, and a manual run uses hosted `macos-15`. A pull request from a fork also skips it. |
+| `keepalive-tests` | Pull request to `main` that changes `scripts/ops/keepalive-mac.sh`, a plist example in `scripts/ops/`, `scripts/ops/tests/`, `scripts/ops/provenance/`, `scripts/phlegethon/`, `models/MANIFEST.json`, `models/manifest.schema.json`, or the workflow file itself. A manual run also starts it. | Runs the macOS tests for `keepalive-mac.sh` (the inkling slot) and the phlegethon build facts. It runs on `lab-mac-s` on the hellmini pool. When the repo variable `QWEN_COPROCESSOR_STACK_CI_POOL` is `off`, a pull request skips the job, and a manual run uses hosted `macos-15`. A pull request from a fork also skips it. The job does not run `keepalive-coprocessor.sh`. |
 | `provenance` | Pull request to `main` that changes `models/`, `scripts/ops/provenance/`, or the workflow, or a manual run | Checks the manifest against its schema, runs the tool's unit tests, checks upstream drift (metadata only for models, asset bytes for runtimes), and runs the hook guard tests. |
 | `llama-vulkan-patched` | Manual run only | Builds a patched `ggml-vulkan.dll` for a chosen release tag. It is a build tool, not a gate. |
 | `release` | Push of a tag that matches `v*` | Checks that the tag matches `package.json`, builds, runs the unit tests (including version parity), publishes to npm with Trusted Publishing (OIDC, no npm token), and creates a GitHub Release from the CHANGELOG. |
@@ -305,7 +299,7 @@ flowchart LR
     KM --> EM["embed-local :8081"]
     KM --> RM["rerank-local :8082"]
   end
-  subgraph BOX["Box qwentescence (Windows, 64 GB GPU carve)"]
+  subgraph BOX["Box qwentescence (Windows, 64 GB reserved for the GPU)"]
     LS["llama-server :1235 (coder-box)"]
   end
   KC["keepalive-coprocessor.sh (launchd, ssh -n)"] -->|"launches and probes over ssh"| LS
@@ -321,11 +315,11 @@ flowchart LR
 - The box is `qwentescence`, a Windows machine with an AMD Radeon 8060S
   integrated GPU on a Ryzen AI Max+ 395. It has 128 GB of unified memory and
   about 256 GB/s of memory bandwidth.
-- The BIOS reserves 64 GB of memory for the GPU (the "carve") and leaves
-  63.6 GB to Windows. The pagefile is fixed at 128 GB. This was the best
-  setting measured (set 2026-09-12). Do not raise the carve. The board allows
-  96 GB, but a larger carve leaves less memory that the GPU can use (see
-  [Box GPU memory](#box-gpu-memory)).
+- The BIOS reserves 64 GB of memory for the GPU. This reserved amount is called
+  the carve. Windows gets the remaining 63.6 GB. The pagefile is fixed at 128 GB.
+  This was the best setting measured (set 2026-09-12). Do not raise the carve.
+  The board allows 96 GB, but a larger carve leaves less memory that the GPU can
+  use (see [Box GPU memory](#box-gpu-memory)).
 - The Mac is an M4 Max with 128 GB of unified memory and about 546 GB/s of
   bandwidth. It serves models with MLX.
 - Decoding speed depends on memory bandwidth more than on capacity. Models with
@@ -344,7 +338,7 @@ The box has one GPU memory ceiling, and it comes from Windows, not from the carv
 - Plan on about 62 GB of dedicated memory for one model's weights, its KV cache
   (the per-token memory of the context), and its compute.
 - Run one llama-server with one large model. Never run two large models at once.
-  Two large models crashed the box (beads 081 and akf).
+  Two large models crashed the box.
 - A load that fails shows `vk::Queue::submit: ErrorOutOfDeviceMemory`. llama.cpp
   still reports free memory that it cannot use. Check GPU dedicated usage and
   "Available MBytes" in Windows. Do not judge a build by tokens per second
@@ -357,18 +351,21 @@ The box has one GPU memory ceiling, and it comes from Windows, not from the carv
 - An older note said that 58 GB or more out-of-memory on every build. That note
   was wrong. The headroom it saw came from a model served out of the pagefile.
 
-### The box: llama-server
+### The box: served model and llama-server build
 
 - The served model is Qwen3-Coder-Next UD-Q4_K_XL, a text-only model. It runs
   from `C:\models\qwen3-coder-next\` on the patched build
   `C:\llama-b11541-patched\`. The server listens on port 1235 and is the
   `coder-box` backend. Promoted 2026-09-13.
+- Coder-Next needs the Gated-DeltaNet normalization fix (upstream PR 28068).
+  Build `b10867` has the fix. Build `b9596` does not. The serving build,
+  `b11541-patched`, is upstream `b11541` plus the local patch described below.
 - Environment: `GGML_VK_DISABLE_HOST_VISIBLE_VIDMEM=1`.
 - Flags: `--ctx-size 262144 --ubatch-size 1024 --batch-size 4096 --flash-attn 1 --jinja`.
 - Do not pass `-lm mmap`. It places the model the same way but leaves Windows
   with 6.7 GB of memory instead of 53.9 GB.
 - Do not pass `--kv-unified`. It caused a cancel-task stall in b9090. Do not
-  use `--cache-reuse`. It caused an agentic stall (bead 081).
+  use `--cache-reuse`. It caused an agentic stall.
 - Measured 2026-09-13: 53 GB dedicated, 52.7 GB available, 42 to 45 tokens per
   second decode (30 at 65K depth). The agentic
   battery passed 9 of 9, with a median of 0.90 minutes.
@@ -385,7 +382,7 @@ The box has one GPU memory ceiling, and it comes from Windows, not from the carv
   Check the patch again for every new build.
 - When the build changes, update `expected_build` for `coder-box` in the same
   change. Otherwise the health probe reports the backend unhealthy, and the
-  router drops it (bead 55q).
+  router drops it.
 - Older builds stay on disk as reverts. `D:\llama-b9596\` is the revert for
   Qwen3.8.
 
@@ -415,7 +412,7 @@ At start, the keepalive does these steps in order:
    `QWEN_PROVENANCE_ENFORCE=0` skips the gate. It is a logged bypass.
 4. **Launch.** If the launch SSH session ends before port 1235 answers, the
    keepalive logs the SSH return code and retries. The backoff runs from 20 s
-   to 280 s. This replaces a single wait of up to 20 minutes (bead 07i).
+   to 280 s. This replaces a single wait of up to 20 minutes.
 5. **Post-load check.** GPU dedicated memory must land in the expected range.
    If it does not, the model is in shared or pageable memory. This is the
    class of failure that PR #22930 caused. Liveness and tokens per second do not
@@ -431,10 +428,8 @@ real failure.
 - Guard every `kill`. `kill 0` signals the whole process group, and the
   keepalive ends itself in a loop.
 - Use `--log-file`, not a shell redirect nested inside the command.
-- Recover in order. If the coder is down, stop everything, clear the GPU,
-  restart the coder, then restart the rest.
 
-#### Inference stall reclaim (bead i1y1, since 2026-11-28)
+#### Inference stall reclaim (since 2026-11-28)
 
 A server can answer `/health` and still never finish a request. On 2026-11-26
 and 2026-11-27, one server hung for about 22 hours. The probe logged "timed out"
@@ -444,7 +439,7 @@ each time and took no action. The keepalive now handles this case.
   timeout while a slot is idle, an HTTP status other than 200 or 503, or a 200
   response with no content.
 - A stall counts toward `QWEN_PROBE_STALL_MAX`. The default is 5, the minimum is
-  3, and 0 turns the feature off. At the default, the limit is about 30 minutes.
+  3, and 0 disables the feature. At the default, the limit is about 30 minutes.
   A stall is a timeout with no idle slot, or with all slots busy and no sign of
   progress since the last probe.
 - Progress comes from a moving counter in `/slots`. If `/slots` cannot be read,
@@ -464,7 +459,7 @@ each time and took no action. The keepalive now handles this case.
 - A keepalive restart adopts the running server and resets every count. On
   2026-11-28 the restart caused no downtime.
 
-#### The state file
+#### The box state file
 
 The keepalive writes `C:\claude-coordination\qwen-server-state.json` on every
 relaunch. Its fields are these:
@@ -523,22 +518,28 @@ It holds these slots:
 
 | Slot | Port | Model and runtime | Notes |
 |---|---|---|---|
-| `embed-local` | 8081 | bge-m3, llama.cpp (`start-embed-server.sh`) | No manifest entry yet (bead tz3z). |
-| `rerank-local` | 8082 | bge-reranker-v2-m3, llama.cpp (`start-rerank-server.sh`) | No manifest entry yet (bead tz3z). |
-| `vision-mac` | 8083 | Qwen2.5-VL-7B, MLX (`mlx_vlm`) | The only vision backend. |
+| `embed-local` | 8081 | bge-m3, llama.cpp (`start-embed-server.sh`) | No manifest entry yet. See the [known gap](MODEL_PROVENANCE.md#known-gap-manifest-entries). |
+| `rerank-local` | 8082 | bge-reranker-v2-m3, llama.cpp (`start-rerank-server.sh`) | No manifest entry yet. See the [known gap](MODEL_PROVENANCE.md#known-gap-manifest-entries). |
+| `vision-mac` | 8083 | Qwen2.5-VL-7B, MLX (`mlx_vlm`) | The only vision backend. No manifest entry yet. See the [known gap](MODEL_PROVENANCE.md#known-gap-manifest-entries). |
 | `reason-mac` | 8084 | Qwen3.6-35B-A3B, MLX (`mlx_lm`) | Off by default. |
 | `coder-mac` | 8085 | Qwen3-Coder-Next 4-bit, MLX (`mlx_lm`), about 45 GB resident | Pooled with `coder-box`. |
-| `inkling-mac` | 8086 | Inkling 2 Mini Q4_K_M, served by `phlegethon serve-openai` | Off by default (`INKLING_ENABLED=1` turns it on). The backend is `pin_only`. It cannot run with `coder-mac` at the same time. The runbook is in the [User Guide](USER_GUIDE.md). |
+| `inkling-mac` | 8086 | Inkling 2 Mini Q4_K_M, served by `phlegethon serve-openai` | Off by default. Set `INKLING_ENABLED=1` to enable it. The backend is `pin_only`. It cannot run with `coder-mac` at the same time. The runbook is in [The inkling-mac slot](#the-inkling-mac-slot). |
 
-The slot states change. On 2026-11-30, `coder-mac` was off, and `inkling-mac`
-served the manifest entry `phlegethon@dd2ebf9c3525`. Check the LaunchAgent plist
-and the `.off` files for the current state.
+Live state, with dates:
+
+- Since 2026-10-14, `coder-mac` is disabled by its `.off` file. The maintainer
+  made this decision.
+- Since 2026-11-30, `inkling-mac` serves the manifest entry
+  `phlegethon@dd2ebf9c3525`. The live plist must name that entry in
+  `INKLING_MANIFEST_ID`.
+
+Check the LaunchAgent plist and the `.off` files for the current state.
 
 Rules for the Mac slots:
 
 - Stop a slot without changing the plist by creating its `.off` file, for
   example `touch ~/.qwen-coprocessor-stack/coder-mac.off`. The slot stops within
-  one check cycle. Remove the file to start it again.
+  one check cycle (about 20 seconds). Remove the file to start it again.
 - Remove a slot for good by setting `CODER_MAC_ENABLED=0` in the plist.
 - Never run `keepalive-mac.sh` by hand. At start, it stops existing MLX servers.
   This is how it enforces one server per slot.
@@ -548,7 +549,7 @@ Rules for the Mac slots:
   pinned snapshot path, and it has no authentication.
 - The older rule to serve with `-w1` for agentic runs is retired for `coder-mac`.
   It did not reproduce with `mlx_lm.server` 0.31.3 at two concurrent 121K
-  sessions. More than two long sessions are unmeasured.
+  qwen sessions. More than two long qwen sessions are unmeasured.
 - Measured 2026-10-11 on the M4 Max: `coder-mac` prefill 1232 tokens per second
   and decode 58 tokens per second at 8K. At 60K, prefill was 580 and decode 42.
   The battery median was 31.6 s, against 43.2 s on the box.
@@ -557,7 +558,132 @@ Rules for the Mac slots:
   refusal is logged as `REFUSING`. The slot needs about 27 GB free
   (`INKLING_MIN_FREE_GB`). The keepalive refuses to run `coder-mac` and
   `inkling-mac` together, because free memory does not show the swap pressure
-  that mapped weights cause (bead mnz4).
+  that mapped weights cause.
+
+#### The inkling-mac slot
+
+The inkling-mac slot is an optional model server on the Mac. It serves Inkling 2 Mini on port 8086. The model file is in Q4_K_M format, a compressed format for model weights. The engine is the phlegethon program, built from the `Hellblazer/phlegethon` fork. The engine runs as `phlegethon serve-openai`. The keepalive script, `scripts/ops/keepalive-mac.sh`, starts it, watches it, and restarts it.
+
+The slot is off by default. It is `pin_only`, so no automatic choice reaches it. Only a call that names it (`opts.backend: "inkling-mac"`) or a dispatch provider that pins it reaches it. The slot runs on the laptop only, not on hellmini. It runs one engine at a time.
+
+Terms used in this section:
+
+- **Keepalive**: the script that starts, watches, and restarts the Mac model servers.
+- **Slot**: one model server that the keepalive manages.
+- **Manifest entry**: a verified record in `models/MANIFEST.json`.
+- **Off-file**: a file in `~/.qwen-coprocessor-stack/`. When it exists, the keepalive keeps the slot down.
+- **GGUF**: the model file format that the engine loads.
+- **Full Disk Access (FDA)**: a macOS privacy grant that lets a program read protected folders such as `/Volumes/SanHell`.
+- **TCC**: the macOS privacy database. It stores the FDA grants.
+- **launchd**: the macOS job runner. The keepalive runs as a launch agent.
+
+##### Enable the slot
+
+The slot stays off until all three of these are true:
+
+1. `models/MANIFEST.json` has a verified `phlegethon@<commit12>` entry. It comes from `provenance.py add-source-build`. The binary sits at its install path, `~/.qwen-coprocessor-stack/runtimes/phlegethon-<binsha12>/phlegethon`. The 12 hex digits are the first 12 digits of the binary's own sha256 hash. They are not the first 12 digits of the commit.
+2. `INKLING_MANIFEST_ID` in the launch agent's `EnvironmentVariables` names that entry. The default, `phlegethon@unset`, matches nothing. A slot that is enabled with no matching entry logs `REFUSING to launch inkling-mac` once, and starts nothing.
+3. `INKLING_ENABLED=1` is set in the same dictionary. Reload the keepalive with `launchctl`. Do not run the script by hand. A run by hand stops the MLX servers when it starts.
+
+##### Grant Full Disk Access before the first start
+
+Each new `runtimes/phlegethon-<binsha12>/phlegethon` is a new, unsigned binary to macOS. launchd cannot start it against `/Volumes/SanHell` until it has Full Disk Access. Grant the access before the reload that points `INKLING_MANIFEST_ID` at the new path.
+
+The TCC database records the grant against the binary's path. The client column holds the install-copy path. This was checked on 2026-11-30 in `/Library/Application Support/com.apple.TCC/TCC.db`, service `kTCCServiceSystemPolicyAllFiles`. So each new install copy needs its own grant before its first launchd start.
+
+Without the grant, the engine hangs before it opens the GGUF. On 2026-11-29 the first reload hung for 47 minutes. A second new binary that day took about 20 minutes. The vision slot reads the same volume, so it stalls too. While the engine is blocked, vision-mac sat at 0% CPU and was restarted every 900 seconds. The same thing happened with the P3 binary, a build from before the rename. The first spawn stalled for about 20 minutes, and vision-mac stalled with it.
+
+A grant that is missing shows no error. The gate's interpreter lookup can also time out until the grant is made.
+
+##### Detect a missing grant
+
+If the engine has not opened the GGUF, and is not listening, `INKLING_FIRST_OPEN_S` seconds after a spawn (default 90; 0 disables the check), the keepalive does the following:
+
+1. Kills that one process.
+2. Logs `ALERT inkling-mac: pid N (<binary>) has not opened <GGUF> ... a macOS TCC block`, which names the binary.
+3. Posts a macOS notification. `QWEN_KEEPALIVE_NOTIFY=0` disables the notification.
+4. Refuses that path with `REFUSING to launch inkling-mac` for one hour.
+
+A different path starts at once. The same path is tried again after the hour.
+
+To retry sooner, grant Full Disk Access first. Then run `touch` and `rm` on `~/.qwen-coprocessor-stack/inkling-mac.off`, with about 20 seconds between them. You can also wait the hour. Removing the off-file lifts the block. The log records `the TCC block on <binary> is lifted`. The next tick starts that path. An engine that is loading the model is never stopped. The 900-second load budget still applies to it.
+
+##### What the slot checks
+
+- **Gate before each spawn.** The binary is hashed against the manifest with `check-path --verify-sha256`. A changed byte is refused, even when the size is the same. The GGUF is checked by its manifested size only. It is not hashed at spawn. Both checks must pass. A missing file, a wrong size, a changed byte, or an unknown id logs `REFUSING`, and the slot stays down. `QWEN_PROVENANCE_ENFORCE=0` logs `PROVENANCE BYPASS` and starts anyway. The slot does not start when there is no binary or no GGUF to run. It also does not start when the binary is outside a `phlegethon-<hex>/` directory under `~/.qwen-coprocessor-stack/runtimes`. If the manifest cannot be read, the install path cannot be found. The bypass then starts nothing, unless `INKLING_BIN` is also set.
+- **One engine at a time.** While another `phlegethon` engine runs (a CLI run, or a benchmark from a build directory), the slot refuses with `REFUSING ... another phlegethon engine is running (pid N)`.
+- **Find and adopt the server by one pattern.** The slot finds its processes with `.*/phlegethon-[0-9a-f]+/phlegethon serve-openai .*--port 8086( |$)`. That matches any install directory, but only port 8086. A server that outlived the previous keepalive is adopted if the pattern matches it and the adopt gate passes. The server may be serving or still loading. `/health` returns 200 or 503 in those cases.
+
+  The adopt gate reads the command line the way the engine does. `-m` and `--model` are aliases, and the last one wins. The gate counts them together. The command line must have these parts:
+
+  - the manifested binary as `argv0`, by real path;
+  - the `serve-openai` subcommand;
+  - exactly one model flag, whose value is the manifested GGUF path;
+  - exactly one `--port 8086`;
+  - `--host` absent, or exactly `--host 127.0.0.1`;
+  - `-c` or `--ctx`, and `--effort`, each with a value.
+
+  Nothing else is allowed. `-m=PATH`, a positional argument, another flag, and a path with a space are all refused. The gate also hashes the binary on disk and checks the GGUF size, as at spawn. The binary must not have changed since the process started. The check compares the change time (`stat -f %c`) with the start time (`ps -o lstart=`). It uses the change time, not the modification time, because `cp -p` and `rsync -t` restore the modification time. A start time or change time that cannot be read is a refusal.
+
+  A server that fails the gate is not adopted. The gate and the normal path never stop it. The off-file is the one exception. The keepalive logs `ALERT inkling-mac adopt gate: <reason>`. It retries after 60 seconds, then every 300 seconds. It repeats the alert for the same cause once an hour. It does nothing else with that server. It does not prune duplicates, reap after a probe failure, or start a second engine. A passing process ID is checked again each hour, and at once when the ID changes. Fix the cause, or stop the server yourself. The next retry logs `adopt gate now passes`.
+
+  The off-file is the exception to "never stopped". When `~/.qwen-coprocessor-stack/inkling-mac.off` exists, each tick stops any server that `INKLING_PAT` matches. A refused server is stopped too, because the off-file is an operator stop. The hash is taken from the file at the install path. The change-time check catches a server started from a binary that was replaced later. With `QWEN_PROVENANCE_ENFORCE=0`, a failed gate logs `PROVENANCE BYPASS`, and the server is managed anyway. A shutdown stops the slot's server, but not one that the gate refused.
+
+  After `INKLING_MANIFEST_ID` changes, the running server's `argv0` no longer matches the manifested binary. The gate refuses it, and it is not replaced. To swap in the new binary, run `touch ~/.qwen-coprocessor-stack/inkling-mac.off`. Wait one tick, so that the old server stops. Then run `rm` on the file. The slot starts again from the new entry.
+- **A foreign listener.** A process on `:8086` that `INKLING_PAT` does not match (a hand-run engine from a build directory, or another server) is outside the keepalive. It is not gated, not reported, and not signalled. No engine starts beside it. The keepalive logs `ALERT inkling-mac: foreign listener on :8086 (pid N, <argv0>) is not gated` at start, again for each new process ID, and then hourly while it stays.
+- **Memory floor.** A restart is deferred, with a log line, while reclaimable RAM is below `INKLING_MIN_FREE_GB` (default 27). The default is made of 16.3 GB of weights, a 4 GB cap on parked context, 1.6 GB of prefill scratch (temporary memory for reading the prompt), 4 GB of KV cache at 128K, and 0.5 GB of checkpoints. The KV cache is the memory that holds attention state for the context. The deferral is logged once per run of deferrals.
+- **Not at the same time as coder-mac.** The two slots cannot run together. With coder-mac loaded next to inkling, the Mac had 49 GB reclaimable but only 24.3 of 25.6 GB of swap free (RDR-017 G2f). So the memory floor cannot keep them apart. The keepalive applies these rules instead. Each rule logs one `REFUSING` line per change of state. Neither server is ever stopped by the other's rule.
+  1. If the coder-mac server is running, loading, or something listens on `:8085`, inkling-mac is never started or adopted. A tick that finds both servers up leaves both alone (`REFUSING to run inkling-mac`). Stop one with its off-file.
+  2. If an inkling-mac server is running, coder-mac is never started (`REFUSING to launch coder-mac, inkling-mac is serving`).
+  3. If neither is running, a new inkling-mac is refused while the coder-mac slot is enabled and `~/.qwen-coprocessor-stack/coder-mac.off` is absent. The reason: coder-mac starts on its own tick and takes the memory. inkling-mac may start when the coder-mac slot is disabled, or when `coder-mac.off` exists.
+  4. An inkling-mac server that is already running stays managed when the coder-mac slot is enabled but its server is down. For example, the off-file was removed while inkling served. A stalled server is restarted in place. If it crashes instead, rule 3 refuses a new one, and coder-mac starts on the next tick. It takes the memory.
+
+  To run inkling-mac, run `touch coder-mac.off`, wait one tick for coder-mac to stop, then remove `inkling-mac.off`. To go back, run `touch inkling-mac.off`, wait one tick, then remove `coder-mac.off`. Adopting a running inkling-mac server at keepalive start is refused only under rule 1. `QWEN_PROVENANCE_ENFORCE=0` does not lift any of these rules. When the inkling slot is disabled, none of this runs, and coder-mac is not affected.
+- **Ready.** The slot is ready when `/health` answers. Until the first success after a start, it also needs a one-token completion to succeed.
+- **Off switch.** `touch ~/.qwen-coprocessor-stack/inkling-mac.off` stops the slot within one tick and keeps it down. `rm` starts it again.
+
+##### Settings
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `INKLING_ENABLED` | `0` | Enables the slot when set to `1`. |
+| `INKLING_MANIFEST_ID` | `phlegethon@unset` | The manifest entry to serve. |
+| `INKLING_EFFORT` | `0.9` | The engine's `--effort` at spawn. |
+| `INKLING_MIN_FREE_GB` | `27` | The memory floor. |
+| `INKLING_BIN` | the install path of the entry | An override. It must still be in a `phlegethon-<hex>/` directory under `~/.qwen-coprocessor-stack/runtimes`. `provenance.py install-path` prints the default. |
+| `PROV_MANIFEST` | `models/MANIFEST.json` | The manifest the gate reads. |
+| `QWEN_PROV_PY_TIMEOUT` | `20` | Seconds per gate call. 0 or a non-number means 20. |
+
+When `PROV_MANIFEST`, `INKLING_MANIFEST_ID`, or `INKLING_BIN` is set, the keepalive logs one `override:` line for each at start. Each one replaces an input of the gate. The server log is `~/.qwen-coprocessor-stack/logs/inkling-mac.log`. The backend entry for `config.json` is `config/coprocessor-pool-inkling-mac.example.json`.
+
+The example entry has `id: inkling-mac`, `url: http://localhost:8086/v1`, `tier: remote`, `capacity: heavy`, `ctx_size: 131072`, `modality: text`, `no_schema`, `no_tokenize`, and `pin_only: true`. The `pin_only` flag keeps the backend out of every automatic choice. The entry has no `roles`, so a role does not choose it either. Only `opts.backend: "inkling-mac"`, or a dispatch provider that pins it, reaches it.
+
+`expected_build` must contain the commit12 of the manifested build. For the current entry, that is `phlegethon-dd2ebf9c3525`. The example holds a placeholder. When `INKLING_MANIFEST_ID` changes, change `expected_build` in the live `~/.qwen-coprocessor-stack/config.json` as well. Otherwise the health check reports the backend unhealthy.
+
+The slot serves Inkling 2 Mini from the `Hellblazer/phlegethon` fork. The current build is the manifest entry `phlegethon@dd2ebf9c3525`. The launch agent's `INKLING_MANIFEST_ID` names that entry. The keepalive serves only the `phlegethon-<binsha12>/phlegethon` install form.
+
+##### Enable, disable, and reload
+
+- The off-file, `touch ~/.qwen-coprocessor-stack/inkling-mac.off`, is the normal switch. It stops the slot within one tick. `rm` serves it again. Keep `coder-mac.off` in place while you measure, because the two slots share memory and bandwidth (546 GB/s).
+- The launch agent's `INKLING_ENABLED`, `INKLING_MANIFEST_ID`, and `INKLING_EFFORT` are in its `EnvironmentVariables`. `INKLING_EFFORT` becomes the engine's `--effort` at spawn. `0.9` is the script default. `0.1` was the P3 arm B. A change to any of the three needs a reload, and a reload restarts every keepalive child.
+- A reload (`launchctl bootout`, then `bootstrap`) restarts vision-mac, embed, and rerank as well as inkling-mac. Embed and rerank were back within 15 seconds. A `bootstrap` right after `bootout` can fail with rc 5. Retry after a few seconds.
+
+##### Measurements and the pooling decision (RDR-017)
+
+The P3 battery is `extensions/qwen-toolkit/battery/run_battery.py`. It ran 3 tasks with 3 repeats, in series, with coder-mac off and `max_output_tokens` 16,384. The runner pinned `inkling-mac`. The build was 9792189fa312, from before the rename. It used the Q4_K_M GGUF and the M4 fallback prefill path, with the pinned shared head.
+
+| Arm | `--effort` | Pass | Median wall |
+|-----|-----------|------|-------------|
+| A | 0.9 | 9/9 | 53.1 s |
+| B | 0.1 | 9/9 | 31.57 s |
+
+Arm B is the counting arm. It is the faster arm that passed. Goals G3a and G3b are met (31.57 s against 134 s). G3c is triggered (at or under 67 s). The median is a statistic for cheap tasks. The three `001-interval-debug` dispatches are the slowest in both arms, and they do not affect it. The pinned head saves about 10 seconds per dispatch. Results are in `extensions/qwen-toolkit/battery/results/run-inkling-mac-arm-{A,B}-2026-11-29*.json`, with `.metrics.json` files. A critique of the run found that the gate call stands.
+
+SWE-bench Verified gold-clean 25 (mini-swe-agent, network off). The served config was Q4_K_M at effort 0.1, on the fallback prefill path. Result: 15 of 25 resolved. That is the same count as the earlier run (15/25). It took 3.36 hours, against 16.2 hours for that earlier run. One context overflow happened (sphinx-9229). Each arm ran once. The runtime, quantization, effort, and prefix cache all differ from the earlier run, so the difference cannot be attributed to one of them.
+
+Pooling: not pooled. The maintainer decided on 2026-11-29 to keep the slot off. The reason, recorded on 2026-11-30, is coexistence with coder-mac. inkling-mac stays `pin_only`. It was disabled after P3 with `inkling-mac.off`. `INKLING_EFFORT` is reset to 0.9 in the plist. To use the slot, remove the off-file and pin `opts.backend`. To measure at effort 0.1 again, set `INKLING_EFFORT=0.1` and reload.
+
+Tests (offline, no server started): `bash scripts/ops/tests/test-keepalive-mac-inkling.sh`.
 
 ### Mac: storage
 
@@ -588,14 +714,132 @@ obvious error.
   timeout refuses the launch and names the `Python.app` grant. The limit was
   tested against a sleeping interpreter, not against a real permission block.
 - Each new unsigned binary needs its own Full Disk Access grant before its
-  first launchd start. The grant is by binary path, so each new install copy of
-  phlegethon needs one. Check `kTCCServiceSystemPolicyAllFiles` in
-  `/Library/Application Support/com.apple.TCC/TCC.db` before you reload. Without
-  the grant, the engine hangs with no message. On 2026-11-29 it hung for 47
-  minutes, and it stalled the other children that read `/Volumes/SanHell`.
+  first launchd start. The TCC database, which is macOS's record of privacy
+  grants, stores each grant against the binary's path. The client column holds
+  the path of the install copy. The grant is recorded under the service
+  `kTCCServiceSystemPolicyAllFiles` in
+  `/Library/Application Support/com.apple.TCC/TCC.db`. This was verified on
+  2026-11-30. Each new install copy of phlegethon therefore needs its own grant.
+  Without the grant, the engine hangs with no message. On 2026-11-29 it hung for
+  47 minutes, and it stalled the other children that read `/Volumes/SanHell`.
 - A `launchctl` reload restarts every keepalive child.
 
-### Scripts
+### Keepalive runbook
+
+Two LaunchAgents run keepalives on the Mac. `com.qwen.mac-keepalive` runs
+`keepalive-mac.sh`, which holds the Mac slots. `com.qwen.coprocessor-keepalive`
+runs `keepalive-coprocessor.sh`, which holds the box server. This section gives
+the log files, the switch files, the reload steps, and the meaning of each
+refusal and alert line. The box keepalive's launch steps are in
+[The box: keepalive](#the-box-keepalive).
+
+#### Log files
+
+| What | Where |
+|------|-------|
+| `keepalive-mac.sh` lines (LaunchAgent `com.qwen.mac-keepalive`) | `~/.qwen-coprocessor-stack/logs/mac-keepalive.log`, for both stdout and stderr |
+| Each Mac slot server | `vision-mac.log`, `reason-mac.log`, `embed-mac.log`, `rerank-mac.log`, `coder-mac.log`, and `inkling-mac.log`, in the same folder |
+| Provenance tool errors for coder-mac and inkling-mac | `coder-mac-prov.err` and `inkling-mac-prov.err`, in the same folder |
+| `keepalive-coprocessor.sh` lines (LaunchAgent `com.qwen.coprocessor-keepalive`) | `~/.qwen-coprocessor-stack/logs/keepalive.log` for stdout, and `keepalive.err` for stderr |
+| The box server | `C:\logs\coder-box.log` on the box. llama-server writes it with `--log-file`. |
+
+The keepalives print their lines to stdout, so their lines go to the log of
+their LaunchAgent. Keep these paths on internal storage. launchd cannot start a
+job whose log path is on an external volume (see
+[macOS permissions](#mac-macos-permissions-full-disk-access)).
+
+#### Switch files
+
+- `~/.qwen-coprocessor-stack/coder-mac.off`: while this file exists, coder-mac
+  is held down. Create it with `touch` to stop coder-mac within one check cycle
+  (about 20 seconds). Remove it with `rm` to start coder-mac again. Creating it
+  also frees coder-mac's memory, so inkling-mac can start.
+- `~/.qwen-coprocessor-stack/inkling-mac.off`: the same switch for inkling-mac.
+  Create the file, then remove it, to retry an inkling-mac start that a macOS
+  privacy block stopped. Removing it lifts the recorded block, and the binary may
+  start again.
+
+#### Reload a keepalive
+
+1. Unload the LaunchAgent:
+   `launchctl bootout gui/$(id -u)/com.qwen.mac-keepalive`
+2. Load it again from its plist:
+   `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.qwen.mac-keepalive.plist`
+3. If the load fails with return code 5, wait a few seconds and run step 2 again.
+
+For the box keepalive, use the label `com.qwen.coprocessor-keepalive`. launchd
+reads the plist environment when the job loads. Change a variable in the plist,
+then reload. A reload restarts every child of the Mac keepalive. A reload of the
+box keepalive does not restart the box server, because the keepalive adopts the
+running server.
+
+#### Log lines: cause and fix
+
+Each row gives one line prefix that a keepalive prints. Text in angle brackets
+varies. The variable parts are described below the table, with their sources.
+The `—` in these lines is part of the printed text.
+
+| Line | Cause | Fix |
+|------|-------|-----|
+| `REFUSING to launch coder-mac — inkling-mac is serving (a server on :8086)` | A server answers on port 8086, so coder-mac does not start. The two models do not fit in memory together. | Touch `inkling-mac.off`. This stops inkling-mac and frees its memory. coder-mac starts on a later tick. |
+| `REFUSING to launch coder-mac — <reason> (fix the manifest: ...)` | The coder-mac provenance gate refused the launch. The reason is one of the coder-mac reasons below. | Fix the named file or the manifest. Run `provenance.py check-path` on that file. See [Model and runtime provenance](MODEL_PROVENANCE.md). |
+| `PROVENANCE BYPASS (QWEN_PROVENANCE_ENFORCE=0): <reason> — launching coder-mac anyway` | The bypass is set, so the failed gate did not stop the launch. | Fix the reason. Then remove the bypass with `launchctl unsetenv QWEN_PROVENANCE_ENFORCE` and reload. |
+| `REFUSING to launch inkling-mac — <reason> (fix the manifest: ...)` | The inkling-mac provenance gate refused the launch. The reason is one of the inkling-mac reasons below. | Fix the named item. For a timeout, see the next row. |
+| `REFUSING to launch inkling-mac — <reason> (QWEN_PROVENANCE_ENFORCE=0 cannot launch what is not there, ...)` | The bypass is set, but the binary or model file is missing, or the keepalive cannot see or stop the server. | Put the file at the expected path, or set `INKLING_BIN` to the install path. |
+| `<step> timed out after 20s — ... Python.app ...` | A Python call in the inkling gate did not finish in time. The time bound is `QWEN_PROV_PY_TIMEOUT`, 20 s by default. macOS privacy (TCC) is the usual cause. | Grant Full Disk Access to Homebrew's Python.app, as in [macOS permissions](#mac-macos-permissions-full-disk-access). The next tick runs the gate again. |
+| `REFUSING to launch inkling-mac — another phlegethon engine is running (pid <n>)` | Only one phlegethon engine runs at a time, and another one is running. | Find the process with `ps -o command= -p <n>`. Stop it if it is not needed. |
+| `REFUSING to launch inkling-mac — <exe> was killed for not opening the GGUF within <n>s (a macOS TCC block): grant Full Disk Access to that binary ...` | macOS blocked the binary from reading its model file. The keepalive killed the process and waits before it tries again. | Grant Full Disk Access to that binary in System Settings. Then touch and remove `inkling-mac.off` to retry at once. The keepalive also retries after the backoff, or at once under a new install path. |
+| `REFUSING to launch\|adopt\|run inkling-mac — coder-mac is up (<why>); the two do not fit in memory together (RDR-017 G2f). Neither server is stopped` | coder-mac is up, or its slot is enabled and `coder-mac.off` is absent. `<why>` is `its server is running on :8085`, or `its slot is enabled and <path> is absent`. | Touch `coder-mac.off`. Or set `CODER_MAC_ENABLED=0` in the plist and reload. |
+| `PROVENANCE BYPASS (QWEN_PROVENANCE_ENFORCE=0): <reason> — launching inkling-mac anyway` | The bypass is set, so the failed inkling gate did not stop the launch. | As in the coder-mac bypass row. |
+| `ALERT inkling-mac: pid <n> (<exe>) has not opened <GGUF> <n>s after the spawn and is not listening — a macOS TCC block. Killed that pid.` | macOS blocked the new process. The keepalive killed only that process and sends a notification. vision-mac reads the same volume, so it stalls while the block lasts. | Grant Full Disk Access to the binary that the line names. Then use the TCC row above. |
+| `ALERT inkling-mac: foreign listener on :8086 (pid <n>, <name>) is not gated — not adopted, not signalled, and no engine is started beside it` | A process that the keepalive does not recognize listens on port 8086. | Find it with `ps`. Stop it yourself if it is not wanted. The keepalive does not signal it. |
+| `inkling-mac adopt gate now passes (pid <n>)` | An adopted inkling-mac server passed the gate after a failure. | None. |
+| `PROVENANCE BYPASS (QWEN_PROVENANCE_ENFORCE=0): adopted server not verified — <reason>` | The bypass let an adopted inkling-mac server run without passing the gate. | As in the coder-mac bypass row. |
+| `ALERT inkling-mac adopt gate: <reason> — server pid <n> left running, not adopted; retry in <n>s` | The gate refused a server that is already running on port 8086. The keepalive does not stop that server. | Fix the reason. The gate runs again after 60 s, then every 300 s. |
+| `inkling-mac: <path> removed — the TCC block on <exe> is lifted, it may be spawned again` | `inkling-mac.off` was removed after a TCC block. | None. The binary may start again. |
+| `override: PROV_MANIFEST=<path> (...)` | The environment sets `PROV_MANIFEST`. The inkling gate reads that manifest, not the repository's. | Unset it unless it is intended. |
+| `override: INKLING_MANIFEST_ID=<id>` | The environment sets the inkling manifest id. The current entry is `phlegethon@dd2ebf9c3525`. | Check that the id is the entry you expect. |
+| `override: INKLING_BIN=<path> (not derived from the manifest)` | The environment sets the binary path, so the manifest does not choose it. | Unset it unless it is intended. |
+| `ALERT STANDS: <text>` (two forms: `coder-box inference-dead ... probing OFF` and `inference probe still failing after <n> relaunches`) | Probing is off. The keepalive stopped relaunching a server that answers `/health` but cannot generate. The server stays up. A notification is sent. | Read the box log, `C:\logs\coder-box.log`. Fix the cause, then restart the keepalive. A passing passive probe enables probing again. |
+| `ALERT: coder-box INFERENCE-DEAD (...) but the reclaim is HELD: the adopt-time provenance gate failed definitively (<reason>). Server left running` | The provenance gate failed for the running server, so the keepalive does not relaunch it. | Fix the provenance reason. The gate runs again every hour and when the server's pid changes. |
+| `ALERT: coder-box INFERENCE-DEAD: <n>/<N> consecutive probes stalled (<probe reason>); ... reclaiming (<k>/<N>; start_coder gates before it kills)` | The server answered liveness but made no progress. The keepalive relaunches it, within the budget of 2 relaunches. | No action if the server recovers. If the line repeats, read the box log. |
+| `ALERT STANDS: coder-box inference probing is still OFF after <n> relaunches (last: <probe reason>) ...` | Probing is still off. This line repeats every hour. | As in the first `ALERT STANDS` row. |
+| `ALERT: provenance gate FAILED on the adopted server (pid <n>, <class>) -- <reason>. Server left running` | The gate refused the running box server. `<class>` is `transient` (a box read error or a timeout) or `definitive`. | A transient failure is retried. For a definitive failure, fix the named item. |
+| `PROVENANCE BYPASS (QWEN_PROVENANCE_ENFORCE=0): adopted server not verified -- <reason>` | The bypass let the adopted box server run without passing the gate. | As in the Mac bypass rows. |
+| `provenance gate now passes on the adopted server (model <id>, runtime <id>)` | The gate passed on the adopted server. | None. |
+| `ALERT: GPU residency assertion FAILED on the adopted server -- <GPU reason> (measured: <GPU>)` | The running server's dedicated GPU memory is outside the expected range. | Read the GPU numbers on the box: dedicated memory and Available MBytes. Then decide whether to restart the server through the keepalive. |
+| `provenance gate UNARMED — models/MANIFEST.json has no artifacts yet (bootstrap); launching unverified` | The manifest has no entries, so the gate has nothing to check. | Add entries with `provenance.py`. See [Model and runtime provenance](MODEL_PROVENANCE.md). |
+| `PREFLIGHT BYPASS (QWEN_PREFLIGHT_ENFORCE=0): <reason> -- launching anyway` | The bypass is set, so the failed preflight did not stop the launch. | Fix the reason. Then remove the bypass and reload. |
+| `ALERT: coder-box launch refused by PREFLIGHT: <reason> (QWEN_PREFLIGHT_ENFORCE=0 bypasses, logged)` | A box check failed before the launch. The keepalive waits 280 s, then checks again. The reasons are listed below the table. | Fix the named item on the box. |
+| `preflight assertions now pass` | The preflight passed after a refusal. | None. |
+| `PROVENANCE BYPASS (QWEN_PROVENANCE_ENFORCE=0): <reason> — launching anyway` | The bypass is set, so the failed box gate did not stop the launch. | Fix the reason. Then remove the bypass and reload. |
+| `REFUSING to launch coder-box — <reason> (fix the manifest: ...)` | The box provenance gate refused the launch. The reason is one of the box provenance reasons below. The keepalive waits 280 s, then checks again. | Fix the named item in the manifest or on the box. For a timeout, grant Full Disk Access to Homebrew's Python.app. |
+| `provenance gate now passes (model <id>, runtime <id>)` | The gate passed after a refusal. | None. |
+| `ALERT: GPU RESIDENCY ASSERTION FAILED -- <GPU reason> (measured: <GPU>). Relaunching, attempt <k>/<N>` | After a launch, the GPU memory check failed. The keepalive relaunches the server, up to `<N>` times. | If the line does not stop, read the GPU numbers on the box. |
+| `ALERT STANDS: GPU residency assertion failed <N> times -- <GPU reason> ... THE MODEL IS PROBABLY SERVING FROM PAGEFILE/SHARED MEMORY` | The keepalive stopped relaunching after the last failed check. The server stays up. | Read the GPU numbers on the box. Fix the cause, then restart the keepalive. A live `/health` does not show that the model is in dedicated memory. |
+| `ALERT: GPU residency assertion failed on the SERVING model -- <GPU reason> (measured: <GPU>). NOT restarting from the periodic check` | The periodic GPU check failed on the running model. The keepalive does not restart from this check. | Read the GPU numbers on the box, then decide on a restart. |
+
+The variable parts, with their sources:
+
+- **Mac coder-mac reasons** (`coder_prov_ok`): `missing <path>`, `<n> of <N> manifested files present in <snapshot>`, or `<file>: <last line of coder-mac-prov.err>`, which is a provenance tool error. Fix the named file. Then run the check again.
+- **Mac inkling-mac reasons** (`inkling_prov_ok`, `inkling_resolve_bin`, and the process checks): `no install path for <id>: <last line of inkling-mac-prov.err>`; `<exe> is not under a phlegethon-<hex>/ install directory`; `missing <path>`; `<file>: <last line of inkling-mac-prov.err>`; `<n> of 2 inkling-mac files checked`; or a process or argument check, such as `serves <model>, not <path>`, `--port must be given once as 8086`, `pid <n> runs <name>, not <path>`, or `<exe> is newer than pid <n>`. For a binary problem, check the install path and reinstall the binary through `provenance.py`.
+- **Box probe reasons** (`infer_probe`): `all slots busy`; `timed out after 60 s`, with `with an idle slot` added when a slot is idle; `curl rc <n> (transport)`; `HTTP 503`; `HTTP <code>`; or `200 without content`.
+- **Box preflight reasons** (`preflight`). Each one has its fix:
+  - `preflight probe returned nothing (ssh or powershell failure)`. Check ssh to the box, and check that PowerShell answers.
+  - `BIOS GPU carve is '<value>', expected 68719476736 (64 GiB)`. The value is in bytes. Set the BIOS carve to 64 GB, then restart the keepalive.
+  - `pagefile is '<value>', expected fixed 131072/131072 MB`. Set the pagefile to a fixed 128 GB.
+  - `executable(s) in a Startup folder: <names>`. Remove the program from the Startup folder. Only the keepalive may start llama-server.
+  - `enabled scheduled task(s) whose name contains qwen (not qwent-usage*) or llama: <names>`. Disable or remove the task.
+  - `Windows service(s) whose name contains qwen (not qwent-usage*) or llama: <names>`. Stop and remove the service.
+  - `inbound firewall Block rule(s) for <program>: <rules>`. Set those rules to Allow, or remove them.
+- **Box provenance reasons** (`prov_gate`): `could not stat <path> on box`; `model not verified: <error>`; `mmproj not verified: <error>` (the mmproj is the image projector file that a vision model loads with its main file); `runtime not verified (llama.cpp@<build>): <error>`; `overlay lookup failed` or `overlay file not verified`; `provenance tool missing at <path>`; `manifest unreadable or <python> unavailable`; or a timeout. `<error>` is the last output of `provenance.py check-path`.
+- **GPU reasons** (`gpu_check`): `GPU dedicated usage <n> GB is BELOW the <min> GB floor`. This means the model is in shared or pageable memory. `GPU dedicated usage <n> GB is ABOVE the <max> GB ceiling`. This means a second large model may be loaded.
+
+The box keepalive also sends a macOS notification for the stand-down and
+reclaim alerts. `QWEN_KEEPALIVE_NOTIFY=0` mutes it. The Mac keepalive sends
+notifications for its TCC alerts in the same way.
+
+### Scripts: what each file is for
 
 [`scripts/`](../scripts/) holds the setup, launch, and keepalive scripts. The
 table lists the ones that matter. Items marked legacy are kept for reference.
@@ -611,7 +855,7 @@ Do not use them for served models.
 | `start-embed-server.sh`, `start-rerank-server.sh` | Start the llama.cpp embed and rerank servers. Models default to `~/.qwen-coprocessor-stack/models`. The keepalive holds these servers. |
 | `shakeout.py`, `shakeout-openrouter.py` | End-to-end endpoint checks. |
 | `bump-version.sh` | Release version bump (see [Release process](#release-process)). |
-| `dsh/` | Launcher for the dsh headless runs. Routing through dsh is suspended (bead 73bg). |
+| `dsh/` | Launcher for the dsh headless runs. Routing through dsh is suspended. |
 | `phlegethon/` | Build-facts script for the phlegethon fork, and its test. |
 | `bench/`, `coding-eval/` | Benchmark runner and the evaluation harness. |
 | `setup-mac-host.sh` | Legacy. Builds llama.cpp for Metal and downloads a model with a raw Hugging Face download. That download is not allowed for served models (see [MODEL_PROVENANCE](MODEL_PROVENANCE.md)). |

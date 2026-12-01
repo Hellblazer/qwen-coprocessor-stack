@@ -1,7 +1,7 @@
 # qwen_embed, qwen_rerank and qwen_tokenize
 
 These three MCP tools call llama.cpp servers for embeddings, reranking and
-tokenizing. They were added in v0.11 (PR #9, bead qwen-coprocessor-stack-q42).
+tokenizing. They were added in v0.11 (PR #9).
 They do not use `@qwen-code/sdk`, which handles text chat only. They send HTTP
 requests straight to the server, as `qwen_oneshot_vision` does.
 
@@ -22,8 +22,10 @@ a list of them, the backend pool. Each backend has a `modality`:
 - `rerank`
 
 The operator sets `modality` for each backend in `~/.qwen-coprocessor-stack/config.json`.
-The supervisor reads this file again on each tool call, so you do not need to
-restart it after you add or change a backend.
+The supervisor re-reads this file before each new qwen session and before each
+direct call of `qwen_chat`, `qwen_embed`, `qwen_rerank` or `qwen_tokenize`. You do
+not need to restart it after you add or change a backend. A running qwen session
+keeps the backend it started with.
 
 A tool with no pin picks one healthy backend that matches its modality. It picks
 by weighted round robin. A backend marked `pin_only` is never picked this way.
@@ -65,13 +67,14 @@ never written to the log.
 
 ### 1. Get the model files
 
-The embed and rerank model files have no manifest entry yet. The model
-provenance rules say a served file must have one. See the
-[known gap](../MODEL_PROVENANCE.md#known-gap-the-bge-embed-and-rerank-models).
+The manifest status of these files is described in the
+[known gap](../MODEL_PROVENANCE.md#known-gap-manifest-entries). Acquire and record
+them only through the provenance tool, as described in
+[Add a model](../MODEL_PROVENANCE.md#add-a-model).
 
-Do not download these files with `hf download`, `curl` or a similar command.
-The start scripts print an `hf download` hint when a file is missing. Do not
-run that hint. The guard hook denies it, and the file would not be recorded.
+Do not download these files with a raw download command. The start scripts
+print a download hint when a file is missing. Do not follow the hint. The guard
+hook denies such commands, and the file would not be recorded.
 
 The embed model is `bge-m3`. The rerank model is `bge-reranker-v2-m3`. The
 scripts use these defaults. Set `EMBED_FILE` or `RERANK_FILE` to use another file.
@@ -94,8 +97,9 @@ scripts/start-rerank-server.sh   # port 8082
 
 On the Mac, `scripts/ops/keepalive-mac.sh` starts these two servers, restarts
 them when they stop, and checks that they answer. Do not start them by hand
-while the keepalive runs. Each server runs as its own process, with its own
-log. To stop the stack, run `scripts/stop-stack.sh`.
+while the keepalive runs. Each server runs as its own process. Their logs are
+`embed-mac.log` and `rerank-mac.log` in `~/.qwen-coprocessor-stack/logs`. See
+the [keepalive runbook](../DEVELOPMENT.md#keepalive-runbook).
 
 ### 3. Declare the backends
 
@@ -124,7 +128,8 @@ Add the two backends to the `backends` array in `~/.qwen-coprocessor-stack/confi
 }
 ```
 
-The supervisor reads the file on the next MCP call, so no restart is needed.
+The supervisor re-reads the file before the next new qwen session or direct call,
+so no restart is needed.
 
 ### 4. Check the pool
 
@@ -208,7 +213,7 @@ also has the document text.
 Returns `tokens: number[]` and `count: number`. An unpinned call picks a healthy
 `text` or `multimodal` backend. It skips backends marked `no_tokenize`, and
 embedding and rerank servers. The tokenizer belongs to the loaded model, and an
-embedding or rerank server may have its tokenize endpoint turned off, depending
+embedding or rerank server may have its tokenize endpoint disabled, depending
 on how llama.cpp was built.
 
 ## Failure codes
@@ -230,7 +235,7 @@ Each tool returns an envelope with `ok` and, on failure, `error.code` and
 `qwen_oneshot`, `qwen_oneshot_vision` and `qwen_dispatch` send MCP
 `notifications/progress` events, if the client sends `_meta.progressToken` with
 the request. The contract is in
-[the dispatch operator contract](../contracts/qwen-dispatch-operator-contract.md#progress-notifications).
+[the dispatch operator contract](../contracts/qwen-dispatch-operator-contract.md#progress-notifications-how-the-caller-sees-a-long-run).
 
 - `qwen_oneshot` sends one event for each retry attempt. The event has
   `progress=N-1`, `total=max_attempts` and `message="attempt N/M: spawning"`.

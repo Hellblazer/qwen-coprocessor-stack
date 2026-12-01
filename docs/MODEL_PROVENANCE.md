@@ -8,7 +8,7 @@ provenance rules in [RDR-016](rdr/RDR-016-model-binary-provenance.md).
 |---|---|
 | Design record | [RDR-016](rdr/RDR-016-model-binary-provenance.md) |
 | Skill | `/qwen-stack:provenance` |
-| Tool | `scripts/ops/provenance/provenance.py` (Python 3.11 or later, standard library only) |
+| Tool | `scripts/ops/provenance/provenance.py` (Python 3.9 or later, standard library only. The `add-source-build` command needs Python 3.11 or later to read `rust-toolchain.toml`.) |
 | Manifest | `models/MANIFEST.json`, checked by `models/manifest.schema.json` |
 | Trust lists | `scripts/ops/provenance/allowlist.json` |
 
@@ -55,7 +55,7 @@ flowchart TD
 | A GGUF published under a `.gguf_file` suffix (Inkling-2-Mini-GGUF, `Mainline_Support/`) | `fetch` accepts the suffix only when the file starts with the GGUF magic bytes. This holds for fresh, resumed and reused files. `adopt` and `register` rely on the sha256 alone. | Four bytes catch a mislabelled file, not a hostile one. The upstream hash is still the trust anchor. |
 | Repos that run code at import (`trust_remote_code`) | The tool refuses them unless `--allow-remote-code` is given. Every `.py` file is then recorded. | Qwen3.8 needs no remote code. If a model needs it, wait for native support. |
 | A third-party re-upload, or a hijacked packager account | Origin allowlist with two tiers. Prefer self-quantizing from origin safetensors. | A hash check proves that the repo published those bytes at that commit. It does not prove the repo is honest. The allowlist is the trust anchor. |
-| A packager that re-quantizes a file under the same name | Each entry pins a 40-character commit sha. `drift` checks the pins. | Example: unsloth rewrote `mmproj-BF16.gguf` between 2026-04-16 and 04-20. |
+| A packager that re-quantizes a file under the same name | Each entry pins a 40-character commit sha. `drift` checks the pins. | Example: unsloth rewrote `mmproj-BF16.gguf` (the image projector file that a vision model loads with its main file) between 2026-04-16 and 04-20. |
 | A damaged or swapped copy on the LAN | Verify on the Mac at download, and on the box after `scp`. The entry records both (`verified_on: [mac, box]`). The box check uses PowerShell `Get-FileHash`. | |
 | A runtime binary that differs from the GitHub release | `add-runtime` hashes the zip and each member against a new GitHub download. | Dated: b9596 and b10078 were verified on 2026-08-15. |
 | Serving a file we cannot account for | The keepalive refuses paths that are not in the manifest. `write_state()` records the manifest ids. | The per-launch check tests membership and size. A full re-hash runs only on demand. |
@@ -78,7 +78,7 @@ are:
 Other repos are refused. To add an owner, open a pull request that changes
 `allowlist.json`, and give the reason in the commit message.
 
-`lmstudio-community` was added as a packager under bead ijzg. The inkling entry
+`lmstudio-community` was added as a packager for the Inkling entry. The entry
 `inkling-2-mini-gguf@23c938b0` comes from `lmstudio-community/Inkling-2-Mini-GGUF`.
 `Hellblazer/lethe` is not on the list yet. It is planned for the next phase of
 RDR-017.
@@ -187,9 +187,9 @@ Pitfalls and timings from the Qwen3.8-27B fetch (dated 2026-08-15):
    $P verify --id llama.cpp@<build> --listing <build>.listing --host box
    ```
 
-The box runs `C:\llama-b11541-patched\`. The entry is `llama.cpp@b11541-patched`,
-which is an overlay (see below). Do not change the serving build without
-checking the GPU memory numbers too. See `CLAUDE.md`, "Box GPU memory".
+The serving build on the box is `llama.cpp@b11541-patched`, which is an overlay
+(see below). Do not change the serving build without checking the GPU memory
+numbers too. See [Box GPU memory](DEVELOPMENT.md#box-gpu-memory).
 
 ### Overlay runtimes
 
@@ -304,8 +304,8 @@ or make a listing and run `verify --listing`.
 external D: drive (OWC Aura Ultra IV) has dropped off the bus under sustained
 reads. In 2026 it took `llama-server` down with it (`0xc0000006`). Announce a
 service window in `QWEN_SERVER_NEGOTIATION.md`, or hash one file at a time with
-the served model on `--no-mmap`. The served model and runtime are on C: since
-2026-10-09. See `CLAUDE.md`, "Model & runtime provenance".
+the served model on `--no-mmap`. For the current box layout, see
+[Box boot and reboot](DEVELOPMENT.md#box-boot-and-reboot).
 
 ### Check for upstream drift
 
@@ -336,18 +336,18 @@ of these:
 Each skipped launch logs `PROVENANCE BYPASS (QWEN_PROVENANCE_ENFORCE=0)`. Undo
 the setting when the manifest is fixed: `launchctl unsetenv QWEN_PROVENANCE_ENFORCE`.
 
-## Known gap: the bge embed and rerank models
+## Known gaps in the provenance gate
 
-The embed and rerank models have no manifest entry. These are `bge-m3` (embed,
-`embed-local`, port 8081) and `bge-reranker-v2-m3` (rerank, `rerank-local`, port
-8082). The start scripts download them from `gpustack` on Hugging Face. That repo
-is not on the allowlist, so `fetch` refuses it. Until the gap closes, these
-servers run without a manifest entry, which the rule above forbids. The gap is
-tracked in bead `qwen-coprocessor-stack-tz3z`.
+- The Mac keepalive runs `check-path` for `coder-mac` and `inkling-mac`. It does
+  not run it for `vision-mac`, `embed-local`, or `rerank-local`.
+- Manifest coverage for the embed, rerank, and vision models is described in
+  [Known gap: manifest entries](#known-gap-manifest-entries).
 
-Do not invent a manifest id for these files. When the gap is closed, add the
-entry with `provenance.py`, using the runbook above. See also
-[embed, rerank and tokenize](integrations/embed-rerank-tokenize.md).
+## Known gap: manifest entries
+
+The bge-m3 and bge-reranker-v2-m3 models and the Qwen2.5-VL-7B vision model have no manifest entry yet, and until the registration lands, the servers that use them run without one, which the rule at the top of this page does not allow (tracked as bead `qwen-coprocessor-stack-tz3z`).
+
+The start scripts do not download these files. They print a hint when a file is missing. Do not invent a manifest id for them. When the registration lands, add each entry with `provenance.py`, using the runbook above. The embed and rerank files are described in [embed, rerank and tokenize](integrations/embed-rerank-tokenize.md).
 
 ## Self-built runtimes (RDR-017)
 
@@ -416,7 +416,7 @@ It refuses a missing id, an entry that is not self-built, and a hash that is not
 64 hex characters. It prints the path and checks nothing about the file. The
 Mac keepalive calls it through `inkling_resolve_bin`. If that call times out or fails,
 the keepalive refuses the launch. The naming rule therefore lives only in
-`provenance.py` (bead zteb, PR #190).
+`provenance.py` (PR #190).
 
 `validate` also holds the pinned recipe. `link_args` must be exactly
 `["-Wl,-S"]`. `remap_targets` must be exactly `["/build/phlegethon", "/cargo"]`.
@@ -524,7 +524,7 @@ any of these holds:
    lower case, and it uses `os.path.samefile`. A repeat of the same call is refused
    as `same checkout, not a reproduction`.
 6. The binary's sha256 equals `files[0].sha256`. A mismatch prints `not reproduced`.
-   The entry stays as it was, and the mismatch goes to Sam.
+   The entry stays as it was, and the mismatch goes to the maintainer.
 7. The manifest as it would be written passes all the checks, and it is unchanged on disk since it was read.
 
 On success, the tool appends `{host, worktree}` (and the note, if given) to `builds`.
