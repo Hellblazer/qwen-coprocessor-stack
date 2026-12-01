@@ -4287,6 +4287,113 @@ class MatchTests(ProvenanceTestCase):
 
 
 # --------------------------------------------------------------------------
+# lineage: record-only origin formats (bead tz3z)
+# --------------------------------------------------------------------------
+
+
+class RecordOnlyLineageTests(ProvenanceTestCase):
+    """derived_from_files records the origin's published hashes; it never loads the file.
+
+    An origin that ships only pickle/ONNX weights (BAAI/bge-m3) can still anchor a
+    packager's GGUF, each such record marked load_refused. Nothing downloads them.
+    """
+
+    def _register(self, name: str, files: dict[str, bytes], lfs: bool = True) -> tuple[str, list[str]]:
+        sha = sha1_commit(name)
+        fetched: list[str] = []
+        siblings = [sibling_weight(p, c) if lfs else sibling_text(p, c) for p, c in files.items()]
+        register_hf_repo(
+            self.server,
+            f"Qwen/{name}",
+            sha,
+            siblings,
+            [tree_entry(p, c) for p, c in files.items()],
+            {},
+        )
+        for path, data in files.items():
+            def _trap(path=path, data=data):
+                fetched.append(path)
+                return Response(200, {}, data)
+
+            self.server.routes[f"/Qwen/{name}/resolve/{sha}/{path}"] = _trap
+        return sha, fetched
+
+    def _resolve(self, name: str, sha: str) -> list[dict]:
+        return prov.resolve_derived_from_files(self.server.base_url, f"Qwen/{name}", sha, {})
+
+    def test_record_only_formats_recorded_with_hash_size_and_marker(self) -> None:
+        files = {
+            "pytorch_model.bin": b"PICKLE-" * 50,
+            "onnx/model.onnx": b"ONNX-" * 50,
+            "colbert_linear.pt": b"PT-" * 50,
+        }
+        sha, fetched = self._register("repo-recordonly", files)
+        got = {f["path"]: f for f in self._resolve("repo-recordonly", sha)}
+        self.assertEqual(set(got), set(files))
+        for path, content in files.items():
+            self.assertEqual(got[path]["sha256"], hashlib.sha256(content).hexdigest())
+            self.assertEqual(got[path]["size"], len(content))
+            self.assertIs(got[path]["load_refused"], True)
+        self.assertEqual(fetched, [])
+
+    def test_loadable_formats_unchanged_and_unmarked(self) -> None:
+        files = {"model.safetensors": b"ST-" * 50, "model.gguf": b"GG-" * 50}
+        sha, _ = self._register("repo-loadable", files)
+        got = self._resolve("repo-loadable", sha)
+        self.assertEqual({f["path"] for f in got}, set(files))
+        for f in got:
+            self.assertNotIn("load_refused", f)
+
+    def test_loadable_preferred_over_record_only(self) -> None:
+        files = {"model.safetensors": b"ST-" * 50, "pytorch_model.bin": b"PICKLE-" * 50}
+        sha, _ = self._register("repo-mixed", files)
+        got = self._resolve("repo-mixed", sha)
+        self.assertEqual([f["path"] for f in got], ["model.safetensors"])
+
+    def test_non_lfs_record_only_files_ignored(self) -> None:
+        files = {"training_args.bin": b"SMALL-" * 5, "config.json": b"{}"}
+        sha, _ = self._register("repo-nonlfs", files, lfs=False)
+        self.assertEqual(self._resolve("repo-nonlfs", sha), [])
+
+    def test_adopt_with_record_only_origin_never_fetches_them_and_validates(self) -> None:
+        files = {"pytorch_model.bin": b"PICKLE-" * 50, "onnx/model.onnx": b"ONNX-" * 50}
+        osha, fetched = self._register("repo-recordonly-origin", files)
+        with tempfile.TemporaryDirectory() as td:
+            listing_path = Path(td) / "listing.txt"
+            listing_path.write_text(f"{hashlib.sha256(b'GGUF-FAKE-BYTES-' * 50).hexdigest()}  /m/x.gguf\n")
+            manifest_path = self.make_manifest_path()
+            rc = self.run_main(
+                [
+                    "adopt",
+                    "unsloth/repo-packager-GGUF",
+                    "--revision",
+                    self.packager_sha,
+                    "--listing",
+                    str(listing_path),
+                    "--host",
+                    "mac",
+                    "--allow-packager",
+                    "--derived-from",
+                    f"Qwen/repo-recordonly-origin@{osha}",
+                    "--manifest",
+                    manifest_path,
+                    "--hf-base",
+                    self.server.base_url,
+                ]
+            )
+        self.assertEqual(rc, 0)
+        entry = prov.load_manifest(manifest_path)["artifacts"][0]
+        self.assertEqual({f["path"] for f in entry["derived_from_files"]}, set(files))
+        self.assertTrue(all(f["load_refused"] for f in entry["derived_from_files"]))
+        self.assertEqual(fetched, [])
+        rc = self.run_main(["validate", "--manifest", manifest_path, "--schema", str(prov.DEFAULT_SCHEMA_PATH)])
+        self.assertEqual(rc, 0)
+        rc = self.run_main(["drift", "--all", "--manifest", manifest_path, "--hf-base", self.server.base_url])
+        self.assertEqual(rc, 0)
+        self.assertEqual(fetched, [])
+
+
+# --------------------------------------------------------------------------
 # adopt (retro-manifest: no download, matched by hash against a listing)
 # --------------------------------------------------------------------------
 

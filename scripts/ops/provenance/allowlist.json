@@ -9,14 +9,16 @@
     "meta-llama",
     "mistralai",
     "nvidia",
-    "prism-ml"
+    "prism-ml",
+    "BAAI"
   ],
   "packager": [
     "unsloth",
     "ggml-org",
     "bartowski",
     "mlx-community",
-    "lmstudio-community"
+    "lmstudio-community",
+    "gpustack"
   ],
   "runtime_repos": [
     "ggml-org/llama.cpp",

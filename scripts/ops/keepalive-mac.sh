@@ -20,7 +20,15 @@ VENV="$HOME/.qwen-coprocessor-stack/mlx-venv"
 REPO_ROOT="$(cd "$(dirname "$0")/../.." && pwd)"  # …/qwen-coprocessor-stack
 export HF_HOME="/Volumes/SanHell/hf-cache"
 LOGDIR="$HOME/.qwen-coprocessor-stack/logs"; mkdir -p "$LOGDIR"
-VISION_MODEL="mlx-community/Qwen2.5-VL-7B-Instruct-4bit"
+# vision-mac serves the pinned snapshot DIRECTORY of mlx-community/Qwen2.5-VL-7B-Instruct-4bit, as coder-mac does,
+# gated by VISION_MANIFEST_ID (RDR-016, bead tz3z). VISION_MANIFEST_ID, VISION_SNAPSHOT and VISION_FILE_COUNT change
+# together: the count is the files[] of the entry (2 weight shards + tokenizer.json).
+VISION_MANIFEST_ID="${VISION_MANIFEST_ID:-qwen2.5-vl-7b-instruct-mlx-4bit@fdcc572e}"
+VISION_SNAPSHOT="$HF_HOME/hub/models--mlx-community--Qwen2.5-VL-7B-Instruct-4bit/snapshots/fdcc572e8b05ba9daeaf71be8c9e4267c826ff9b"
+VISION_FILE_COUNT=3
+# embed-local and rerank-local are gated on the GGUF their start script will load (RDR-016, bead tz3z).
+EMBED_MANIFEST_ID="${EMBED_MANIFEST_ID:-bge-m3-gguf-q8_0@2d48f173}"
+RERANK_MANIFEST_ID="${RERANK_MANIFEST_ID:-bge-reranker-v2-m3-gguf-q8_0@3093af03}"
 REASON_MODEL="mlx-community/Qwen3.6-35B-A3B-4bit"
 REASON_ENABLED="${REASON_ENABLED:-0}"  # 2026-09-12: reason-mac OFF by default to free ~20 GB of unified memory for large-model work (DeepSeek-V4-Flash trial). REASON_ENABLED=1 restores it; also re-add the reason-mac backend to ~/.qwen-coprocessor-stack/config.json.
 REASON_MAX_TOKENS="${REASON_MAX_TOKENS:-4096}"  # generation-length guardrail for reason-mac (mlx_lm.server has no --max-kv-size; --max-tokens bounds generation -> bounds KV growth since operator prompts are small). Override via env.
@@ -75,6 +83,7 @@ PROV_PY_TIMEOUT="${QWEN_PROV_PY_TIMEOUT:-$PROV_PY_TIMEOUT_DEFAULT}"   # per-$PYT
 PYTHON=$(command -v /opt/homebrew/bin/python3 2>/dev/null || command -v python3 2>/dev/null || echo python3)
 PROVENANCE_ENFORCE=${QWEN_PROVENANCE_ENFORCE:-1}
 VISION_PID=0; REASON_PID=0; CODER_PID=0
+VISION_REFUSED=0   # a refusal already logged for this slot; launch_gate clears it on a pass or a bypass
 VISION_DEADLINE=0; REASON_DEADLINE=0; CODER_DEADLINE=0  # epoch when each in-flight load's budget expires (0 = not loading)
 CODER_REFUSED=0; PROV_REASON=""
 CODER_EXCL_REFUSED=0; CODER_BLOCK_WHY=""   # mutual exclusion with inkling-mac: the coder refusal already logged, and why coder-mac blocks inkling-mac
@@ -183,6 +192,63 @@ coder_prov_ok(){
   done
   [ "$n" -eq "$CODER_FILE_COUNT" ] || { PROV_REASON="$n of $CODER_FILE_COUNT manifested files present in $CODER_SNAPSHOT"; return 1; }
 }
+# RDR-016 gates for vision-mac, embed-local and rerank-local (bead tz3z), modelled on coder_prov_ok: membership in the
+# slot's manifest entry, verified on host mac, at the manifested byte length (no hashing; `provenance.py verify` hashes).
+# Every interpreter call is bounded by py_bounded, so a TCC-blocked python refuses instead of hanging the loop.
+# prov_check_file <path> <manifest id>: sets PROV_REASON on failure.
+prov_check_file(){
+  local f="$1" id="$2" sz rc
+  [ -f "$f" ] || { PROV_REASON="missing $f"; return 1; }
+  sz=$(wc -c < "$f" | tr -d ' ')
+  py_bounded "$PROV" check-path "$f" --manifest "$PROV_MANIFEST" --host mac --id "$id" --size "$sz" \
+    >/dev/null 2>"$LOGDIR/slot-prov.err"
+  rc=$?
+  [ "$rc" -eq 124 ] && { inkling_prov_timeout "check of $(basename "$f")"; return 1; }
+  [ "$rc" -eq 0 ] || { PROV_REASON="$(basename "$f"): $(tail -n 1 "$LOGDIR/slot-prov.err" 2>/dev/null)"; return 1; }
+}
+# snapshot_prov_ok <dir> <manifest id> <file count>: every *.safetensors and tokenizer.json of the snapshot passes
+# prov_check_file, and exactly <file count> files were checked (the non-vacuity assert: a deleted shard fails no per-file check).
+snapshot_prov_ok(){
+  local dir="$1" id="$2" want="$3" f n=0
+  PROV_REASON=""
+  for f in "$dir"/*.safetensors "$dir/tokenizer.json"; do
+    [ -f "$f" ] || { PROV_REASON="missing $f"; return 1; }
+    prov_check_file "$f" "$id" || return 1
+    n=$((n+1))
+  done
+  [ "$n" -eq "$want" ] || { PROV_REASON="$n of $want manifested files present in $dir"; return 1; }
+}
+vision_prov_ok(){
+  snapshot_prov_ok "$VISION_SNAPSHOT" "$VISION_MANIFEST_ID" "$VISION_FILE_COUNT"
+}
+# gguf_path <file name>: the path start-embed-server.sh / start-rerank-server.sh will load, resolved as they do:
+# $MODELS_DIR (default ~/.qwen-coprocessor-stack/models), else the repo's models/ when the file is only there.
+gguf_path(){
+  local p="${MODELS_DIR:-$HOME/.qwen-coprocessor-stack/models}/$1"
+  [ -f "$p" ] || { [ -f "$REPO_ROOT/models/$1" ] && p="$REPO_ROOT/models/$1"; }
+  printf '%s' "$p"
+}
+embed_prov_ok(){
+  PROV_REASON=""
+  prov_check_file "$(gguf_path "${EMBED_FILE:-bge-m3-Q8_0.gguf}")" "$EMBED_MANIFEST_ID"
+}
+rerank_prov_ok(){
+  PROV_REASON=""
+  prov_check_file "$(gguf_path "${RERANK_FILE:-bge-reranker-v2-m3-Q8_0.gguf}")" "$RERANK_MANIFEST_ID"
+}
+# launch_gate <label> <gate fn> <refused-flag var>: 0 = go ahead (the gate passed, or QWEN_PROVENANCE_ENFORCE=0 bypassed it,
+# logged); 1 = refused, one REFUSING line per streak. The same forms and behaviour as start_coder's gate.
+launch_gate(){
+  local label="$1" gate="$2" refvar="$3"
+  if "$gate"; then printf -v "$refvar" '%s' 0; return 0; fi
+  if [ "$PROVENANCE_ENFORCE" = 0 ]; then
+    log "PROVENANCE BYPASS (QWEN_PROVENANCE_ENFORCE=0): $PROV_REASON — launching $label anyway"
+    printf -v "$refvar" '%s' 0; return 0
+  fi
+  [ "${!refvar:-0}" -eq 0 ] && log "REFUSING to launch $label — $PROV_REASON (fix the manifest: /qwen-stack:provenance; or QWEN_PROVENANCE_ENFORCE=0 to bypass, logged)"
+  printf -v "$refvar" '%s' 1
+  return 1
+}
 # coder-mac readiness. mlx_lm.server answers /v1/models within seconds of spawn, while its
 # generation thread is still loading 42 GB; if that load raises, the thread dies and the HTTP
 # side keeps answering forever. So until the first success after a spawn the probe also
@@ -246,9 +312,16 @@ ensure_mlx() {
   fi
 }
 start_vision() {
-  log "starting vision-mac (:8083, $VISION_MODEL)"
+  # The gate comes before the reap: a refusal leaves whatever is running alone. A refusal arms no load deadline, so the
+  # next tick asks again.
+  launch_gate vision-mac vision_prov_ok VISION_REFUSED || return 0
+  log "starting vision-mac (:8083, $VISION_MANIFEST_ID)"
   reap_pat "$VISION_PAT" vision-mac   # SIGKILL-escalating; SIGTERM alone is ignored mid-load
-  "$VENV/bin/mlx_vlm.server" --model "$VISION_MODEL" --host 0.0.0.0 --port 8083 \
+  # Serve the pinned snapshot, offline. mlx_vlm.server loads whatever model a request names (it has no default_model):
+  # online, a repo id follows refs/main and may download; offline, a name that is not cached is an error. A request that
+  # names the repo id still loads the cached refs/main snapshot in place of this one, so the vision-mac backend's `model`
+  # in config.json should be the snapshot path.
+  HF_HUB_OFFLINE=1 "$VENV/bin/mlx_vlm.server" --model "$VISION_SNAPSHOT" --host 0.0.0.0 --port 8083 \
     > "$LOGDIR/vision-mac.log" 2>&1 & VISION_PID=$!
   VISION_DEADLINE=$(( $(date +%s) + LOAD_BUDGET ))   # non-blocking: loop polls `up` instead of waiting here
   log "vision-mac spawned (pid $VISION_PID); load budget ${LOAD_BUDGET}s"
@@ -772,12 +845,15 @@ inkling_shutdown(){
 # A zero exit from the start script is NOT evidence the port is serving — verify before
 # claiming UP. Without that check the loop logged a cheerful "rerank-local UP" every 20s for
 # six days while nothing listened on :8082 (24540 cycles, 16.5 MB of log, jh3). <failvar> and
-# <duevar> must name globals; ensure_http gates the retry cadence on them.
+# <duevar> must name globals; ensure_http gates the retry cadence on them. <gatefn>, when given, is an RDR-016 launch gate
+# (launch_gate): a refusal skips the start script.
 ensure_http() {
-  local port="$1" label="$2" script="$3" logf="$4" failvar="$5" duevar="$6" fails backoff
+  local port="$1" label="$2" script="$3" logf="$4" failvar="$5" duevar="$6" gate="${7:-}" fails backoff
   uph "$port" && { if [ "${!failvar:-0}" -ne 0 ]; then log "$label UP (:$port)"; fi
                        printf -v "$failvar" '%s' 0; printf -v "$duevar" '%s' 0; return 0; }
   [ "$(date +%s)" -lt "${!duevar:-0}" ] && return 0   # backing off — no attempt this tick
+  # RDR-016 launch gate (bead tz3z). A refusal is not a failed start: no attempt count, no backoff, asked again next tick.
+  [ -z "$gate" ] || launch_gate "$label" "$gate" "REFUSED_${label//[^A-Za-z0-9]/_}" || return 0
   log "starting $label (:$port) via $(basename "$script")"
   bash "$script" >> "$LOGDIR/$logf" 2>&1 || true
   if uph "$port"; then
@@ -827,7 +903,7 @@ while true; do
     fi
   fi
   inkling_tick
-  ensure_http 8081 embed-local "$REPO_ROOT/scripts/start-embed-server.sh"  embed-mac.log  EMBED_FAILS  EMBED_DUE
-  ensure_http 8082 rerank-local "$REPO_ROOT/scripts/start-rerank-server.sh" rerank-mac.log RERANK_FAILS RERANK_DUE
+  ensure_http 8081 embed-local "$REPO_ROOT/scripts/start-embed-server.sh"  embed-mac.log  EMBED_FAILS  EMBED_DUE embed_prov_ok
+  ensure_http 8082 rerank-local "$REPO_ROOT/scripts/start-rerank-server.sh" rerank-mac.log RERANK_FAILS RERANK_DUE rerank_prov_ok
   sleep 20
 done

@@ -82,6 +82,9 @@ DENY_SUFFIXES = {
     ".zip", ".tar", ".tgz", ".7z",
     ".exe", ".dll", ".so", ".dylib", ".sh", ".ps1", ".bat", ".cmd",
 }
+# Origin weight formats that derived_from_files may RECORD (the upstream LFS hash) when the origin ships
+# no loadable format. Recording never downloads or opens the file; fetch still refuses these (DENY_SUFFIXES).
+RECORD_ONLY_ORIGIN_SUFFIXES = {".bin", ".pt", ".pth", ".pkl", ".pickle", ".ckpt", ".h5", ".onnx"}
 DENY_MULTI_SUFFIXES = (".tar.gz",)  # checked via endswith, not Path.suffix
 
 BLOCKING_SUBSCAN_STATUSES = {"unsafe", "suspicious", "caution", "malicious", "infected"}
@@ -979,18 +982,26 @@ def resolve_derived_from_files(hf_base: str, repo: str, sha: str, headers: dict[
     """Metadata-only snapshot of the origin weight files at a pinned sha.
 
     No download: uses the model API's `siblings[].lfs.sha256`, same as
-    `hf-meta`. Restricted to weight-classified files (safetensors/gguf/mmproj)
-    -- the files a quant is actually derived from.
+    `hf-meta`. Weight-classified files (safetensors/gguf/mmproj) are the
+    files a quant is actually derived from. Only when the origin has none
+    (BAAI/bge-m3 ships pickle and ONNX weights), the LFS-backed files in
+    RECORD_ONLY_ORIGIN_SUFFIXES are recorded instead, each marked
+    `load_refused: true`: this records the origin's published hash and never
+    fetches or loads the file.
     """
     meta = fetch_hf_model_meta(hf_base, repo, sha, headers)
     out: list[dict[str, Any]] = []
+    record_only: list[dict[str, Any]] = []
     for s in meta.get("siblings", []):
         path = s["rfilename"]
-        if classify_extension(path) != "weight":
-            continue
         lfs = s.get("lfs") or {}
-        out.append({"path": path, "sha256": lfs.get("sha256"), "size": s.get("size")})
-    return out
+        if classify_extension(path) == "weight":
+            out.append({"path": path, "sha256": lfs.get("sha256"), "size": s.get("size")})
+        elif Path(path).suffix.lower() in RECORD_ONLY_ORIGIN_SUFFIXES and lfs.get("sha256"):
+            record_only.append(
+                {"path": path, "sha256": lfs["sha256"], "size": s.get("size"), "load_refused": True}
+            )
+    return out or record_only
 
 
 def _derived_from_repo_sha(derived_from: str) -> tuple[str, str] | None:

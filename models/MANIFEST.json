@@ -7385,6 +7385,208 @@
         "mac"
       ],
       "verified_at": "2026-11-30T21:22:56Z"
+    },
+    {
+      "id": "qwen2.5-vl-7b-instruct-mlx-4bit@fdcc572e",
+      "kind": "model",
+      "status": "verified",
+      "source": {
+        "host": "huggingface",
+        "repo": "mlx-community/Qwen2.5-VL-7B-Instruct-4bit",
+        "revision": "fdcc572e8b05ba9daeaf71be8c9e4267c826ff9b",
+        "url": "https://huggingface.co/mlx-community/Qwen2.5-VL-7B-Instruct-4bit/resolve/fdcc572e8b05ba9daeaf71be8c9e4267c826ff9b/"
+      },
+      "format": "safetensors",
+      "trust_tier": "packager",
+      "quantized_by": null,
+      "remote_code_files": [],
+      "remote_code_present": false,
+      "files": [
+        {
+          "path": "model-00001-of-00002.safetensors",
+          "sha256": "f80072ac0e82a2ace0740eab995f6f9ae2623adb55e6906e21c2f8edca537803",
+          "size": 5330940405,
+          "hf_security": {
+            "status": "safe",
+            "avScan": "unscanned",
+            "protectAiScan": "safe",
+            "pickleImportScan": "unscanned",
+            "virusTotalScan": "safe",
+            "jFrogScan": "safe"
+          },
+          "local_path": "model-00001-of-00002.safetensors"
+        },
+        {
+          "path": "model-00002-of-00002.safetensors",
+          "sha256": "016bd9d3596e9b824f5a527875e5830414552c950eee794e98efb44c1cd8dc6a",
+          "size": 306561369,
+          "hf_security": {
+            "status": "safe",
+            "avScan": "safe",
+            "protectAiScan": "safe",
+            "pickleImportScan": "unscanned",
+            "virusTotalScan": "safe",
+            "jFrogScan": "safe"
+          },
+          "local_path": "model-00002-of-00002.safetensors"
+        },
+        {
+          "path": "tokenizer.json",
+          "sha256": "9c5ae00e602b8860cbd784ba82a8aa14e8feecec692e7076590d014d7b7fdafa",
+          "size": 11421896,
+          "hf_security": {
+            "status": "safe",
+            "avScan": "safe",
+            "protectAiScan": "safe",
+            "pickleImportScan": "unscanned",
+            "virusTotalScan": "safe",
+            "jFrogScan": "unscanned"
+          },
+          "local_path": "tokenizer.json"
+        }
+      ],
+      "verified_on": [
+        "mac"
+      ],
+      "verified_at": "2026-12-01T04:03:32Z",
+      "notes": "adopted from existing files on mac at revision fdcc572e8b05ba9daeaf71be8c9e4267c826ff9b (pinned; may not be current main); Retro 2026-11-30 (bead tz3z): served by vision-mac (mlx_vlm.server :8083) from the Mac HF cache since 2026-06-12, before RDR-016. Weights and tokenizer.json matched by LFS sha256; the small non-LFS config/template files carry no upstream sha256 and are not adopted, as for qwen3-coder-next-mlx-4bit.",
+      "derived_from": "Qwen/Qwen2.5-VL-7B-Instruct@cc594898137f460bfe9f0759e9844b3ce807cfb5",
+      "derived_from_files": [
+        {
+          "path": "model-00001-of-00005.safetensors",
+          "sha256": "e97b877e47fde53a6c6e77aafb36e58e91ee9d95c4a3eeac6f1b5c0e6a1c986e",
+          "size": 3900233256
+        },
+        {
+          "path": "model-00002-of-00005.safetensors",
+          "sha256": "a9a300a43b4724eee2abe7c18ceb26768d0ab011eb0cad19d9bfd2476a24d024",
+          "size": 3864726320
+        },
+        {
+          "path": "model-00003-of-00005.safetensors",
+          "sha256": "111223d173e00bbee81cba1216fad28668df3476706b7fd26f4d5b50f8b3a507",
+          "size": 3864726424
+        },
+        {
+          "path": "model-00004-of-00005.safetensors",
+          "sha256": "ef47f634fa57d46ee134edcc09f34085a47da1e16c12a2abe0d67118be6d72ed",
+          "size": 3864733680
+        },
+        {
+          "path": "model-00005-of-00005.safetensors",
+          "sha256": "0c859795ad3a627a9b95bcb762e059d5b768a4a36fdd4affeff269d93fdecc67",
+          "size": 1089994880
+        }
+      ]
+    },
+    {
+      "id": "bge-reranker-v2-m3-gguf-q8_0@3093af03",
+      "kind": "model",
+      "status": "verified",
+      "source": {
+        "host": "huggingface",
+        "repo": "gpustack/bge-reranker-v2-m3-GGUF",
+        "revision": "3093af03b1a635e67b084b1d8c03c5f5e020fd05",
+        "url": "https://huggingface.co/gpustack/bge-reranker-v2-m3-GGUF/resolve/3093af03b1a635e67b084b1d8c03c5f5e020fd05/"
+      },
+      "format": "gguf",
+      "trust_tier": "packager",
+      "quantized_by": null,
+      "remote_code_files": [],
+      "remote_code_present": false,
+      "files": [
+        {
+          "path": "bge-reranker-v2-m3-Q8_0.gguf",
+          "sha256": "a43c7c9b11a4c1517e5bf95151960e1621d1b72f7a493364b01e386cf1aaa1d3",
+          "size": 635676416,
+          "hf_security": {
+            "status": "safe",
+            "avScan": "safe",
+            "protectAiScan": "safe",
+            "pickleImportScan": "unscanned",
+            "virusTotalScan": "safe",
+            "jFrogScan": "safe"
+          },
+          "local_path": "bge-reranker-v2-m3-q8_0.gguf"
+        }
+      ],
+      "verified_on": [
+        "mac"
+      ],
+      "verified_at": "2026-12-01T04:04:12Z",
+      "notes": "adopted from existing files on mac at revision 3093af03b1a635e67b084b1d8c03c5f5e020fd05 (pinned; may not be current main); Retro 2026-11-30 (bead tz3z): in ~/.qwen-coprocessor-stack/models since 2026-05-17, before RDR-016; matched by sha256 against the packager's published file, no download. Served by rerank-local (llama-server :8082).",
+      "derived_from": "BAAI/bge-reranker-v2-m3@953dc6f6f85a1b2dbfca4c34a2796e7dde08d41e",
+      "derived_from_files": [
+        {
+          "path": "model.safetensors",
+          "sha256": "d9e3e081faff1eefb84019509b2f5558fd74c1a05a2c7db22f74174fcedb5286",
+          "size": 2271071852
+        }
+      ]
+    },
+    {
+      "id": "bge-m3-gguf-q8_0@2d48f173",
+      "kind": "model",
+      "status": "verified",
+      "source": {
+        "host": "huggingface",
+        "repo": "gpustack/bge-m3-GGUF",
+        "revision": "2d48f1737679ad900d5c26c5aad5410e9c70fdca",
+        "url": "https://huggingface.co/gpustack/bge-m3-GGUF/resolve/2d48f1737679ad900d5c26c5aad5410e9c70fdca/"
+      },
+      "format": "gguf",
+      "trust_tier": "packager",
+      "quantized_by": null,
+      "remote_code_files": [],
+      "remote_code_present": false,
+      "files": [
+        {
+          "path": "bge-m3-Q8_0.gguf",
+          "sha256": "950f4a8e5e19477a6d3c26d2f162233c20002c601f75e4b002e3239997821167",
+          "size": 634553760,
+          "hf_security": {
+            "status": "safe",
+            "avScan": "safe",
+            "protectAiScan": "safe",
+            "pickleImportScan": "unscanned",
+            "virusTotalScan": "safe",
+            "jFrogScan": "safe"
+          },
+          "local_path": "bge-m3-q8_0.gguf"
+        }
+      ],
+      "verified_on": [
+        "mac"
+      ],
+      "verified_at": "2026-12-01T04:10:05Z",
+      "notes": "adopted from existing files on mac at revision 2d48f1737679ad900d5c26c5aad5410e9c70fdca (pinned; may not be current main); Retro 2026-11-30 (bead tz3z): in ~/.qwen-coprocessor-stack/models since 2026-05-17, before RDR-016; matched by sha256 against the packager's published file, no download. Served by embed-local (llama-server :8081). Origin publishes only pickle/ONNX weights; their hashes are recorded, never fetched.",
+      "derived_from": "BAAI/bge-m3@5617a9f61b028005a4858fdac845db406aefb181",
+      "derived_from_files": [
+        {
+          "path": "colbert_linear.pt",
+          "sha256": "19bfbae397c2b7524158c919d0e9b19393c5639d098f0a66932c91ed8f5f9abb",
+          "size": 2100674,
+          "load_refused": true
+        },
+        {
+          "path": "onnx/model.onnx",
+          "sha256": "f84251230831afb359ab26d9fd37d5936d4d9bb5d1d5410e66442f630f24435b",
+          "size": 724923,
+          "load_refused": true
+        },
+        {
+          "path": "pytorch_model.bin",
+          "sha256": "b5e0ce3470abf5ef3831aa1bd5553b486803e83251590ab7ff35a117cf6aad38",
+          "size": 2271145830,
+          "load_refused": true
+        },
+        {
+          "path": "sparse_linear.pt",
+          "sha256": "45c93804d2142b8f6d7ec6914ae23a1eee9c6a1d27d83d908a20d2afb3595ad9",
+          "size": 3516,
+          "load_refused": true
+        }
+      ]
     }
   ]
 }
