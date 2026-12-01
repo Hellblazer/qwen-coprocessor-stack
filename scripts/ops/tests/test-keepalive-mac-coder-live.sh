@@ -21,7 +21,7 @@ hasnt()  { if grep -qF -- "$2" "$3" 2>/dev/null; then echo "FAIL $1: [$2] found 
 
 # --- extract -------------------------------------------------------------------------------------
 : > "$tmp/fns.sh"
-for f in coder_completion_ok live_num coder_cpu_s coder_cpu_busy coder_live_watch coder_up; do
+for f in coder_completion_ok live_num coder_cpu_s coder_cpu_busy coder_live_watch coder_declared_dead coder_up; do
   sed -n "/^$f(){\$/,/^}\$/p" "$ka" >> "$tmp/fns.sh"
   grep -q "^$f(){\$" "$tmp/fns.sh" || { echo "FAIL: $f not found in $ka"; exit 1; }
 done
@@ -205,7 +205,7 @@ MIN_FREE_GB=6; PROBE_FAILS_MAX=3
 lsof() { return 0; }          # the port is held
 mem_ok() { return 0; }
 STARTED=0; startfn() { STARTED=$((STARTED+1)); }
-etick() { CODER_LIVE_NEXT=0; ensure_mlx 8085 coder-mac T_PID T_DL startfn 50 coder_up; }
+etick() { CODER_LIVE_NEXT=0; ensure_mlx 8085 coder-mac T_PID T_DL startfn 50 coder_up coder_declared_dead; }
 reset; CODER_LIVE_RESTART=1; T_PID=0; T_DL=0; T_PROBE_FAILS=0; echo hang > "$tmp/ctl"
 etick; etick
 expect "ensure_mlx: two failed liveness probes: no restart" "0/0" "$STARTED/$T_PROBE_FAILS"
@@ -225,11 +225,11 @@ sleep 300 >/dev/null 2>&1 & DEADPID=$!
 mem_ok() { kill -0 "$DEADPID" 2>/dev/null && return 1; return 0; }
 startfn() { STARTED=$((STARTED+1)); kill "$DEADPID" 2>/dev/null; wait "$DEADPID" 2>/dev/null; }
 hold() { lsof() { return 0; }; }; free_port() { lsof() { return 1; }; }
-reset; CODER_READY=0; CODER_API_URL=$DEAD_URL; T_PID=0; T_DL=0; T_PROBE_FAILS=0; STARTED=0; hold
+reset; CODER_READY=0; CODER_LIVE_DEAD=1; CODER_API_URL=$DEAD_URL; T_PID=0; T_DL=0; T_PROBE_FAILS=0; STARTED=0; hold
 etick; etick
-expect "memory floor: a hung server holding the port: no restart before the third failed probe" "0/2" "$STARTED/$T_PROBE_FAILS"
+expect "memory floor: a server declared dead, port held: no restart before the third failed probe" "0/2" "$STARTED/$T_PROBE_FAILS"
 etick
-expect "memory floor: the third failed probe restarts it although mem_ok fails while the old server lives" "1/0" "$STARTED/$T_PROBE_FAILS"
+expect "memory floor: the third failed probe restarts the declared-dead server although mem_ok fails while the old server lives" "1/0" "$STARTED/$T_PROBE_FAILS"
 expect "memory floor: and the old server is the one that was reaped" 1 "$(kill -0 "$DEADPID" 2>/dev/null && echo 0 || echo 1)"
 # the floor still guards a respawn when nothing of this slot is running (the stand-in for memory still held is the live sleep)
 sleep 300 >/dev/null 2>&1 & DEADPID=$!
@@ -241,6 +241,33 @@ has "memory floor: and says so" "coder-mac down; reclaimable RAM < 50G" "$LOGF"
 reset; CODER_READY=0; CODER_API_URL=$DEAD_URL; T_PID=$DEADPID; T_DL=1; T_PROBE_FAILS=0; STARTED=0; free_port
 etick
 expect "memory floor: a live pid past its budget (port not held) is restarted though mem_ok fails" "1" "$STARTED"
+
+# a busy, healthy server misses its 5 s /v1/models probe: the port is held, but nothing declared it dead, so the floor holds
+sleep 300 >/dev/null 2>&1 & DEADPID=$!
+up() { return 1; }
+reset; T_PID=0; T_DL=0; T_PROBE_FAILS=0; STARTED=0; hold
+etick; etick; etick
+expect "floor holds for a healthy server that misses probes (default config, port held, mem_ok fails): not restarted" "0/0" "$STARTED/$T_PROBE_FAILS"
+has "and the deferral is logged" "coder-mac down; reclaimable RAM < 50G — deferring respawn (memory backstop)" "$LOGF"
+expect "and the server it would have reaped is still alive" 1 "$(kill -0 "$DEADPID" 2>/dev/null && echo 1 || echo 0)"
+# the recorded pid is alive, but its load deadline was cleared when it came up: that is not a stuck load either
+reset; T_PID=$DEADPID; T_DL=0; T_PROBE_FAILS=0; STARTED=0; hold
+etick; etick; etick
+expect "floor holds when the recorded pid is alive with no load deadline (a served-then-busy server)" 0 "$STARTED"
+# declared dead (restart mode): the same three misses do restart it
+reset; CODER_LIVE_DEAD=1; T_PID=0; T_DL=0; T_PROBE_FAILS=0; STARTED=0; hold
+etick; etick; etick
+expect "declared dead: the floor is skipped and the third miss restarts it" 1 "$STARTED"
+# vision-mac and reason-mac declare nothing: a held port never skips their floor
+sleep 300 >/dev/null 2>&1 & DEADPID=$!
+vprobe() { return 1; }
+reset; V_PID=0; V_DL=0; V_PROBE_FAILS=0; STARTED=0; hold; LOGF2=$LOGF
+for _ in 1 2 3; do ensure_mlx 8083 vision-mac V_PID V_DL startfn 6 vprobe; done
+expect "vision-mac: port held, floor failing, three misses: deferred" 0 "$STARTED"
+has "vision-mac: the deferral is logged" "vision-mac down; reclaimable RAM < 6G — deferring respawn (memory backstop)" "$LOGF"
+kill "$DEADPID" 2>/dev/null; wait "$DEADPID" 2>/dev/null
+for _ in 1 2 3; do ensure_mlx 8083 vision-mac V_PID V_DL startfn 6 vprobe; done
+expect "vision-mac: with the floor met the same misses do restart it" 1 "$STARTED"
 
 finished=1
 [ "$fails" -eq 0 ] && echo "all passed" || { echo "$fails failed"; exit 1; }

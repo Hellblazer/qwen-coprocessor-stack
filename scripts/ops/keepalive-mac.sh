@@ -527,6 +527,10 @@ coder_live_watch(){
   notify_sam coder_dead "coder-mac stopped answering completions (its /v1/models still answers); it is NOT being restarted, see the keepalive log"
   return 0
 }
+# coder_declared_dead: coder_live_watch declared the generation thread dead (CODER_LIVE_RESTART=1) and no readiness completion has passed since.
+coder_declared_dead(){
+  [ "${CODER_LIVE_DEAD:-0}" = 1 ]
+}
 coder_up(){
   local c0 c1
   up 8085 || return 1
@@ -546,7 +550,7 @@ coder_up(){
   CODER_READY=1; CODER_STARTS=0; CODER_NEXT_START=0; CODER_LIVE_FAILS=0; CODER_LIVE_DEAD=0
   CODER_LIVE_NEXT=$((SECONDS + $(live_num "$CODER_LIVE_EVERY" 300 0)))
 }
-# ensure_mlx <port> <label> <pidvar> <deadlinevar> <startfn> [min_free_gb] [probefn]
+# ensure_mlx <port> <label> <pidvar> <deadlinevar> <startfn> [min_free_gb] [probefn] [declared-dead fn]
 # Non-blocking health gate (qwen-coprocessor-stack-hxp). Each MLX server loads its weights
 # off the slow external disk; the old design blocked the loop in a synchronous 600s `waitup`
 # inside start_vision, so reason-mac (and embed/rerank) could not start until vision finished
@@ -563,7 +567,7 @@ coder_up(){
 # (VISION_*/REASON_*); pid/dl/now below are tick-scoped snapshots, and startfn updates the
 # globals for the next tick.
 ensure_mlx() {
-  local port="$1" label="$2" pidvar="$3" dlvar="$4" startfn="$5" minfree="${6:-$MIN_FREE_GB}" probe="${7:-up}" pid dl now
+  local port="$1" label="$2" pidvar="$3" dlvar="$4" startfn="$5" minfree="${6:-$MIN_FREE_GB}" probe="${7:-up}" dead="${8:-}" pid dl now
   local failvar="${pidvar%_PID}_PROBE_FAILS" fails deferflag own
   if "$probe" "$port"; then
     if [ "${!dlvar:-0}" -ne 0 ]; then log "$label UP (:$port)"; printf -v "$dlvar" '%s' 0; fi
@@ -580,21 +584,25 @@ ensure_mlx() {
   # through to the start fn, which kills the server and whatever sessions it was serving.
   own=0
   if lsof -tiTCP:"$port" -sTCP:LISTEN >/dev/null 2>&1; then
-    own=1
+    # A held port alone is not a reason to skip the memory floor: a busy, healthy server misses its 5 s probe too, and its
+    # reap then needs the floor to hold. Only a slot that has declared its server dead (its optional 8th argument: coder-mac
+    # in CODER_LIVE_RESTART mode) skips it.
+    if [ -n "$dead" ] && "$dead"; then own=1; fi
     fails=$(( ${!failvar:-0} + 1 )); printf -v "$failvar" '%s' "$fails"
     if [ "$fails" -lt "$PROBE_FAILS_MAX" ]; then
       log "$label probe failed ($fails/$PROBE_FAILS_MAX) with :$port still held — not respawning yet"
       return 0
     fi
   fi
-  # A recorded pid that is still alive (a load stuck past its budget) is the server the start fn is about to reap, too.
-  { [ "$pid" -gt 0 ] 2>/dev/null && kill -0 "$pid" 2>/dev/null; } && own=1
+  # A recorded pid that is still alive with a load deadline that has run out (a load stuck past its budget; the deadline is
+  # cleared once the server is up, so a healthy server never matches) is the server the start fn is about to reap, too.
+  { [ "$pid" -gt 0 ] 2>/dev/null && [ "$dl" -gt 0 ] 2>/dev/null && kill -0 "$pid" 2>/dev/null; } && own=1
   printf -v "$failvar" '%s' 0
   # The deferral line is logged once per streak of deferrals (it used to repeat every tick for as long as memory
   # stayed short, which buried the exclusion refusals of bead mnz4); a respawn or the server coming up re-arms it.
   deferflag="DEFER_LOGGED_${label//[^A-Za-z0-9]/_}"
-  # The memory floor is for a respawn that adds a model. When a server of this slot still holds the port (or is a live pid past its
-  # budget) the start fn reaps it first and gives its memory back, so the floor must not count that server against its own
+  # The memory floor is for a respawn that adds a model. When the slot has declared its server dead, or a load is stuck past
+  # its budget, the start fn reaps that server first and gives its memory back, so the floor must not count it against its own
   # replacement: a hung coder keeps ~45 GB resident, and with the floor at 50 GB it would defer its restart forever.
   if [ "$own" = 1 ] || mem_ok "$minfree"; then printf -v "$deferflag" '%s' 0; "$startfn"; else
     [ "${!deferflag:-0}" = 1 ] || log "$label down; reclaimable RAM < ${minfree}G — deferring respawn (memory backstop)"
@@ -1202,7 +1210,7 @@ while true; do
     else
       guard_single "$CODER_PAT" 8085 coder-mac
       adopt_gate coder-mac 8085 coder_prov_ok
-      ensure_mlx 8085 coder-mac CODER_PID CODER_DEADLINE start_coder "$CODER_MIN_FREE_GB" coder_up
+      ensure_mlx 8085 coder-mac CODER_PID CODER_DEADLINE start_coder "$CODER_MIN_FREE_GB" coder_up coder_declared_dead
     fi
   fi
   inkling_tick

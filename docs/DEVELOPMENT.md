@@ -568,8 +568,10 @@ Rules for the Mac slots:
   looks dead ... not restarted` line and sends a notification; the server is
   left running. With `CODER_LIVE_RESTART=1` the slot also goes back to the
   readiness check and is restarted if it stays silent (the readiness probes
-  then count toward the usual three failed probes before the reap, and the
-  memory floor does not count the old server against its replacement). A
+  then count toward the usual three failed probes before the reap, and once
+  the slot has declared the server dead the memory floor does not count that
+  server against its replacement; a server that merely misses probes is still
+  held to the floor). A
   restart rereads 42 GB and ends every session, and the busy test below has
   not been measured on a live generating server, so the restart is opt-in. A
   timeout while the server used at least 5 seconds of CPU during the probe
