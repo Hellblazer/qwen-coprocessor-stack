@@ -107,6 +107,17 @@ scripts use these defaults. Set `EMBED_FILE` or `RERANK_FILE` to use another fil
 
 Set `MODELS_DIR` to use another folder.
 
+Both servers listen on `127.0.0.1`. They have no authentication. Set
+`MAC_BIND_HOST=0.0.0.0` (in the keepalive plist, or in the environment of a
+manual run) to reach them from another machine. Only `127.0.0.1`, `localhost`
+and `0.0.0.0` are accepted; the scripts print a message and exit with status 1
+for any other value. `localhost` binds the IPv6 loopback (`::1`) only on this
+Mac, so clients that use `127.0.0.1` are refused: use `127.0.0.1`.
+
+A normal keepalive reload (SIGTERM) stops both servers, and the keepalive starts
+them again with the bind in force. A keepalive that dies without its trap
+(SIGKILL) leaves them running, and they are adopted with the bind they have.
+
 When the Mac keepalive starts these servers, it first checks the `llama-server`
 binary and every dylib beside it (sha256 against the manifest), and the GGUF
 file that the start script will load. It then passes the two paths in

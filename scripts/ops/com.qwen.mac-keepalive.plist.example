@@ -20,8 +20,9 @@
          INKLING_MIN_FREE_GB (27). Stop it without a restart: touch ~/.qwen-coprocessor-stack/inkling-mac.off.
          coder-mac stays on unless CODER_MAC_ENABLED=0 is added here.
          Optional, shown with their defaults (add a key and string pair to the dict below to change one):
-           MAC_BIND_HOST         127.0.0.1  address of vision-mac, reason-mac and coder-mac; only 127.0.0.1, localhost
-                                            or 0.0.0.0 (another value is warned about and ignored)
+           MAC_BIND_HOST         127.0.0.1  address of vision-mac, reason-mac, coder-mac, embed-local and
+                                            rerank-local; only 127.0.0.1, localhost or 0.0.0.0 (another value is
+                                            warned about and ignored; the start scripts refuse it)
            CODER_LIVE_EVERY      300        s between coder-mac liveness completions; 0 turns the probe off
            CODER_LIVE_TIMEOUT    120        s a liveness completion may take
            CODER_LIVE_FAILS_MAX  3          failed probes in a row before the alert (at least 3)

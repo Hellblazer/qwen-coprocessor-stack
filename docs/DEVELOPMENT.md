@@ -228,7 +228,7 @@ flowchart LR
 | Workflow | Runs when | What it does |
 |---|---|---|
 | `ci` | Pull request to `main`, or a manual run | Typechecks, builds, and runs the unit and integration tests for the supervisor. Pin 4 always runs. |
-| `keepalive-tests` | Pull request to `main` that changes `scripts/ops/keepalive-mac.sh`, a plist example in `scripts/ops/`, `scripts/ops/tests/`, `scripts/ops/provenance/`, `scripts/phlegethon/`, `models/MANIFEST.json`, `models/manifest.schema.json`, or the workflow file itself. A manual run also starts it. | Runs the macOS tests for `keepalive-mac.sh` (the inkling slot, the gates, the coder-mac slot) and the phlegethon build facts. It runs on `lab-mac-s` on the hellmini pool. When the repo variable `QWEN_COPROCESSOR_STACK_CI_POOL` is `off`, a pull request skips the job, and a manual run uses hosted `macos-15`. A pull request from a fork also skips it. The job does not run `keepalive-coprocessor.sh`. |
+| `keepalive-tests` | Pull request to `main` that changes `scripts/ops/keepalive-mac.sh`, `scripts/start-embed-server.sh`, `scripts/start-rerank-server.sh`, a plist example in `scripts/ops/`, `scripts/ops/tests/`, `scripts/ops/provenance/`, `scripts/phlegethon/`, `models/MANIFEST.json`, `models/manifest.schema.json`, or the workflow file itself. A manual run also starts it. | Runs the macOS tests for `keepalive-mac.sh` (the inkling slot, the gates, the coder-mac slot), the bind test for the embed and rerank start scripts, and the phlegethon build facts. It runs on `lab-mac-s` on the hellmini pool. When the repo variable `QWEN_COPROCESSOR_STACK_CI_POOL` is `off`, a pull request skips the job, and a manual run uses hosted `macos-15`. A pull request from a fork also skips it. The job does not run `keepalive-coprocessor.sh`. |
 | `provenance` | Pull request to `main` that changes `models/`, `scripts/ops/provenance/`, or the workflow, or a manual run | Checks the manifest against its schema, runs the tool's unit tests, checks upstream drift (metadata only for models, asset bytes for runtimes), and runs the hook guard tests. |
 | `llama-vulkan-patched` | Manual run only | Builds a patched `ggml-vulkan.dll` for a chosen release tag. It is a build tool, not a gate. |
 | `release` | Push of a tag that matches `v*` | Checks that the tag matches `package.json`, builds, runs the unit tests (including version parity), publishes to npm with Trusted Publishing (OIDC, no npm token), and creates a GitHub Release from the CHANGELOG. |
@@ -550,16 +550,29 @@ Rules for the Mac slots:
   model a request names. The keepalive sets `HF_HUB_OFFLINE=1`, so a name that is
   not cached returns 404. It does not download anything. The server serves a
   pinned snapshot path, and it has no authentication.
-- The three MLX servers (`vision-mac`, `reason-mac`, `coder-mac`) listen on
-  `127.0.0.1`. Set `MAC_BIND_HOST=0.0.0.0` in the plist to reach them from
-  another machine. Only `127.0.0.1`, `localhost` and `0.0.0.0` are accepted:
-  the keepalive probes `localhost`, so a server bound to another address would
-  read as dead and be restarted in a loop. Any other value logs one
-  `WARN MAC_BIND_HOST=...` line at start and uses `127.0.0.1`. Every Mac
-  backend in `config.json` uses `localhost`, so the default needs no config
-  change. A server that is already running keeps its old bind until the
-  keepalive next starts it (a reload of the LaunchAgent adopts it as it is).
-  `embed-local` and `rerank-local` bind as their start scripts say.
+- The Mac servers (`vision-mac`, `reason-mac`, `coder-mac`, `embed-local`,
+  `rerank-local`) listen on `127.0.0.1`. Set `MAC_BIND_HOST=0.0.0.0` in the
+  plist to reach them from another machine. Only `127.0.0.1`, `localhost` and
+  `0.0.0.0` are accepted: the keepalive probes `localhost`, so a server bound to
+  another address would read as dead and be restarted in a loop. `localhost`
+  binds the IPv6 loopback (`::1`) only on this Mac (`llama-server` b12649), so
+  clients that use `127.0.0.1` are refused: use `127.0.0.1`. Any other value
+  logs one `WARN MAC_BIND_HOST=...` line at start and uses `127.0.0.1`. Every
+  Mac backend in `config.json` uses `localhost`, so the default needs no config
+  change.
+  - `vision-mac`, `reason-mac` and `coder-mac`: a server that is already
+    running keeps its old bind until the keepalive next starts it (a reload of
+    the LaunchAgent adopts it as it is).
+  - `embed-local` and `rerank-local`: a normal keepalive reload (SIGTERM) runs
+    its trap, which stops both servers, and the keepalive starts them again
+    with the new bind. A keepalive that dies without the trap (SIGKILL) leaves
+    them running, and they are adopted with the bind they have.
+  - The keepalive passes its checked value to `start-embed-server.sh` and
+    `start-rerank-server.sh`. Run by hand, each defaults to `127.0.0.1`, and a
+    value other than the three above makes it print a message and exit with
+    status 1. A `MAC_BIND_HOST` in the repo's `.env` is ignored under the
+    keepalive, which always passes a non-empty value; in a manual run the
+    environment wins over `.env`, and an empty value counts as unset.
 - Once `coder-mac` is ready, the keepalive sends it a one-token completion
   every 300 seconds (`CODER_LIVE_EVERY`, 0 turns it off), with a 120 second
   bound (`CODER_LIVE_TIMEOUT`). Three failures in a row (`CODER_LIVE_FAILS_MAX`,

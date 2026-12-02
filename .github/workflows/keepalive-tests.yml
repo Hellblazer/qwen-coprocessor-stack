@@ -2,6 +2,7 @@
 #
 # The keepalive tests are the inkling slot test (which also runs test-keepalive-mac-gates.sh) and the three coder-mac tests
 # (gate and bounded interpreter, launch and bind address, liveness probe; bead 3emk). They run in this one job, as steps.
+# A fifth test runs the embed and rerank start scripts against a stub llama-server and checks their bind address (bead wwqt).
 #
 # Both scripts drive stock macOS tools (BSD date/stat, /usr/bin/perl, xcrun, ld, pkgutil, scutil), so the job needs
 # macOS. It runs on hellmini's lab pool, class lab-mac-s (2 cores / 4 GB, single-use runner), on every same-repo PR
@@ -18,6 +19,8 @@ on:
     branches: [main]
     paths:
       - 'scripts/ops/keepalive-mac.sh'
+      - 'scripts/start-embed-server.sh'
+      - 'scripts/start-rerank-server.sh'
       - 'scripts/ops/*.plist.example'
       - 'scripts/ops/tests/**'
       - 'scripts/ops/provenance/**'
@@ -80,6 +83,11 @@ jobs:
           /bin/bash scripts/ops/tests/test-keepalive-mac-coder-launch.sh
           /bin/bash scripts/ops/tests/test-keepalive-mac-coder-live.sh
 
+      # The embed and rerank start scripts' bind address (bead wwqt): each is copied and run against a stub llama-server
+      # that answers /health on a port-0 style free port; needs python3 and curl, starts no real server.
+      - name: embed and rerank start scripts bind test (python 3.12)
+        run: /bin/bash scripts/ops/tests/test-start-bind.sh
+
       - name: build-facts test (python 3.12)
         run: /bin/bash scripts/phlegethon/test-build-facts.sh
 
@@ -91,6 +99,9 @@ jobs:
 
       - name: keepalive-mac coder gate test (system python)
         run: PATH="/usr/bin:/bin:$PATH" /bin/bash scripts/ops/tests/test-keepalive-mac-coder.sh
+
+      - name: embed and rerank start scripts bind test (system python)
+        run: PATH="/usr/bin:/bin:$PATH" /bin/bash scripts/ops/tests/test-start-bind.sh
 
       - name: build-facts test (system python)
         run: PATH="/usr/bin:/bin:$PATH" /bin/bash scripts/phlegethon/test-build-facts.sh
