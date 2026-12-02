@@ -18,8 +18,11 @@ the **Claude Code plugin** at `.claude-plugin/plugin.json`.
 
 - `vision-mac`, `reason-mac` and `coder-mac` now bind `127.0.0.1` instead of `0.0.0.0` (`MAC_BIND_HOST`; `0.0.0.0`,
   `localhost` and `127.0.0.1` are accepted). A server that is already running keeps its old bind until the keepalive next
-  starts it. Set `MAC_BIND_HOST=0.0.0.0` in the plist for a client on another machine. `embed-local` and `rerank-local` still
-  bind as their start scripts say (bead 3emk).
+  starts it. Set `MAC_BIND_HOST=0.0.0.0` in the plist for a client on another machine (bead 3emk).
+- `embed-local` (:8081) and `rerank-local` (:8082) bind `127.0.0.1` instead of `0.0.0.0`, under the same `MAC_BIND_HOST`.
+  `start-embed-server.sh` and `start-rerank-server.sh` default to `127.0.0.1` when run by hand, accept `127.0.0.1`,
+  `localhost` and `0.0.0.0`, and refuse any other value with a message and exit status 1; the keepalive hands them its
+  checked value. A server that is already running keeps its old bind until the keepalive next starts it (bead wwqt).
 - coder-mac's launch gate now runs `provenance.py` under the same wall-clock bound and 60 s refusal cache as the other
   slots, so a TCC-blocked python refuses instead of stalling the loop (bead 8f2i).
 - The default `llama-server` of `start-embed-server.sh` and `start-rerank-server.sh` moved from

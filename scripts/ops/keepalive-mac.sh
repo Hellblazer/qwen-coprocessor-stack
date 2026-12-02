@@ -50,8 +50,8 @@ LOAD_BUDGET="${LOAD_BUDGET:-900}"  # seconds a freshly-spawned MLX server is all
 # authentication and load whatever cached model it names, so they listen on loopback by default. MAC_BIND_HOST=0.0.0.0 in the
 # plist's environment restores the old reach, for a client on another machine. Only 127.0.0.1, localhost and 0.0.0.0 are
 # accepted (mac_bind_check, at start): the keepalive's own probes use http://localhost:<port>, so a server bound to any other
-# address would look dead and be reaped and respawned in a loop. Not the embed/rerank servers: their start scripts choose
-# their own bind.
+# address would look dead and be reaped and respawned in a loop. The embed and rerank start scripts take the same variable
+# (ensure_http hands over the checked value) and refuse any other value themselves (bead wwqt).
 MAC_BIND_HOST="${MAC_BIND_HOST:-127.0.0.1}"
 # coder-mac (bead 4f81, 2026-10-12): Qwen3-Coder-Next MLX 4-bit, pooled with coder-box. Measured on
 # this M4 Max (bead c2m0): 1232/58 tok/s prefill/decode at 8K, 580/42 at 60K, battery 9/9; two
@@ -1159,8 +1159,9 @@ ensure_http() {
   [ -z "$gate" ] || launch_gate "$label" "$gate" "REFUSED_${label//[^A-Za-z0-9]/_}" || return 0
   log "starting $label (:$port) via $(basename "$script")"
   # The start script resolves its model file and llama-server itself (after sourcing .env); handing it the paths the gate checked
-  # lets it refuse any other. Empty when there was no gate, or the bypass is in force.
-  QWEN_GATED_GGUF="$GATED_GGUF" QWEN_GATED_LLAMA_BIN="$LLAMA_EXE" bash "$script" >> "$LOGDIR/$logf" 2>&1 || true
+  # lets it refuse any other. Empty when there was no gate, or the bypass is in force. MAC_BIND_HOST goes in explicitly: the
+  # script refuses any value but the three mac_bind_check accepts, and gets the checked one even when the plist's was coerced.
+  MAC_BIND_HOST="$MAC_BIND_HOST" QWEN_GATED_GGUF="$GATED_GGUF" QWEN_GATED_LLAMA_BIN="$LLAMA_EXE" bash "$script" >> "$LOGDIR/$logf" 2>&1 || true
   if uph "$port"; then
     log "$label UP (:$port)"
     printf -v "$failvar" '%s' 0; printf -v "$duevar" '%s' 0

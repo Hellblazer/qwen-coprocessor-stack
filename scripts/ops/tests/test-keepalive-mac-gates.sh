@@ -449,6 +449,14 @@ run_http_env ""
 expect "ensure_http: with no gate it is handed nothing" "gated=" "$(cat "$MARK" 2>/dev/null)"
 GATED_GGUF="stale"; run_http_env ""
 expect "ensure_http: and a stale path from an earlier gate is not passed on" "gated=" "$(cat "$MARK" 2>/dev/null)"
+# the start script is handed MAC_BIND_HOST (bead wwqt), also when the keepalive's copy is a plain shell variable, not exported
+printf '#!/bin/bash\necho "bind=${MAC_BIND_HOST-unset}" > "$MARK"\n' > "$tmp/fake-start-bind.sh"
+run_http_bind() { rm -f "$MARK" "$tmp/serving"; HF=0; HD=0; ensure_http 8081 embed-local "$tmp/fake-start-bind.sh" embed-mac.log HF HD "" > "$LG" 2>&1; }
+export -n MAC_BIND_HOST 2>/dev/null; MAC_BIND_HOST=127.0.0.1; run_http_bind
+expect "ensure_http: the start script is handed MAC_BIND_HOST (loopback by default)" "bind=127.0.0.1" "$(cat "$MARK" 2>/dev/null)"
+MAC_BIND_HOST=0.0.0.0; run_http_bind
+expect "ensure_http: and MAC_BIND_HOST=0.0.0.0 reaches it" "bind=0.0.0.0" "$(cat "$MARK" 2>/dev/null)"
+MAC_BIND_HOST=127.0.0.1
 # the same for the llama-server the gate checked (bead 7mks)
 printf '#!/bin/bash\necho "bin=${QWEN_GATED_LLAMA_BIN:-}" > "$MARK"\n' > "$tmp/fake-start-bin.sh"
 run_http_bin() { rm -f "$MARK" "$tmp/serving"; HF=0; HD=0; ensure_http 8081 embed-local "$tmp/fake-start-bin.sh" embed-mac.log HF HD "$1" > "$LG" 2>&1; }

@@ -17,11 +17,25 @@ mkdir -p "$LOGS/gpu"
 # The Mac keepalive hands over the GGUF path its RDR-016 gate checked. Read before .env is sourced, so .env cannot set it.
 GATED_GGUF="${QWEN_GATED_GGUF:-}"
 GATED_LLAMA_BIN="${QWEN_GATED_LLAMA_BIN:-}"
+# The address to bind (bead wwqt). The keepalive hands over its MAC_BIND_HOST; read before .env is sourced, so it wins over .env.
+ENV_BIND_HOST="${MAC_BIND_HOST:-}"
 
 if [ -f "$ROOT/.env" ]; then
   # shellcheck disable=SC1091
   set -a; . "$ROOT/.env"; set +a
 fi
+
+# Bind address (bead wwqt): 127.0.0.1 unless MAC_BIND_HOST says otherwise. The server takes any request with no authentication, and
+# every client is on this machine (config.json backends use http://localhost:<port>), so it listens on loopback by default.
+# MAC_BIND_HOST=0.0.0.0 opens it to the LAN. Only these three values stand, the same set as keepalive-mac.sh's mac_bind_check:
+# the health probes below use localhost, so a server bound to another address would read as dead. Anything else is refused.
+BIND_HOST="${ENV_BIND_HOST:-${MAC_BIND_HOST:-127.0.0.1}}"
+case "$BIND_HOST" in
+  127.0.0.1|localhost|0.0.0.0) ;;
+  *) echo "[!] MAC_BIND_HOST=$BIND_HOST is not 127.0.0.1, localhost or 0.0.0.0; refusing to start."
+     echo "    The health checks use localhost, so a server bound to any other address would look dead."
+     exit 1 ;;
+esac
 
 # llama-server: LLAMA_BIN if set; else LLAMA_DIR/build/bin/llama-server (a source build) if LLAMA_DIR is set; else the path the
 # keepalive gated (QWEN_GATED_LLAMA_BIN, which it asked provenance.py for, bounded); else, for a manual run, the manifested release
@@ -98,7 +112,7 @@ PIDFILE="$LOGS/llama-rerank.pid"
 if curl -sf --max-time 5 "http://localhost:$RERANK_PORT/health" >/dev/null 2>&1; then
   echo "[+] llama-server (rerank) already serving :$RERANK_PORT"
 else
-  echo "[*] Starting llama-server (rerank) on :$RERANK_PORT ..."
+  echo "[*] Starting llama-server (rerank) on $BIND_HOST:$RERANK_PORT ..."
   # --reranking implies --embedding + --pooling rank (llama.cpp flag
   # surface). Most cross-encoder GGUFs need this to expose /v1/rerank.
   "$LLAMA_BIN" \
@@ -107,7 +121,7 @@ else
     --reranking \
     -ngl 99 \
     -c 8192 \
-    --port "$RERANK_PORT" --host 0.0.0.0 \
+    --port "$RERANK_PORT" --host "$BIND_HOST" \
     > "$LOGS/gpu/llama-rerank.log" 2>&1 &
   echo $! > "$PIDFILE"
 

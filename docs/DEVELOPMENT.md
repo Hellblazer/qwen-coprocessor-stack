@@ -559,7 +559,10 @@ Rules for the Mac slots:
   backend in `config.json` uses `localhost`, so the default needs no config
   change. A server that is already running keeps its old bind until the
   keepalive next starts it (a reload of the LaunchAgent adopts it as it is).
-  `embed-local` and `rerank-local` bind as their start scripts say.
+  `embed-local` and `rerank-local` use the same variable: the keepalive passes
+  its checked value to `start-embed-server.sh` and `start-rerank-server.sh`.
+  Run by hand, each defaults to `127.0.0.1`, and a value other than the three
+  above makes it print a message and exit with status 1.
 - Once `coder-mac` is ready, the keepalive sends it a one-token completion
   every 300 seconds (`CODER_LIVE_EVERY`, 0 turns it off), with a 120 second
   bound (`CODER_LIVE_TIMEOUT`). Three failures in a row (`CODER_LIVE_FAILS_MAX`,
