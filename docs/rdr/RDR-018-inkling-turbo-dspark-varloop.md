@@ -188,7 +188,12 @@ logs, diffstats, `README.md`, `docs/varloop_report.md`, `src/models.rs`,
   harness): AIME 2025 26/30 at 76.2 tok/s against 24/30 for upstream `--fast`;
   LiveCodeBench mix 27/30 against 23/30 in 73.7 against 77.8 minutes; the
   `.ilora` adapters are rank-8, 17.13 MiB, attention and loop-controller only.
-  Leads only (RDR-006).
+  The 27/30 needs an adapter plus `ramp`, `fast_emit` and `sample_check`; the
+  varloop model with `ws5p`, DSpark and `loopcd` and no adapter scored 22/30 in
+  82.9 minutes, against 23/30 for the stock model; AIME 30/30 needs the
+  in-thinking Python tool. The varloop model uses its own bundled
+  `mtp.safetensors` as its drafter (report lines 72, 80-84, 108; T2
+  `018-research-7`). Leads only (RDR-006).
 - **Documented** (Eriskii README, M5 Pro): DSpark lossless up to 1.76x decode at
   128K; `--fast` 1.82x wall over 310 paired tasks.
 - **Verified (measured, RDR-017 P3)** Our anchors on the M4 Max with the served
@@ -226,16 +231,25 @@ logs, diffstats, `README.md`, `docs/varloop_report.md`, `src/models.rs`,
 - [ ] A2: DSpark is lossless on the M4 (upstream `check-spec` passes) and its
   decode beats `--slow` at some fixed K at 8K, 32K and 64K context —
   **Status**: Unverified — **Method**: Spike
-- [ ] A3: The drafter's state can be rebuilt or snapshotted so a prefix-cache
-  restore (rollback, swap, pin) leaves DSpark correct — **Status**: Unverified
-  — **Method**: Source Search, then Spike
+- [ ] A3: After a prefix-cache restore (rollback, swap, pin), one of two
+  drafter treatments keeps acceptance useful at an affordable cost: (a) the
+  drafter's context is snapshotted and parked with the target's, or (b) the
+  drafter's window restarts at the restore point. Outputs stay exact either way,
+  because the full model verifies every drafted token; the open questions are
+  bytes per parked context against the parked cap and the acceptance rate after
+  a restore. Rebuilding the drafter from the token list is not possible: its
+  context comes from the full model's hidden states, not from tokens (T2
+  `018-research-7`) — **Status**: Unverified — **Method**: Spike
 - [ ] A4: `TML-d24-varloop-research` converts to a GGUF phlegethon loads —
   **Status**: Partly verified. The license (Apache-2.0) and a pinnable commit
   (`422ff4f8`) are confirmed by source search; the conversion is unverified —
   **Method**: Spike (Phase 4 Step 1)
-- [ ] A5: The varloop model at Q4_K_M (about 16.3 GiB per the report) fits the
-  keepalive's memory floor beside vision-mac — **Status**: Unverified —
-  **Method**: Spike
+- [ ] A5: The varloop model fits in memory beside vision-mac with 5-pass state:
+  its GGUF (size unknown until conversion; djkz reports about 16.3 GiB), K/V,
+  conv state, snapshots and parked contexts at 1.5 times their 3-pass size
+  (72 layer slots against 48), and its 0.59 GiB drafter. The keepalive floor
+  `INKLING_MIN_FREE_GB` (27, derived at 3 passes, `keepalive-mac.sh:98`) is
+  rederived from the measurement — **Status**: Unverified — **Method**: Spike
 
 ## Proposed Solution
 
@@ -253,24 +267,55 @@ RDR-017 anchors.
 1. **Merge.** Merge `upstream/main` into a phlegethon branch, resolving the 14
    shared files with our side's semantics for anything `serve-openai`, the
    prefix cache, chunked weights or the M4 prefill fallback depend on. The
-   auto-download paths (`src/models.rs`) are compiled out or refuse at runtime
-   unless a model path is given; `serve-openai` requires `-m`.
+   auto-download paths (`src/models.rs`) are compiled out. The served binary
+   discovers no file implicitly: `serve-openai` refuses to start without `-m`
+   (today it falls back to a built-in LM Studio path, `src/main.rs:15`), takes
+   the drafter only from an explicit `--dspark PATH`, and with `--spec` and no
+   readable drafter it refuses to start, never falling back to plain decode.
+   The keepalive gate changes with it: `inkling_argv_ok`
+   (`keepalive-mac.sh:959`) accepts only `-m/--model`, `-c/--ctx`, `--effort`,
+   `--port` and `--host`, and `inkling_prov_ok` checks exactly two files
+   (`:761`), with the GGUF path and id fixed (`:102-103`). The slot must accept
+   each new flag, gate every file the command line names (drafter, varloop
+   GGUF) against the manifest, and take the GGUF id from the plist.
 2. **Lossless DSpark in serve-openai.** A `--spec` server flag (with `--dspark
    PATH`, `--spec-k N`) enables DSpark; off by default. The served config sets it
    per backend through the keepalive plist. K is fixed until an M4 cost curve is
-   fitted (Step 2.3). Prefix-cache rule: after any restore, the drafter is
-   re-seeded from the restored token list, or its context is included in the
-   snapshot, whichever A3's source search shows is exact.
-3. **Turbo presets as opt-in.** `--turbo MODE` on the server sets a ceiling;
-   a request may ask for a preset at or below it (an extension field in the
-   request body, ignored when absent). Default `lossless`. The reqlog records
-   the preset per request.
+   fitted (Step 2.3). Prefix-cache rule: after any restore, either the
+   drafter's context is restored from the snapshot, or its window restarts at
+   the restore point (upstream already restarts it on a gap or rewind,
+   `dspark.rs:1009`); A3's spike picks one. `EngineContext` (prefill, snapshot,
+   restore, truncate, `first_token`, KV export and exchange) has no drafter and
+   no multi-token commit; with `--spec` a step commits a burst of accepted
+   tokens, and streaming, `max_tokens` and `cache.finish` must see only
+   committed tokens.
+3. **Turbo presets as opt-in.** Two server flags, named apart from upstream's
+   `--turbo` (which there implies `--spec` and its own mode list):
+   `--preset-ceiling NAME` caps what any request may get, and
+   `--preset-default NAME` (at or below the ceiling) is what a request with no
+   preset field gets. Both default to `lossless`, so a server started without
+   them behaves exactly as today. A request may ask for a preset at or below the
+   ceiling in an extension object; `serve-openai`'s parser ignores keys it does
+   not read (`request.rs:9`), so the object is additive. Agent clients that
+   cannot add body fields (the qwen-code SDK has no request-header channel, and
+   body-field forwarding is inferred, not read) reach a preset through a separate backend whose
+   server sets `--preset-default`. Preset names follow upstream's where they
+   exist (`lossless`, `ws3p`, `ws2p`) and add `l17coda`, `dyn_think`, `ws5p`
+   and `loopcd`. `reasoning_effort` keeps its present meaning and is
+   independent of the preset. The reqlog records the preset per request.
 4. **Variable-loop model.** Port `load_with_passes(1..=5)`, per-pass KV and conv
    state, `mirror_pass_kv_cs_range`, `ramp` and `fast_emit` into the engine and
-   the `serve-openai` decode loop. Pass count is part of the prefix-cache key: a
-   checkpoint carries every allocated pass's state, and a restore restores all
-   of them. The varloop model is a separate manifest entry and a separate
-   keepalive configuration of the same slot (one phlegethon engine at a time).
+   the `serve-openai` decode loop. A checkpoint carries every allocated pass's
+   state. After a ramp, a later pass's rows at earlier positions are copies of
+   pass 3's rows (`mirror_pass_kv_cs_range`, djkz `engine.rs:4681`), so the
+   context's state is no longer a function of its tokens alone. Rule: no
+   checkpoint is taken and no context is parked after a ramp; a later request
+   reuses the context only up to the last checkpoint taken before the ramp. At
+   5 passes the engine allocates 72 layer slots against 48 at 3 (djkz
+   `engine.rs:726-727`), so K/V, conv state, snapshots and parked contexts are
+   1.5 times larger (A5). The varloop model is a separate manifest entry and a
+   separate keepalive configuration of the same slot (one phlegethon engine at
+   a time).
 5. **`dyn_think`** joins the presets as a lossy option.
 6. **Server-side tools (Gap 6).** `python_exec` in thinking and `sample_check`
    are off unless the server starts with `--allow-server-tools`. Code runs under
@@ -286,7 +331,8 @@ RDR-017 anchors.
 ```text
 // Illustrative request extension (Assumed; fixed during Phase 2)
 { "model": "inkling", "messages": [...],
-  "phlegethon": { "preset": "lossless" | "ws3p" | "ws3p+l17coda" | "dyn_think",
+  "phlegethon": { "preset": "lossless" | "ws3p" | "ws3p+l17coda" | "dyn_think"
+                            | "ws5p" | "ws5p+loopcd",
                   "ramp": "3:4:1536" } }
 ```
 
@@ -295,9 +341,9 @@ RDR-017 anchors.
 | Proposed Component | Existing Module | Decision |
 | --- | --- | --- |
 | Speculative decode in the server | phlegethon `src/openai/engine_api.rs`, `server.rs` | Extend: add a DSpark-backed decode path behind `--spec` |
-| Prefix cache with drafter state | `src/openai/prefix.rs`, `parked.rs` | Extend: snapshots and restores carry drafter and per-pass state |
+| Prefix cache with drafter state | `src/openai/prefix.rs`, `parked.rs` | Extend: snapshots carry the drafter's context or the drafter restarts on restore (A3) |
 | Asset acquisition | `scripts/ops/provenance/provenance.py` | Reuse: `fetch` for origin assets, `register` for self-built GGUF |
-| Slot lifecycle | `scripts/ops/keepalive-mac.sh` inkling-mac slot | Extend: plist keys for `--spec`, `--turbo`, the varloop manifest id |
+| Slot lifecycle and gate | `scripts/ops/keepalive-mac.sh` inkling-mac slot (`inkling_argv_ok`, `inkling_prov_ok`) | Extend: plist keys for each new flag, an argv whitelist that accepts them, a gate over every file the command line names, a GGUF id from the plist |
 | Request log | `src/openai/reqlog.rs` | Extend: preset, K, acceptance rate, passes used |
 | Battery and SWE-bench harness | `extensions/qwen-toolkit/battery`, `scripts/coding-eval` | Reuse unchanged |
 
@@ -364,9 +410,10 @@ fallback and the provenance-only model path; upstream's server defaults to lossy
 - **Risk**: Sandboxed code escapes or exhausts the host.
   **Mitigation**: off by default, `sandbox-exec` deny-by-default profile, a
   security review before Phase 5 activates.
-- **Risk**: Memory with the varloop model plus vision-mac.
-  **Mitigation**: A5 measured; the keepalive's floor (`INKLING_MIN_FREE_GB`) is
-  set from the measurement.
+- **Risk**: Memory with the varloop model plus vision-mac, at 5-pass state.
+  **Mitigation**: A5 measured at 5 passes with the drafter loaded; the
+  keepalive's floor (`INKLING_MIN_FREE_GB`, derived at 3 passes) is rederived
+  from the measurement.
 
 ### Failure Modes
 
@@ -374,14 +421,16 @@ fallback and the provenance-only model path; upstream's server defaults to lossy
   rate in the reqlog; outputs stay correct because verification is exact, only
   speed drops.
 - A preset is requested above the server ceiling: the request is refused with a
-  400 naming the ceiling, never silently downgraded or upgraded.
+  400 naming the ceiling, never silently downgraded or upgraded. A request with
+  no preset field gets the server's `--preset-default`, `lossless` unless the
+  plist sets it.
 - The varloop GGUF fails the gate: the keepalive logs `REFUSING`, as today.
 
 ## Implementation Plan
 
 ### Prerequisites
 
-- [ ] A1-A5 verified in the phase that needs them
+- [ ] A2 verified in Phase 0 before Phase 1 starts
 - [ ] Sam's go for each plist change and keepalive reload
 - [ ] Sam's decision on adapters (Phase 6)
 - [ ] Sam adds `thinkingmachines` to the `origin` tier of `allowlist.json`
@@ -390,32 +439,52 @@ fallback and the provenance-only model path; upstream's server defaults to lossy
 ### Minimum Viable Validation
 
 `serve-openai` with `--spec` serves the stock model on the M4 Max through the
-supervisor, passes the battery 9/9, and decodes faster than the same build
-without `--spec` at 32K context, with exact greedy parity between the two.
+supervisor (Phase 2 Step 5), passes the battery 9/9, and decodes faster than
+the same build without `--spec` at 32K context, with exact greedy parity
+between the two (Phase 2 Steps 3 and 4).
+
+### Phase 0: Spike DSpark on an unmodified upstream build
+
+#### Step 1: Fetch `mtp.safetensors` from `thinkingmachines/Inkling-2-Mini` at a pinned commit through `provenance.py`
+
+#### Step 2: Build upstream at a pinned commit on a scratch path; run `check-spec` and a decode sweep on the M4 at fixed K = 1..7 and 8K/32K/64K against `--slow`
+
+Nothing serves from this build. If DSpark does not beat `--slow` at any K (A2
+fails), stop and record why; Phase 1 does not start. Compare with mr7l's
+numbers if they exist.
 
 ### Phase 1: Merge upstream v0.2.x into phlegethon
 
-#### Step 1: Merge on a branch and resolve the 14 shared files
-#### Step 2: Remove network fetches from the served path
+#### Step 1: Merge a pinned upstream commit on a branch and resolve the 14 shared files
+#### Step 2: No implicit file discovery and no silent degrade in the served path: no downloads, `-m` required, drafter only from `--dspark`, refuse when `--spec` has no drafter (Technical Design 1)
 #### Step 3: Parity gate against the served build; run upstream `check-spec`, `check-verify`
 
 ### Phase 2: Lossless DSpark in serve-openai
 
-#### Step 1: Manifest `mtp.safetensors` from `thinkingmachines/Inkling-2-Mini` at a pinned commit (after the allowlist change)
-#### Step 2: `--spec`, `--dspark`, `--spec-k` in serve-openai; drafter through prefix-cache restores (A3)
+#### Step 1: Manifest the Phase 0 drafter
+#### Step 2: `--spec`, `--dspark`, `--spec-k` in serve-openai; multi-token commit in the decode loop; drafter through prefix-cache restores (A3, Technical Design 2)
 #### Step 3: M4 decode sweep at fixed K = 1..7 and 8K/32K/64K; fit an M4 cost curve if adaptive K helps
 #### Step 4: Battery and SWE-bench gold-clean 25 with `--spec` against the RDR-017 anchors
+#### Step 5: Activate: keepalive argv whitelist and file gate (Technical Design 1), runtime entry, install copy, Full Disk Access grant, `expected_build`, plist keys; reload on Sam's go
 
 ### Phase 3: Turbo presets as opt-in
 
-#### Step 1: `--turbo` ceiling and the request field; reqlog fields
+#### Step 1: Preset ceiling, backend default preset and the request field (Technical Design 3); reqlog fields
 #### Step 2: Measure each preset in the battery and SWE-bench gold-clean 25
+#### Step 3: Activate as in Phase 2 Step 5
 
 ### Phase 4: Variable-loop model
 
-#### Step 1: Acquire and convert `TML-d24-varloop-research` (A4); manifest it
-#### Step 2: Per-pass state, `mirror_pass_kv_cs_range`, `ramp`, `fast_emit`, `dyn_think` in the engine and serve-openai; prefix cache carries every pass
-#### Step 3: Memory (A5) and the same measurements as Phase 2 Step 4
+Phase 4 does not ship on its own. djkz's own table (Research Findings) shows
+the varloop model with `ws5p`, DSpark and `loopcd` at 22/30 on their coding
+mix against 23/30 for the stock model, and the 27/30 result needs an adapter
+plus `ramp`, `fast_emit` and `sample_check` (Phases 5 and 6). Phase 4 is
+measured against the stock model at the same preset, and activated only
+together with whichever of Phases 5 and 6 its measurement needs.
+
+#### Step 1: Acquire and convert `TML-d24-varloop-research` (A4); manifest it and its own `mtp.safetensors`
+#### Step 2: Per-pass state, `mirror_pass_kv_cs_range`, `ramp`, `fast_emit`, `dyn_think`, `ws5p`, `loopcd` in the engine and serve-openai; ramped contexts follow the cache rule in Technical Design 4
+#### Step 3: Memory at 5 passes (A5), the keepalive floor rederived, and the same measurements as Phase 2 Step 4
 
 ### Phase 5: Server-side tools in thinking (sandboxed)
 
@@ -428,6 +497,9 @@ without `--spec` at 32K context, with exact greedy parity between the two.
 #### Step 2: Sam's decision: train our own (rented CUDA) or a pinned third-party tier
 
 ### Phase 7: Operational activation
+
+Each feature is activated in its own phase (Phase 2 Step 5, Phase 3 Step 3),
+by the same recipe:
 
 #### Activation Step 1: New runtime entry, install copy, Full Disk Access grant, `expected_build`, plist keys
 #### Activation Step 2: Keepalive reload on Sam's go; supervisor shakeout
@@ -450,9 +522,13 @@ The trainer's PyTorch/CUDA stack is not a serving dependency.
 - **Scenario**: `--spec` on, temperature 0 — **Verify**: tokens identical to `--spec` off
 - **Scenario**: rollback, swap and pin restores with `--spec` — **Verify**: identical tokens to a cold run of the same prompt; acceptance rate recovers
 - **Scenario**: request asks for a preset above the ceiling — **Verify**: 400 naming the ceiling
-- **Scenario**: ramp 3 to 4 passes mid-thinking, then a prefix restore — **Verify**: all pass states restored; tokens match a cold run
+- **Scenario**: request with no preset field, server without `--preset-default` — **Verify**: served `lossless`; reqlog says so
+- **Scenario**: ramp 3 to 4 passes mid-thinking, then a follow-up request — **Verify**: no checkpoint or park after the ramp; the follow-up reuses only up to the last pre-ramp checkpoint
+- **Scenario**: checkpoint and restore at 5 passes before any ramp — **Verify**: all pass states restored; tokens match a cold run
 - **Scenario**: `python_exec` tries network, writes outside temp, loops forever — **Verify**: each denied or killed, logged, generation continues
 - **Scenario**: served binary started without `-m` — **Verify**: refuses; no network request
+- **Scenario**: `--spec` with the drafter path missing or unreadable — **Verify**: refuses to start; no plain-decode fallback
+- **Scenario**: keepalive slot with the new flags and an unmanifested drafter — **Verify**: `REFUSING`, naming the drafter
 
 ## Validation
 
@@ -499,7 +575,8 @@ Assumptions).
 
 ### Scope Verification
 
-The Minimum Viable Validation is Phase 2 Step 4 and is in scope.
+The Minimum Viable Validation is Phase 2 Steps 3 to 5 and is in scope; Phase 0
+decides beforehand whether Phase 1 starts.
 
 ### Cross-Cutting Concerns
 
@@ -514,10 +591,14 @@ The Minimum Viable Validation is Phase 2 Step 4 and is in scope.
 
 ### Proportionality
 
-The RDR is large because it covers seven gaps across two upstream lines. Its
-phases are independent after Phase 1: Phase 2 alone is the Minimum Viable
-Validation and delivers lossless DSpark; Phases 3 to 6 each ship or stop on
-their own measurement or decision. The two highest-risk parts are held behind
+The RDR is large because it covers seven gaps across two upstream lines. Phase
+0 is a spike on an unmodified upstream build that decides whether the merge
+(Phase 1) is worth doing. Phase 2 is the Minimum Viable Validation and delivers
+lossless DSpark on its own, with its own activation step; Phase 3 ships or stops
+on its own measurement. Phases 4 to 6 are not independent: by djkz's own
+results the varloop model gains only with an adapter and the in-thinking tools,
+so Phase 4 is activated only together with what its measurement needs from
+Phases 5 and 6. The two highest-risk parts are held behind
 explicit gates rather than designed in depth here: server-side code execution
 (Phase 5) behind a security review, and adapters (Phase 6) behind Sam's
 decision on training spend or a provenance tier. If Phase 2's measurement shows
