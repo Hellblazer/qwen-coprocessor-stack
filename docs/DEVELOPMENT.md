@@ -550,8 +550,8 @@ Rules for the Mac slots:
   model a request names. The keepalive sets `HF_HUB_OFFLINE=1`, so a name that is
   not cached returns 404. It does not download anything. The server serves a
   pinned snapshot path, and it has no authentication.
-- The three MLX servers (`vision-mac`, `reason-mac`, `coder-mac`) listen on
-  `127.0.0.1`. Set `MAC_BIND_HOST=0.0.0.0` in the plist to reach them from
+- The Mac servers (`vision-mac`, `reason-mac`, `coder-mac`, `embed-local`,
+  `rerank-local`) listen on `127.0.0.1`. Set `MAC_BIND_HOST=0.0.0.0` in the plist to reach them from
   another machine. Only `127.0.0.1`, `localhost` and `0.0.0.0` are accepted:
   the keepalive probes `localhost`, so a server bound to another address would
   read as dead and be restarted in a loop. Any other value logs one
@@ -559,10 +559,10 @@ Rules for the Mac slots:
   backend in `config.json` uses `localhost`, so the default needs no config
   change. A server that is already running keeps its old bind until the
   keepalive next starts it (a reload of the LaunchAgent adopts it as it is).
-  `embed-local` and `rerank-local` use the same variable: the keepalive passes
-  its checked value to `start-embed-server.sh` and `start-rerank-server.sh`.
-  Run by hand, each defaults to `127.0.0.1`, and a value other than the three
-  above makes it print a message and exit with status 1.
+  The keepalive passes its checked value to `start-embed-server.sh` and
+  `start-rerank-server.sh`. Run by hand, each defaults to `127.0.0.1`, and a
+  value other than the three above makes it print a message and exit with
+  status 1.
 - Once `coder-mac` is ready, the keepalive sends it a one-token completion
   every 300 seconds (`CODER_LIVE_EVERY`, 0 turns it off), with a 120 second
   bound (`CODER_LIVE_TIMEOUT`). Three failures in a row (`CODER_LIVE_FAILS_MAX`,
