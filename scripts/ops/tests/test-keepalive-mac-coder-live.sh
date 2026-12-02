@@ -99,6 +99,9 @@ up() { return 0; }   # /v1/models answers, as it does with a dead generation thr
 CPU_A=100; CPU_B=100
 coder_cpu_s() { local n; n=$(cat "$tmp/cpu.n" 2>/dev/null || echo 0); echo $((n+1)) > "$tmp/cpu.n"; if [ $((n % 2)) -eq 0 ]; then echo "$CPU_A"; else echo "$CPU_B"; fi; }
 tick() { rm -f "$tmp/cpu.n"; coder_up; }
+# the cadence was armed at some second between t0 (before the tick) and t1 (after it): the probe itself
+# takes up to CODER_LIVE_TIMEOUT, so compare against the bracket, not against SECONDS now
+cadence_ok() { [ "$CODER_LIVE_NEXT" -ge $((t0 + $1)) ] && [ "$CODER_LIVE_NEXT" -le $((t1 + $1)) ] && echo 1 || echo 0; }
 reset() {
   : > "$LOGF"; : > "$tmp/count"; : > "$tmp/bodies"; NOTIFIES=0; echo ok > "$tmp/ctl"
   CODER_API_URL=$LIVE_URL; CODER_LIVE_EVERY=300; CODER_LIVE_TIMEOUT=1; CODER_LIVE_FAILS_MAX=3; CODER_LIVE_BUSY_CPU_S=5
@@ -107,18 +110,18 @@ reset() {
 }
 
 # readiness: the first success after a spawn needs a completion, and arms the cadence
-reset; CODER_READY=0; tick; rc=$?
+reset; CODER_READY=0; t0=$SECONDS; tick; rc=$?; t1=$SECONDS
 expect "readiness: a completion answers, coder_up is up" "0/1/1" "$rc/$CODER_READY/$(requests)"
 expect "readiness: the spawn backoff is cleared" "0/0" "$CODER_STARTS/$CODER_NEXT_START"
-expect "readiness: the first liveness probe is a cadence away" 1 "$([ "$CODER_LIVE_NEXT" -ge $((SECONDS + 299)) ] && echo 1 || echo 0)"
+expect "readiness: the first liveness probe is a cadence away" 1 "$(cadence_ok 300)"
 has "the probe sends model default_model" '"model":"default_model"' "$tmp/bodies"
 has "the probe asks for one token" '"max_tokens":1' "$tmp/bodies"
 reset; CODER_READY=0; CODER_API_URL=$DEAD_URL; tick; expect "readiness: no answer, coder_up is down" "1/0/0" "$?/$CODER_READY/$(requests)"
 
 # once ready: not due = no request; due = one request
 reset; CODER_LIVE_NEXT=$((SECONDS + 100)); tick; expect "ready, probe not due: up, and no completion sent" "0/0" "$?/$(requests)"
-reset; tick; expect "ready, probe due: up, one completion sent" "0/1" "$?/$(requests)"
-expect "the next probe is a cadence away" 1 "$([ "$CODER_LIVE_NEXT" -ge $((SECONDS + 299)) ] && echo 1 || echo 0)"
+reset; t0=$SECONDS; tick; rc=$?; t1=$SECONDS; expect "ready, probe due: up, one completion sent" "0/1" "$rc/$(requests)"
+expect "the next probe is a cadence away" 1 "$(cadence_ok 300)"
 tick; expect "and not due again at once" "0/1" "$?/$(requests)"
 hasnt "a healthy probe logs nothing" "liveness" "$LOGF"
 
@@ -185,7 +188,7 @@ expect "a timeout with no CPU reading is counted" 1 "$CODER_LIVE_FAILS"
 reset; echo hang > "$tmp/ctl"; CODER_LIVE_EVERY=0; CODER_LIVE_NEXT=0; tick; expect "CODER_LIVE_EVERY=0 turns the probe off" "0/0" "$?/$(requests)"
 reset; echo hang > "$tmp/ctl"; CODER_LIVE_FAILS_MAX=1; for _ in 1 2; do CODER_LIVE_NEXT=0; tick; done
 expect "a threshold below 3 is raised to 3 (two failures do not declare it dead)" "2/1" "$CODER_LIVE_FAILS/$CODER_READY"
-reset; echo hang > "$tmp/ctl"; CODER_LIVE_EVERY=abc; CODER_LIVE_NEXT=0; tick; expect "a non-number cadence falls back to 300 s" 1 "$([ "$CODER_LIVE_NEXT" -ge $((SECONDS + 299)) ] && echo 1 || echo 0)"
+reset; echo hang > "$tmp/ctl"; CODER_LIVE_EVERY=abc; CODER_LIVE_NEXT=0; t0=$SECONDS; tick; t1=$SECONDS; expect "a non-number cadence falls back to 300 s" 1 "$(cadence_ok 300)"
 reset; CODER_LIVE_TIMEOUT=2; echo hang > "$tmp/ctl"; CODER_LIVE_NEXT=0; t0=$SECONDS; tick; el=$((SECONDS - t0))
 expect "the probe is bounded by CODER_LIVE_TIMEOUT (2 s here), not by the stub's 60 s hang" 1 "$([ "$el" -ge 2 ] && [ "$el" -lt 30 ] && echo 1 || echo 0)"
 
