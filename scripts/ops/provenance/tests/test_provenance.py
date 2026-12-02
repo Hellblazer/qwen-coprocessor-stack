@@ -54,6 +54,17 @@ TRICKLE_BYTE_S = 0.05
 TRICKLE_LEN = int(BLOCK_S / TRICKLE_BYTE_S)  # bytes whose trickle alone lasts BLOCK_S
 
 
+def fake_safetensors(payload: bytes = b"") -> bytes:
+    """A minimal valid safetensors file: little-endian u64 header length, a JSON object header, then payload."""
+    header = json.dumps({"__metadata__": {"fake": "1"}}).encode()
+    return len(header).to_bytes(8, "little") + header + payload
+
+
+def fake_gguf(payload: bytes = b"") -> bytes:
+    """Bytes that open with the GGUF magic."""
+    return b"GGUF" + payload
+
+
 def cut_off_limit(deadline_s: float) -> float:
     """The longest a call may take and still count as cut off by `deadline_s`."""
     return deadline_s + BLOCK_S / 3
@@ -219,7 +230,7 @@ class ProvenanceTestCase(unittest.TestCase):
         # -- repo-basic: clean origin repo, text + LFS weight file --------
         cls.basic_sha = sha1_commit("repo-basic")
         cls.basic_config = b'{"model_type": "fake"}'
-        cls.basic_weights = b"FAKE-SAFETENSORS-BYTES-" * 2048
+        cls.basic_weights = fake_safetensors(b"FAKE-SAFETENSORS-BYTES-" * 2048)
         register_hf_repo(
             s,
             "Qwen/repo-basic",
@@ -267,7 +278,7 @@ class ProvenanceTestCase(unittest.TestCase):
 
         # -- repo-security-unsafe: scan flags the weight file ---------------
         cls.unsafe_sha = sha1_commit("repo-security-unsafe")
-        unsafe_weights = b"UNSAFE-WEIGHTS-" * 100
+        unsafe_weights = fake_safetensors(b"UNSAFE-WEIGHTS-" * 100)
         unsafe_sec = {
             "status": "unsafe",
             "avScan": {"status": "unsafe"},
@@ -285,7 +296,7 @@ class ProvenanceTestCase(unittest.TestCase):
 
         # -- repo-security-unscanned: not blocking --------------------------
         cls.unscanned_sha = sha1_commit("repo-security-unscanned")
-        unscanned_weights = b"UNSCANNED-WEIGHTS-" * 100
+        unscanned_weights = fake_safetensors(b"UNSCANNED-WEIGHTS-" * 100)
         unscanned_sec = {
             "status": "unscanned",
             "avScan": {"status": "unscanned"},
@@ -303,7 +314,7 @@ class ProvenanceTestCase(unittest.TestCase):
 
         # -- repo-lfs-mismatch: metadata sha256 does not match served bytes -
         cls.lfsmismatch_sha = sha1_commit("repo-lfs-mismatch")
-        real_weights = b"REAL-WEIGHTS-" * 100
+        real_weights = fake_safetensors(b"REAL-WEIGHTS-" * 100)
         bad_sibling = sibling_weight("model.safetensors", real_weights)
         bad_sibling["lfs"]["sha256"] = "0" * 64  # deliberately wrong
         register_hf_repo(
@@ -659,7 +670,7 @@ class AllowlistTests(ProvenanceTestCase):
 
     def test_gguf_file_reused_from_disk_without_gguf_magic_refused(self) -> None:
         # A file already at the destination whose hash matches upstream is reused without downloading;
-        # the magic check must still run on it (e.g. left behind by an interrupted read-back).
+        # the magic check must still run on it. It is refused but left in place: fetch did not write it.
         manifest_path = self.make_manifest_path()
         dest = self.make_dest_dir()
         placed = Path(dest) / "model.Q8_0.gguf_file"
@@ -667,7 +678,7 @@ class AllowlistTests(ProvenanceTestCase):
         placed.write_bytes(b"PK\x03\x04-not-a-gguf-" * 20)
         self.assertNotEqual(self._fetch_packager("unsloth/repo-notgguf-GGUF", manifest_path, dest), 0)
         self.assertEqual(prov.load_manifest(manifest_path)["artifacts"], [])
-        self.assertFalse(placed.exists())
+        self.assertTrue(placed.exists())
 
     def test_classify_gguf_file_is_weight(self) -> None:
         self.assertEqual(prov.classify_extension("Mainline_Support/Inkling-2-Mini-UD-Q8_K_XL.GGUF_FILE"), "weight")
@@ -725,7 +736,7 @@ class RevisionResolutionTests(ProvenanceTestCase):
         # sha differs and whose only weight file has different bytes. fetch
         # --revision oldtag must pin the OLD sha and download the OLD bytes.
         old_sha = "e" * 40
-        old_weights = b"OLD-WEIGHTS-" + self.basic_weights
+        old_weights = self.basic_weights + b"OLD-WEIGHTS"
         old_sib = [
             {"rfilename": "model.safetensors", "blobId": "x" * 40, "size": len(old_weights),
              "lfs": {"sha256": hashlib.sha256(old_weights).hexdigest(), "size": len(old_weights)}},
@@ -969,7 +980,7 @@ class SecurityScanTests(ProvenanceTestCase):
 
     def test_virustotal_malicious_blocks(self) -> None:
         sha = sha1_commit("repo-security-virustotal")
-        content = b"VT-FLAGGED-WEIGHTS-" * 100
+        content = fake_safetensors(b"VT-FLAGGED-WEIGHTS-" * 100)
         sec = {
             "status": "queued",
             "avScan": {"status": "safe"},
@@ -1004,7 +1015,7 @@ class SecurityScanTests(ProvenanceTestCase):
 
     def test_jfrog_unsafe_blocks(self) -> None:
         sha = sha1_commit("repo-security-jfrog")
-        content = b"JFROG-FLAGGED-WEIGHTS-" * 100
+        content = fake_safetensors(b"JFROG-FLAGGED-WEIGHTS-" * 100)
         sec = {
             "status": "queued",
             "avScan": {"status": "safe"},
@@ -1454,6 +1465,302 @@ class DownloadResumeTests(ProvenanceTestCase):
         self.assertEqual(prov._expected_total(_Resp(), 5), 10)
 
 
+def _st_bytes(header: bytes, n: int | None = None, tail: bytes = b"") -> bytes:
+    """A safetensors-shaped file with an explicit header and, optionally, a length field that disagrees with it."""
+    return (len(header) if n is None else n).to_bytes(8, "little") + header + tail
+
+
+# (label, file name, bytes) -- every one must be refused on each path.
+BAD_WEIGHT_CONTENT = [
+    ("gguf: wrong magic", "m.gguf", b"PK\x03\x04" + b"x" * 200),
+    ("gguf: shorter than the magic", "m.gguf", b"GG"),
+    ("mmproj: wrong magic", "mmproj-F16.mmproj", b"\x00" * 200),
+    ("mmproj: shorter than the magic", "mmproj-F16.mmproj", b"G"),
+    ("safetensors: header length 0", "m.safetensors", _st_bytes(b"", tail=b"{}" + b"p" * 200)),
+    ("safetensors: header length past the end of the file", "m.safetensors", _st_bytes(b"{}", n=10**6, tail=b"p" * 50)),
+    ("safetensors: header length over the cap", "m.safetensors", _st_bytes(b"{}", n=prov.SAFETENSORS_MAX_HEADER + 1)),
+    ("safetensors: header not starting with {", "m.safetensors", _st_bytes(b'["a"]', tail=b"p" * 50)),
+    ("safetensors: header starts with { but is not JSON", "m.safetensors", _st_bytes(b'{"a": ', tail=b"p" * 50)),
+    ("safetensors: UTF-16 header with BOM", "m.safetensors", _st_bytes(b"\xff\xfe" + '{"a": 1}'.encode("utf-16-le"), tail=b"p" * 50)),
+    ("safetensors: UTF-16 header starting with {", "m.safetensors", _st_bytes('{"a": 1}'.encode("utf-16-le"), tail=b"p" * 50)),
+    ("safetensors: shorter than 8 bytes", "m.safetensors", b"\x02\x00\x00"),
+    ("safetensors: 8 bytes, no header", "m.safetensors", (5).to_bytes(8, "little")),
+]
+
+GOOD_WEIGHT_CONTENT = [
+    ("gguf", "m.gguf", fake_gguf(b"x" * 200)),
+    ("mmproj", "mmproj-F16.mmproj", fake_gguf(b"y" * 200)),
+    ("safetensors", "m.safetensors", fake_safetensors(b"p" * 200)),
+]
+
+
+class WeightContentCheckTests(ProvenanceTestCase):
+    """`fetch` keeps a .gguf/.mmproj/.safetensors only if its bytes have the format the suffix names, on a fresh
+    download, a resumed `.part` and a file already on disk. A refusal deletes the file and writes no manifest."""
+
+    _n = 0
+
+    def _serve(self, name: str, data: bytes) -> tuple[str, str]:
+        type(self)._n += 1
+        repo = f"Qwen/content-check-{type(self)._n}"
+        sha = sha1_commit(repo)
+        register_hf_repo(self.server, repo, sha, [sibling_weight(name, data)], [tree_entry(name, data)], {name: data})
+        return repo, sha
+
+    def _fetch(self, repo: str, dest: str, manifest_path: str) -> int:
+        return self.run_main(
+            ["fetch", repo, "--manifest", manifest_path, "--dest", dest, "--hf-base", self.server.base_url]
+        )
+
+    def _assert_refused(self, rc: int, dest: str, manifest_path: str, name: str) -> None:
+        self.assertEqual(rc, 1)
+        self.assertEqual(prov.load_manifest(manifest_path)["artifacts"], [])
+        self.assertFalse((Path(dest) / name).exists())
+        self.assertFalse((Path(dest) / (name + ".part")).exists())
+
+    def _assert_kept(self, rc: int, dest: str, manifest_path: str, name: str, data: bytes) -> None:
+        self.assertEqual(rc, 0)
+        self.assertEqual((Path(dest) / name).read_bytes(), data)
+        entry = prov.load_manifest(manifest_path)["artifacts"][0]
+        self.assertEqual([f["path"] for f in entry["files"]], [name])
+
+    # -- fresh download ------------------------------------------------
+
+    def test_fresh_good_files_pass(self) -> None:
+        for label, name, data in GOOD_WEIGHT_CONTENT:
+            with self.subTest(label):
+                repo, _ = self._serve(name, data)
+                dest, manifest_path = self.make_dest_dir(), self.make_manifest_path()
+                self._assert_kept(self._fetch(repo, dest, manifest_path), dest, manifest_path, name, data)
+
+    def test_fresh_bad_files_are_refused(self) -> None:
+        for label, name, data in BAD_WEIGHT_CONTENT:
+            with self.subTest(label):
+                repo, _ = self._serve(name, data)
+                dest, manifest_path = self.make_dest_dir(), self.make_manifest_path()
+                self._assert_refused(self._fetch(repo, dest, manifest_path), dest, manifest_path, name)
+
+    def test_refusal_names_the_file_and_the_problem(self) -> None:
+        repo, _ = self._serve("m.safetensors", _st_bytes(b'["a"]', tail=b"p" * 50))
+        dest, manifest_path = self.make_dest_dir(), self.make_manifest_path()
+        with self.assertLogs(level="ERROR") as logs, contextlib.redirect_stderr(io.StringIO()) as err:
+            self._fetch(repo, dest, manifest_path)
+        text = "\n".join(logs.output) + err.getvalue()
+        self.assertIn("m.safetensors", text)
+        self.assertIn("not '{'", text)
+
+    # -- file already on disk, hash matches upstream ----------------------
+
+    def test_reused_good_files_pass(self) -> None:
+        for label, name, data in GOOD_WEIGHT_CONTENT:
+            with self.subTest(label):
+                repo, _ = self._serve(name, data)
+                dest, manifest_path = self.make_dest_dir(), self.make_manifest_path()
+                Path(dest).mkdir(parents=True)
+                (Path(dest) / name).write_bytes(data)
+                self._assert_kept(self._fetch(repo, dest, manifest_path), dest, manifest_path, name, data)
+
+    def test_reused_bad_files_are_refused_and_left_in_place(self) -> None:
+        # The file was not written by fetch (it may be the model being served), so a refusal keeps it.
+        for label, name, data in BAD_WEIGHT_CONTENT:
+            with self.subTest(label):
+                repo, _ = self._serve(name, data)
+                dest, manifest_path = self.make_dest_dir(), self.make_manifest_path()
+                Path(dest).mkdir(parents=True)
+                (Path(dest) / name).write_bytes(data)
+                self.assertEqual(self._fetch(repo, dest, manifest_path), 1)
+                self.assertEqual(prov.load_manifest(manifest_path)["artifacts"], [])
+                self.assertEqual((Path(dest) / name).read_bytes(), data)
+
+    def test_reused_refusal_says_the_file_was_left_in_place(self) -> None:
+        name, data = "m.gguf", b"PK\x03\x04" + b"x" * 200
+        repo, _ = self._serve(name, data)
+        dest, manifest_path = self.make_dest_dir(), self.make_manifest_path()
+        Path(dest).mkdir(parents=True)
+        (Path(dest) / name).write_bytes(data)
+        with self.assertLogs(level="ERROR") as logs, contextlib.redirect_stderr(io.StringIO()) as err:
+            self._fetch(repo, dest, manifest_path)
+        self.assertIn("left it in place", "\n".join(logs.output) + err.getvalue())
+
+    # -- resumed .part ---------------------------------------------------
+
+    def _serve_ranged(self, name: str, data: bytes) -> tuple[str, list]:
+        repo, sha = self._serve(name, data)
+        route = f"/{repo}/resolve/{sha}/{name}"
+        seen: list = []
+        self.server.header_routes[route] = _range_route(data, seen)
+        self.addCleanup(self.server.header_routes.pop, route, None)
+        return repo, seen
+
+    def test_resumed_good_files_pass(self) -> None:
+        for label, name, data in GOOD_WEIGHT_CONTENT:
+            with self.subTest(label):
+                repo, seen = self._serve_ranged(name, data)
+                dest, manifest_path = self.make_dest_dir(), self.make_manifest_path()
+                Path(dest).mkdir(parents=True)
+                (Path(dest) / (name + ".part")).write_bytes(data[:12])
+                self._assert_kept(self._fetch(repo, dest, manifest_path), dest, manifest_path, name, data)
+                self.assertEqual(seen, ["bytes=12-"])
+
+    def test_resumed_bad_files_are_refused(self) -> None:
+        for label, name, data in BAD_WEIGHT_CONTENT:
+            with self.subTest(label):
+                repo, _ = self._serve_ranged(name, data)
+                dest, manifest_path = self.make_dest_dir(), self.make_manifest_path()
+                Path(dest).mkdir(parents=True)
+                (Path(dest) / (name + ".part")).write_bytes(data[:12])
+                self._assert_refused(self._fetch(repo, dest, manifest_path), dest, manifest_path, name)
+
+    # -- early peek at the .part ------------------------------------------
+
+    def test_wrong_format_part_is_refused_before_any_request(self) -> None:
+        name, data = "m.gguf", fake_gguf(b"x" * 500)
+        repo, seen = self._serve_ranged(name, data)
+        dest, manifest_path = self.make_dest_dir(), self.make_manifest_path()
+        Path(dest).mkdir(parents=True)
+        (Path(dest) / (name + ".part")).write_bytes(b"PK\x03\x04" + b"x" * 40)
+        self._assert_refused(self._fetch(repo, dest, manifest_path), dest, manifest_path, name)
+        self.assertEqual(seen, [])
+
+    def test_wrong_format_download_stops_after_the_first_chunk(self) -> None:
+        body = b"PK\x03\x04" + b"x" * 60000
+        self.server.routes["/peek/bad.gguf"] = lambda: Response(200, {}, body)
+        self.addCleanup(self.server.routes.pop, "/peek/bad.gguf", None)
+        td = tempfile.TemporaryDirectory()
+        self.addCleanup(td.cleanup)
+        dest = Path(td.name) / "bad.gguf"
+        reads: list = []
+        real = prov._read_some
+
+        def counting(resp, n, deadline):
+            data = real(resp, n, deadline)
+            reads.append(len(data))
+            return data
+
+        with mock.patch.object(prov, "_read_some", counting):
+            with self.assertRaises(prov.ProvenanceError):
+                prov.download_to_path(f"{self.server.base_url}/peek/bad.gguf", dest, {}, chunk_size=16)
+        self.assertEqual(reads, [16])
+        self.assertFalse(dest.exists())
+        self.assertFalse(dest.with_name("bad.gguf.part").exists())
+
+    def test_unchecked_suffix_is_not_peeked(self) -> None:
+        self.server.routes["/peek/note.txt"] = lambda: Response(200, {}, b"PK\x03\x04" + b"x" * 100)
+        self.addCleanup(self.server.routes.pop, "/peek/note.txt", None)
+        td = tempfile.TemporaryDirectory()
+        self.addCleanup(td.cleanup)
+        dest = Path(td.name) / "note.txt"
+        prov.download_to_path(f"{self.server.base_url}/peek/note.txt", dest, {}, chunk_size=16)
+        self.assertTrue(dest.exists())
+
+    # -- good files on the paths the bad ones do not reach ------------------
+
+    def test_good_files_download_with_tiny_chunks_and_a_deadline(self) -> None:
+        # A deadline makes the body read go through read1, which returns whatever one socket read delivered.
+        for label, name, data in GOOD_WEIGHT_CONTENT:
+            with self.subTest(label):
+                self.server.routes[f"/chunks/{name}"] = lambda d=data: Response(200, {}, d)
+                self.addCleanup(self.server.routes.pop, f"/chunks/{name}", None)
+                td = tempfile.TemporaryDirectory()
+                self.addCleanup(td.cleanup)
+                dest = Path(td.name) / name
+                sha, size = prov.download_to_path(
+                    f"{self.server.base_url}/chunks/{name}", dest, {}, chunk_size=7, deadline=prov._monotonic() + 60
+                )
+                self.assertEqual(dest.read_bytes(), data)
+                self.assertEqual(sha, hashlib.sha256(data).hexdigest())
+
+    def test_resumed_part_shorter_than_the_peek_window_passes(self) -> None:
+        for label, name, data in GOOD_WEIGHT_CONTENT:
+            for have in (0, 3, 8):
+                with self.subTest(f"{label}, .part of {have} bytes"):
+                    repo, seen = self._serve_ranged(name, data)
+                    dest, manifest_path = self.make_dest_dir(), self.make_manifest_path()
+                    Path(dest).mkdir(parents=True)
+                    (Path(dest) / (name + ".part")).write_bytes(data[:have])
+                    self._assert_kept(self._fetch(repo, dest, manifest_path), dest, manifest_path, name, data)
+
+    def test_safetensors_header_of_a_few_mb_spanning_chunks_passes(self) -> None:
+        header = json.dumps({"__metadata__": {"k": "x" * 3_000_000}}).encode()
+        data = _st_bytes(header, tail=b"p" * 1000)
+        name = "big-header.safetensors"
+        repo, _ = self._serve(name, data)
+        dest, manifest_path = self.make_dest_dir(), self.make_manifest_path()
+        self._assert_kept(self._fetch(repo, dest, manifest_path), dest, manifest_path, name, data)
+        # and on the reused path, where the whole header is read back from disk
+        manifest_path = self.make_manifest_path()
+        self._assert_kept(self._fetch(repo, dest, manifest_path), dest, manifest_path, name, data)
+
+    def test_split_shard_names_are_checked_like_any_other(self) -> None:
+        good_name = "m-00001-of-00003.gguf"
+        good = fake_gguf(b"x" * 100)
+        repo, _ = self._serve(good_name, good)
+        dest, manifest_path = self.make_dest_dir(), self.make_manifest_path()
+        self._assert_kept(self._fetch(repo, dest, manifest_path), dest, manifest_path, good_name, good)
+        bad_name = "model-00002-of-00003.safetensors"
+        repo, _ = self._serve(bad_name, b"not safetensors at all")
+        dest, manifest_path = self.make_dest_dir(), self.make_manifest_path()
+        self._assert_refused(self._fetch(repo, dest, manifest_path), dest, manifest_path, bad_name)
+
+    def test_bad_part_is_refused_without_hashing_it(self) -> None:
+        name, data = "m.gguf", fake_gguf(b"x" * 500)
+        repo, seen = self._serve_ranged(name, data)
+        dest, manifest_path = self.make_dest_dir(), self.make_manifest_path()
+        Path(dest).mkdir(parents=True)
+        (Path(dest) / (name + ".part")).write_bytes(b"PK\x03\x04" + b"x" * 40)
+        fed: list = []
+        real = hashlib.sha256
+
+        class Spy:
+            def __init__(self, *a):
+                self._h = real(*a)
+
+            def update(self, b):
+                fed.append(len(b))
+                self._h.update(b)
+
+            def hexdigest(self):
+                return self._h.hexdigest()
+
+        with mock.patch.object(prov.hashlib, "sha256", Spy):
+            self.assertEqual(self._fetch(repo, dest, manifest_path), 1)
+        self.assertEqual(fed, [])
+        self.assertEqual(seen, [])
+        self.assertFalse((Path(dest) / (name + ".part")).exists())
+
+    def test_part_refusal_covers_a_locally_damaged_part(self) -> None:
+        name, data = "m.gguf", fake_gguf(b"x" * 500)
+        repo, _ = self._serve_ranged(name, data)
+        dest, manifest_path = self.make_dest_dir(), self.make_manifest_path()
+        Path(dest).mkdir(parents=True)
+        (Path(dest) / (name + ".part")).write_bytes(b"\x00" * 40)
+        with self.assertLogs(level="ERROR") as logs, contextlib.redirect_stderr(io.StringIO()) as err:
+            self._fetch(repo, dest, manifest_path)
+        text = "\n".join(logs.output) + err.getvalue()
+        self.assertIn("partial download's head", text)
+        self.assertIn("run fetch again", text)
+
+    # -- the check itself ---------------------------------------------------
+
+    def test_safetensors_header_cap_boundary(self) -> None:
+        at_cap = prov.SAFETENSORS_MAX_HEADER.to_bytes(8, "little") + b"{"
+        over_cap = (prov.SAFETENSORS_MAX_HEADER + 1).to_bytes(8, "little") + b"{"
+        self.assertIsNone(prov._weight_head_problem("m.safetensors", at_cap, prov.SAFETENSORS_MAX_HEADER + 8))
+        self.assertIn("cap", prov._weight_head_problem("m.safetensors", over_cap, None))
+
+    def test_suffix_match_is_case_insensitive_and_other_suffixes_pass(self) -> None:
+        td = tempfile.TemporaryDirectory()
+        self.addCleanup(td.cleanup)
+        upper = Path(td.name) / "M.GGUF"
+        upper.write_bytes(b"nope")
+        with self.assertRaises(prov.ProvenanceError):
+            prov._require_weight_content(upper)
+        other = Path(td.name) / "tokenizer.model"
+        other.write_bytes(b"nope")
+        prov._require_weight_content(other)
+        self.assertTrue(other.exists())
+
+
 class FetchReuseTests(ProvenanceTestCase):
     def _fetch(self, dest: str, manifest_path: str, *extra: str) -> int:
         return self.run_main(
@@ -1524,7 +1831,10 @@ class FetchReuseTests(ProvenanceTestCase):
         self.addCleanup(self.server.header_routes.pop, route, None)
         dest, manifest_path = self.make_dest_dir(), self.make_manifest_path()
         Path(dest).mkdir(parents=True)
-        (Path(dest) / "model.safetensors.part").write_bytes(b"\x00" * 1000)
+        # A good head with a flipped byte after it: the head check passes, the hash check must catch it.
+        corrupt = bytearray(self.basic_weights[:1000])
+        corrupt[500] ^= 0xFF
+        (Path(dest) / "model.safetensors.part").write_bytes(bytes(corrupt))
         self.assertEqual(self._fetch(dest, manifest_path), 1)
         self.assertEqual(prov.load_manifest(manifest_path)["artifacts"], [])
         self.assertFalse((Path(dest) / "model.safetensors").exists())
@@ -3787,7 +4097,7 @@ class DriftTests(ProvenanceTestCase):
         # A dedicated repo/sha so re-registering its metadata does not affect
         # other tests sharing the class-level server.
         drift_sha = sha1_commit("repo-drift-model")
-        content = b"DRIFT-WEIGHTS-" * 100
+        content = fake_safetensors(b"DRIFT-WEIGHTS-" * 100)
         register_hf_repo(
             self.server,
             "Qwen/repo-drift-model",
@@ -3813,7 +4123,7 @@ class DriftTests(ProvenanceTestCase):
 
         # Re-register the same repo@sha with different upstream content bytes
         # (same path/sha but a re-pushed blob under the pin -- simulates drift).
-        new_content = b"DRIFTED-WEIGHTS-CHANGED-" * 100
+        new_content = fake_safetensors(b"DRIFTED-WEIGHTS-CHANGED-" * 100)
         register_hf_repo(
             self.server,
             "Qwen/repo-drift-model",
@@ -4005,7 +4315,7 @@ class LineageTests(ProvenanceTestCase):
 
     def test_drift_detects_derived_from_files_change(self) -> None:
         derived_sha = sha1_commit("repo-lineage-drift")
-        content = b"LINEAGE-ORIGIN-WEIGHTS-" * 100
+        content = fake_safetensors(b"LINEAGE-ORIGIN-WEIGHTS-" * 100)
         register_hf_repo(
             self.server,
             "Qwen/repo-lineage-drift",
@@ -4106,7 +4416,7 @@ class DriftSummaryTests(ProvenanceTestCase):
         import contextlib
 
         drift_sha = sha1_commit("repo-drift-summary")
-        content = b"SUMMARY-WEIGHTS-" * 100
+        content = fake_safetensors(b"SUMMARY-WEIGHTS-" * 100)
         register_hf_repo(
             self.server,
             "Qwen/repo-drift-summary",
