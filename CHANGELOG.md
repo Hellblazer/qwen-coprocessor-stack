@@ -16,6 +16,9 @@ the **Claude Code plugin** at `.claude-plugin/plugin.json`.
 
 ### Changed
 
+- The provenance allowlist's `origin` tier includes `thinkingmachines`, the authors of Inkling 2 Mini and
+  `TML-d24-varloop-research`, so their files (the DSpark `mtp.safetensors` drafters, the varloop weights) are fetched
+  from the source rather than through a packager (RDR-018).
 - `provenance.py fetch` now checks the head of every `.gguf` and `.mmproj` (must start with the GGUF magic) and
   `.safetensors` file (an 8-byte header length that is non-zero, at most 100 MB and inside the file, then a UTF-8 header
   that starts with `{` and parses as a JSON object), as it already did for `.gguf_file`. It catches a file whose head is
