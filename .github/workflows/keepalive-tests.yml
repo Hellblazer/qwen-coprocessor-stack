@@ -2,6 +2,7 @@
 #
 # The keepalive tests are the inkling slot test (which also runs test-keepalive-mac-gates.sh) and the three coder-mac tests
 # (gate and bounded interpreter, launch and bind address, liveness probe; bead 3emk). They run in this one job, as steps.
+# A fifth test runs the embed and rerank start scripts against a stub llama-server and checks their bind address (bead wwqt).
 #
 # Both scripts drive stock macOS tools (BSD date/stat, /usr/bin/perl, xcrun, ld, pkgutil, scutil), so the job needs
 # macOS. It runs on hellmini's lab pool, class lab-mac-s (2 cores / 4 GB, single-use runner), on every same-repo PR

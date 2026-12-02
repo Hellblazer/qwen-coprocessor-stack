@@ -30,6 +30,8 @@ fi
 # every client is on this machine (config.json backends use http://localhost:<port>), so it listens on loopback by default.
 # MAC_BIND_HOST=0.0.0.0 opens it to the LAN. Only these three values stand, the same set as keepalive-mac.sh's mac_bind_check:
 # the health probes below use localhost, so a server bound to another address would read as dead. Anything else is refused.
+# `localhost` binds the IPv6 loopback (::1) only on this Mac (llama-server b12649), so 127.0.0.1 clients are refused: use 127.0.0.1.
+# The environment's value wins over .env; an empty one counts as unset, so .env (then the default) decides.
 BIND_HOST="${ENV_BIND_HOST:-${MAC_BIND_HOST:-127.0.0.1}}"
 case "$BIND_HOST" in
   127.0.0.1|localhost|0.0.0.0) ;;

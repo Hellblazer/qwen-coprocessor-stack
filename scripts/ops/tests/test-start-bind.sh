@@ -3,14 +3,17 @@
 # says otherwise, MAC_BIND_HOST=0.0.0.0 and localhost accepted, any other value refused (non-zero exit, a message, no server
 # started), and the environment's value wins over .env. Each script is copied into a scratch tree and run against a stub
 # llama-server that records its argv and answers /health on the port it was given; no real server, model or keepalive is involved.
-# Usage: bash scripts/ops/tests/test-start-bind.sh   (~10 s, needs python3 and curl). Exits non-zero if any case fails.
+# Usage: bash scripts/ops/tests/test-start-bind.sh   (~30 s, needs python3 and curl). Exits non-zero if any case fails.
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
 repo="${REPO_ROOT:-$(cd "$here/../../.." && pwd)}"
 tmp=$(mktemp -d)
 finished=0
 pids=""
-cleanup() { for p in $pids; do kill "$p" 2>/dev/null; done; rm -rf "$tmp"; }
+cleanup() {
+  for p in $pids $(cat "$tmp"/root*/logs/llama-*.pid 2>/dev/null); do kill "$p" 2>/dev/null; done   # only pids the stubs recorded
+  rm -rf "$tmp"
+}
 trap 'rc=$?; cleanup; if [ "$finished" != 1 ]; then [ "$rc" -ne 0 ] || rc=1; echo "FAIL: the test ended before its last line (status $rc)"; fi; exit $rc' EXIT
 fails=0
 expect() { if [ "$2" = "$3" ]; then echo "ok   $1"; else echo "FAIL $1: want [$2] got [$3]"; fails=$((fails+1)); fi; }
@@ -91,6 +94,13 @@ for kind in embed rerank; do
     has "$kind: '$bad': says why" "is not 127.0.0.1, localhost or 0.0.0.0; refusing to start" "$OUT"
     expect "$kind: '$bad': no server started" 0 "$([ -f "$ARGV" ] && echo 1 || echo 0)"
   done
+
+  # a bad value in .env with nothing in the environment is refused too (the check is on the value in force, not the env's)
+  new_root $kind; echo 'MAC_BIND_HOST=192.168.1.20' > "$root/.env"
+  run_script $kind
+  expect "$kind: bad value in .env, none in the environment: exit status" 1 "$RC"
+  has "$kind: bad value in .env: says why" "MAC_BIND_HOST=192.168.1.20 is not 127.0.0.1, localhost or 0.0.0.0; refusing to start" "$OUT"
+  expect "$kind: bad value in .env: no server started" 0 "$([ -f "$ARGV" ] && echo 1 || echo 0)"
 
   # .env: a value there is used when the environment sets none, and the environment's value wins over it
   new_root $kind; echo 'MAC_BIND_HOST=0.0.0.0' > "$root/.env"
