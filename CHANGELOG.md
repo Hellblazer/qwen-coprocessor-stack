@@ -16,6 +16,11 @@ the **Claude Code plugin** at `.claude-plugin/plugin.json`.
 
 ### Changed
 
+- `provenance.py fetch` now checks the content of every `.gguf` and `.mmproj` (must start with the GGUF magic) and
+  `.safetensors` file (8-byte header length that is non-zero, at most 100 MB and inside the file, then a header that
+  starts with `{` and parses as a JSON object), as it already did for `.gguf_file`. The check runs on fresh, resumed and
+  already-present files; a failure deletes the file, names it, and writes no manifest entry. A download whose first bytes
+  are wrong stops at the first chunk, and a wrong `.part` is refused before any request (bead mc46).
 - `vision-mac`, `reason-mac` and `coder-mac` now bind `127.0.0.1` instead of `0.0.0.0` (`MAC_BIND_HOST`; `0.0.0.0`,
   `localhost` and `127.0.0.1` are accepted). A server that is already running keeps its old bind until the keepalive next
   starts it. Set `MAC_BIND_HOST=0.0.0.0` in the plist for a client on another machine. `embed-local` and `rerank-local` still
