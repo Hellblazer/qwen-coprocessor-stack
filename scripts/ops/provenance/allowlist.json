@@ -10,7 +10,8 @@
     "mistralai",
     "nvidia",
     "prism-ml",
-    "BAAI"
+    "BAAI",
+    "thinkingmachines"
   ],
   "packager": [
     "unsloth",

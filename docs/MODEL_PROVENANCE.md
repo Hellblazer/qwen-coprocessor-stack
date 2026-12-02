@@ -69,7 +69,7 @@ are:
 
 | List | Entries | Meaning |
 |---|---|---|
-| `origin` | `Qwen`, `openai`, `zai-org`, `moonshotai`, `deepseek-ai`, `google`, `meta-llama`, `mistralai`, `nvidia`, `prism-ml`, `BAAI` | Model authors. Accepted as they are. |
+| `origin` | `Qwen`, `openai`, `zai-org`, `moonshotai`, `deepseek-ai`, `google`, `meta-llama`, `mistralai`, `nvidia`, `prism-ml`, `BAAI`, `thinkingmachines` | Model authors. Accepted as they are. |
 | `packager` | `unsloth`, `ggml-org`, `bartowski`, `mlx-community`, `lmstudio-community`, `gpustack` | Re-encoders. Needs `--allow-packager` and `--derived-from`. |
 | `runtime_repos` | `ggml-org/llama.cpp`, `PrismML-Eng/llama.cpp`, `unslothai/llama.cpp` | GitHub repos that publish runtime zips. |
 | `overlay_repos` | `Hellblazer/qwen-coprocessor-stack` | Repos whose workflow runs may produce an overlay file. |
