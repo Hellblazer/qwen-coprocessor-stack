@@ -471,7 +471,19 @@ the M4 numbers.
 
 ### Contradiction Check
 
-To be completed before the gate.
+No contradiction between the findings and the design was found. Two tensions are
+handled in the design, not left open:
+
+- Upstream defaults `--fast` (lossy) to on; the design keeps the lossless path
+  the default and makes every lossy preset opt-in (Gap 3, Technical Design 3).
+- Upstream's speed figures are from M5 hardware and its adaptive-K controller
+  is fitted to the M5 Pro; the design fixes K until an M4 curve is measured
+  (Technical Design 2, Phase 2 Step 3), and Performance Expectations states no
+  target.
+
+The draft said the existing provenance tiers covered Thinking Machines files;
+the allowlist read (T2 `018-research-5`) showed they did not, and the text now
+names the allowlist change as a prerequisite.
 
 ### Assumption Verification
 
@@ -502,4 +514,12 @@ The Minimum Viable Validation is Phase 2 Step 4 and is in scope.
 
 ### Proportionality
 
-To be completed before the gate.
+The RDR is large because it covers seven gaps across two upstream lines. Its
+phases are independent after Phase 1: Phase 2 alone is the Minimum Viable
+Validation and delivers lossless DSpark; Phases 3 to 6 each ship or stop on
+their own measurement or decision. The two highest-risk parts are held behind
+explicit gates rather than designed in depth here: server-side code execution
+(Phase 5) behind a security review, and adapters (Phase 6) behind Sam's
+decision on training spend or a provenance tier. If Phase 2's measurement shows
+DSpark losing on the M4 (A2), Phases 3 to 6 are re-examined before any work on
+them starts.
