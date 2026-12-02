@@ -523,3 +523,7 @@ explicit gates rather than designed in depth here: server-side code execution
 decision on training spend or a provenance tier. If Phase 2's measurement shows
 DSpark losing on the M4 (A2), Phases 3 to 6 are re-examined before any work on
 them starts.
+
+## Revision History
+
+- 2026-12-02: Gate round 1 — PASSED (0 Critical, 11 Significant, 0 ship-blocker(s)); blob `feea95cae3b7`; critique `qwen-coprocessor-stack_rdr/018-gate-critique-2026-12-02-r1`.
