@@ -37,8 +37,11 @@ re-hashed. The manifest + this workflow close all four.
 3. **Pinned revision.** The manifest stores a 40-hex commit sha, never `main`.
    Passing `--revision main` is fine — the tool resolves and records the sha.
 4. **Formats.** `.safetensors` / `.gguf` / `.mmproj` only for weights, plus
-   `.gguf_file` (Unsloth's name for some GGUFs), which `fetch` keeps only if the
-   stored bytes start with `GGUF`. Pickle formats and
+   `.gguf_file` (Unsloth's name for some GGUFs). `fetch` checks the head of each:
+   `.gguf`, `.mmproj` and `.gguf_file` must start with `GGUF`; `.safetensors`
+   must start with a sane 8-byte header length and a UTF-8 JSON object header.
+   A bad file `fetch` downloaded is deleted; a bad file already on disk is
+   refused and left in place. Pickle formats and
    archives are refused for the whole fetch. `.py` in the repo needs
    `--allow-remote-code` and gets listed in the entry.
 5. **Verify on both ends.** `verified_on` must contain the host that serves the

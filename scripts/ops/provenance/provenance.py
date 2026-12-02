@@ -71,18 +71,21 @@ DEFAULT_GH_BASE = "https://github.com"
 
 ALLOWED_TEXT_SUFFIXES = {".json", ".txt", ".md", ".jinja", ".model", ".tiktoken"}
 # Unsloth publishes some GGUFs as `.gguf_file` (Inkling-2-Mini-GGUF/Mainline_Support, 2026-11) so that loaders
-# auto-picking `*.gguf` skip them. `fetch` keeps a weight file only if its stored bytes have the shape its suffix
-# promises (_require_weight_content, on fresh, resumed and reused files): the GGUF magic for `.gguf`, `.mmproj` and
-# `.gguf_file`; a sane length-prefixed JSON object header for `.safetensors`. A few bytes catch a mislabelled file,
-# not a hostile one; the upstream sha256 is still the trust anchor. `adopt` and `register` have no bytes to check
-# and rely on the hash.
+# auto-picking `*.gguf` skip them. `fetch` keeps a weight file only if its head is the format its suffix names
+# (_require_weight_content, on fresh, resumed and reused files): the GGUF magic for `.gguf`, `.mmproj` and
+# `.gguf_file`; for `.safetensors` a sane length-prefixed UTF-8 JSON object header, which is read in full. This is a
+# head check. It catches a file whose head is the wrong format; a truncated or altered file is caught by the sha256
+# and the short-read check, and a hostile one by neither (the upstream sha256 is the trust anchor). A file that was
+# already on disk is refused but left in place; a file `fetch` wrote is deleted. `adopt` and `register` have no bytes
+# to check and rely on the hash.
 GGUF_RENAMED_SUFFIX = ".gguf_file"
 GGUF_MAGIC = b"GGUF"
 GGUF_SUFFIXES = (".gguf", ".mmproj", GGUF_RENAMED_SUFFIX)
 SAFETENSORS_SUFFIX = ".safetensors"
-# A safetensors file opens with a little-endian u64 N, then N bytes of JSON. Real headers run to a few MB; the cap
-# bounds what the content check reads and parses.
-SAFETENSORS_MAX_HEADER = 100 * 1024 * 1024
+# A safetensors file opens with a little-endian u64 N, then N bytes of JSON. 100 MB is the safetensors format's own
+# limit for N; the largest header among 89 local safetensors files is 137,709 bytes. The cap bounds what the content
+# check reads and parses.
+SAFETENSORS_MAX_HEADER = 100_000_000
 # Bytes of a `.part` needed before its head can be judged early: the 8-byte length plus the first header byte.
 _PEEK_BYTES = 9
 ALLOWED_WEIGHT_SUFFIXES = {".safetensors", ".gguf", ".mmproj", GGUF_RENAMED_SUFFIX}
@@ -1172,38 +1175,55 @@ def _full_content_problem(path: Path) -> str | None:
             return "has a safetensors header length but no header"
         header = head[8:] + fh.read(int.from_bytes(head[:8], "little") - (len(head) - 8))
     try:
-        parsed = json.loads(header)
+        # Decode as UTF-8 first: json.loads on bytes would also accept a UTF-16 or UTF-32 header.
+        parsed = json.loads(header.decode("utf-8"))
     except (ValueError, RecursionError) as exc:
-        return f"has a safetensors header that is not valid JSON ({exc})"
+        return f"has a safetensors header that is not valid UTF-8 JSON ({exc})"
     if not isinstance(parsed, dict):
         return f"has a safetensors header that is JSON {type(parsed).__name__}, not an object"
     return None
 
 
-def _require_weight_content(path: Path) -> None:
-    """Delete and refuse a weight file whose bytes are not the format its suffix names; other suffixes pass.
+def _require_weight_content(path: Path, *, keep: bool = False) -> None:
+    """Refuse a weight file whose head is not the format its suffix names; other suffixes pass.
 
     `.gguf`, `.mmproj` and `.gguf_file` must open with the GGUF magic. `.safetensors` must open with a
     little-endian u64 header length N (0 < N <= SAFETENSORS_MAX_HEADER, N + 8 <= file size) followed by N bytes
-    that start with `{` and parse as a JSON object.
+    that are UTF-8, start with `{` and parse as a JSON object. Only the head is read: a file that is cut short or
+    altered after its head is caught by the sha256, not here.
+
+    A file `fetch` just wrote is deleted on refusal. With keep=True (a file that was already on disk, with
+    upstream's sha256, and may be in use) it is left in place and the refusal says so.
     """
     if not _is_checked_weight(path.name):
         return
     problem = _full_content_problem(path)
-    if problem is not None:
-        path.unlink(missing_ok=True)
-        raise _ContentRefused(f"refusing {path.name}: it {problem}. File deleted, manifest not updated.")
+    if problem is None:
+        return
+    if keep:
+        raise _ContentRefused(
+            f"refusing {path.name}: it {problem}. The file was already on disk with upstream's sha256, so fetch "
+            "did not write it and left it in place; refetching gives the same bytes. Manifest not updated. "
+            "Sanctioned next step: check that the upstream repo at this revision really publishes this file "
+            "as that format, and move the file aside if it should not be served."
+        )
+    path.unlink(missing_ok=True)
+    raise _ContentRefused(f"refusing {path.name}: it {problem}. File deleted, manifest not updated.")
 
 
 def _peek_part(part_path: Path, name: str, total: int | None) -> None:
     """Refuse a `.part` whose first bytes already show it is not the format its name promises, so a wrong file
-    fails before the rest of it is downloaded; the caller deletes the `.part`. A part too short to judge passes; the final
-    check decides."""
+    fails before the rest of it is downloaded; the caller deletes the `.part`. A part too short to judge passes; the
+    final check decides. The message does not say who is at fault: the same head comes from a wrong upstream file
+    and from a `.part` damaged on this disk."""
     with part_path.open("rb") as fh:
         head = fh.read(_PEEK_BYTES)
     problem = _weight_head_problem(name, head, total)
     if problem is not None:
-        raise _ContentRefused(f"refusing {name}: it {problem}. Partial download deleted, manifest not updated.")
+        raise _ContentRefused(
+            f"refusing {name}: the partial download's head is not a valid head for this format: it {problem}. "
+            "The partial download was deleted and the manifest was not updated; run fetch again to refetch."
+        )
 
 
 def _read_some(resp: Any, n: int, deadline: float | None) -> bytes:
@@ -1240,6 +1260,10 @@ def download_to_path(
     that reports a total equal to the `.part` length: the file was complete
     when the earlier run died before its rename, so nothing is downloaded.
 
+    For `.gguf`, `.mmproj`, `.gguf_file` and `.safetensors` the head of the file is judged as soon as 9 bytes
+    exist (a resumed `.part` before it is hashed). A wrong head raises a ProvenanceError and deletes the `.part`
+    even with resume=True: continuing it would only reproduce the refusal.
+
     `timeout` (seconds, per socket operation, so it also bounds each body read) and `deadline` (a
     `_monotonic()` value for the whole transfer, checked between chunks) are off by default; with
     a deadline DeadlineExceeded ends the download and the partial file is removed as on any error.
@@ -1249,6 +1273,13 @@ def download_to_path(
     h = hashlib.sha256()
     size = 0
     if resume and part_path.is_file():
+        if _is_checked_weight(dest_path.name) and part_path.stat().st_size >= _PEEK_BYTES:
+            # Judged from its first bytes, before the whole .part is read to hash it.
+            try:
+                _peek_part(part_path, dest_path.name, None)
+            except _ContentRefused:
+                part_path.unlink(missing_ok=True)
+                raise
         with open(part_path, "rb") as existing:
             while True:
                 chunk = existing.read(chunk_size)
@@ -1259,8 +1290,6 @@ def download_to_path(
     try:
         resp = None
         complete = False
-        if size >= _PEEK_BYTES and _is_checked_weight(dest_path.name):
-            _peek_part(part_path, dest_path.name, None)  # a wrong-format .part is refused before any request
         if size:
             try:
                 resp = _within_deadline(
@@ -1678,7 +1707,7 @@ def cmd_fetch(args: argparse.Namespace) -> int:
                 # what upstream publishes at this revision; anything else is refetched.
                 local_sha = sha256_file(dest_path)
                 if local_sha.lower() == expected_lfs.lower():
-                    _require_weight_content(dest_path)
+                    _require_weight_content(dest_path, keep=True)
                     sha256_hex, size, reused = local_sha, dest_path.stat().st_size, True
                     LOG.info("%s: already on disk with the upstream sha256; not downloading", f)
                 else:

@@ -670,7 +670,7 @@ class AllowlistTests(ProvenanceTestCase):
 
     def test_gguf_file_reused_from_disk_without_gguf_magic_refused(self) -> None:
         # A file already at the destination whose hash matches upstream is reused without downloading;
-        # the magic check must still run on it (e.g. left behind by an interrupted read-back).
+        # the magic check must still run on it. It is refused but left in place: fetch did not write it.
         manifest_path = self.make_manifest_path()
         dest = self.make_dest_dir()
         placed = Path(dest) / "model.Q8_0.gguf_file"
@@ -678,7 +678,7 @@ class AllowlistTests(ProvenanceTestCase):
         placed.write_bytes(b"PK\x03\x04-not-a-gguf-" * 20)
         self.assertNotEqual(self._fetch_packager("unsloth/repo-notgguf-GGUF", manifest_path, dest), 0)
         self.assertEqual(prov.load_manifest(manifest_path)["artifacts"], [])
-        self.assertFalse(placed.exists())
+        self.assertTrue(placed.exists())
 
     def test_classify_gguf_file_is_weight(self) -> None:
         self.assertEqual(prov.classify_extension("Mainline_Support/Inkling-2-Mini-UD-Q8_K_XL.GGUF_FILE"), "weight")
@@ -1481,6 +1481,8 @@ BAD_WEIGHT_CONTENT = [
     ("safetensors: header length over the cap", "m.safetensors", _st_bytes(b"{}", n=prov.SAFETENSORS_MAX_HEADER + 1)),
     ("safetensors: header not starting with {", "m.safetensors", _st_bytes(b'["a"]', tail=b"p" * 50)),
     ("safetensors: header starts with { but is not JSON", "m.safetensors", _st_bytes(b'{"a": ', tail=b"p" * 50)),
+    ("safetensors: UTF-16 header with BOM", "m.safetensors", _st_bytes(b"\xff\xfe" + '{"a": 1}'.encode("utf-16-le"), tail=b"p" * 50)),
+    ("safetensors: UTF-16 header starting with {", "m.safetensors", _st_bytes('{"a": 1}'.encode("utf-16-le"), tail=b"p" * 50)),
     ("safetensors: shorter than 8 bytes", "m.safetensors", b"\x02\x00\x00"),
     ("safetensors: 8 bytes, no header", "m.safetensors", (5).to_bytes(8, "little")),
 ]
@@ -1558,14 +1560,27 @@ class WeightContentCheckTests(ProvenanceTestCase):
                 (Path(dest) / name).write_bytes(data)
                 self._assert_kept(self._fetch(repo, dest, manifest_path), dest, manifest_path, name, data)
 
-    def test_reused_bad_files_are_refused(self) -> None:
+    def test_reused_bad_files_are_refused_and_left_in_place(self) -> None:
+        # The file was not written by fetch (it may be the model being served), so a refusal keeps it.
         for label, name, data in BAD_WEIGHT_CONTENT:
             with self.subTest(label):
                 repo, _ = self._serve(name, data)
                 dest, manifest_path = self.make_dest_dir(), self.make_manifest_path()
                 Path(dest).mkdir(parents=True)
                 (Path(dest) / name).write_bytes(data)
-                self._assert_refused(self._fetch(repo, dest, manifest_path), dest, manifest_path, name)
+                self.assertEqual(self._fetch(repo, dest, manifest_path), 1)
+                self.assertEqual(prov.load_manifest(manifest_path)["artifacts"], [])
+                self.assertEqual((Path(dest) / name).read_bytes(), data)
+
+    def test_reused_refusal_says_the_file_was_left_in_place(self) -> None:
+        name, data = "m.gguf", b"PK\x03\x04" + b"x" * 200
+        repo, _ = self._serve(name, data)
+        dest, manifest_path = self.make_dest_dir(), self.make_manifest_path()
+        Path(dest).mkdir(parents=True)
+        (Path(dest) / name).write_bytes(data)
+        with self.assertLogs(level="ERROR") as logs, contextlib.redirect_stderr(io.StringIO()) as err:
+            self._fetch(repo, dest, manifest_path)
+        self.assertIn("left it in place", "\n".join(logs.output) + err.getvalue())
 
     # -- resumed .part ---------------------------------------------------
 
@@ -1637,6 +1652,93 @@ class WeightContentCheckTests(ProvenanceTestCase):
         dest = Path(td.name) / "note.txt"
         prov.download_to_path(f"{self.server.base_url}/peek/note.txt", dest, {}, chunk_size=16)
         self.assertTrue(dest.exists())
+
+    # -- good files on the paths the bad ones do not reach ------------------
+
+    def test_good_files_download_with_tiny_chunks_and_a_deadline(self) -> None:
+        # A deadline makes the body read go through read1, which returns whatever one socket read delivered.
+        for label, name, data in GOOD_WEIGHT_CONTENT:
+            with self.subTest(label):
+                self.server.routes[f"/chunks/{name}"] = lambda d=data: Response(200, {}, d)
+                self.addCleanup(self.server.routes.pop, f"/chunks/{name}", None)
+                td = tempfile.TemporaryDirectory()
+                self.addCleanup(td.cleanup)
+                dest = Path(td.name) / name
+                sha, size = prov.download_to_path(
+                    f"{self.server.base_url}/chunks/{name}", dest, {}, chunk_size=7, deadline=prov._monotonic() + 60
+                )
+                self.assertEqual(dest.read_bytes(), data)
+                self.assertEqual(sha, hashlib.sha256(data).hexdigest())
+
+    def test_resumed_part_shorter_than_the_peek_window_passes(self) -> None:
+        for label, name, data in GOOD_WEIGHT_CONTENT:
+            for have in (0, 3, 8):
+                with self.subTest(f"{label}, .part of {have} bytes"):
+                    repo, seen = self._serve_ranged(name, data)
+                    dest, manifest_path = self.make_dest_dir(), self.make_manifest_path()
+                    Path(dest).mkdir(parents=True)
+                    (Path(dest) / (name + ".part")).write_bytes(data[:have])
+                    self._assert_kept(self._fetch(repo, dest, manifest_path), dest, manifest_path, name, data)
+
+    def test_safetensors_header_of_a_few_mb_spanning_chunks_passes(self) -> None:
+        header = json.dumps({"__metadata__": {"k": "x" * 3_000_000}}).encode()
+        data = _st_bytes(header, tail=b"p" * 1000)
+        name = "big-header.safetensors"
+        repo, _ = self._serve(name, data)
+        dest, manifest_path = self.make_dest_dir(), self.make_manifest_path()
+        self._assert_kept(self._fetch(repo, dest, manifest_path), dest, manifest_path, name, data)
+        # and on the reused path, where the whole header is read back from disk
+        manifest_path = self.make_manifest_path()
+        self._assert_kept(self._fetch(repo, dest, manifest_path), dest, manifest_path, name, data)
+
+    def test_split_shard_names_are_checked_like_any_other(self) -> None:
+        good_name = "m-00001-of-00003.gguf"
+        good = fake_gguf(b"x" * 100)
+        repo, _ = self._serve(good_name, good)
+        dest, manifest_path = self.make_dest_dir(), self.make_manifest_path()
+        self._assert_kept(self._fetch(repo, dest, manifest_path), dest, manifest_path, good_name, good)
+        bad_name = "model-00002-of-00003.safetensors"
+        repo, _ = self._serve(bad_name, b"not safetensors at all")
+        dest, manifest_path = self.make_dest_dir(), self.make_manifest_path()
+        self._assert_refused(self._fetch(repo, dest, manifest_path), dest, manifest_path, bad_name)
+
+    def test_bad_part_is_refused_without_hashing_it(self) -> None:
+        name, data = "m.gguf", fake_gguf(b"x" * 500)
+        repo, seen = self._serve_ranged(name, data)
+        dest, manifest_path = self.make_dest_dir(), self.make_manifest_path()
+        Path(dest).mkdir(parents=True)
+        (Path(dest) / (name + ".part")).write_bytes(b"PK\x03\x04" + b"x" * 40)
+        fed: list = []
+        real = hashlib.sha256
+
+        class Spy:
+            def __init__(self, *a):
+                self._h = real(*a)
+
+            def update(self, b):
+                fed.append(len(b))
+                self._h.update(b)
+
+            def hexdigest(self):
+                return self._h.hexdigest()
+
+        with mock.patch.object(prov.hashlib, "sha256", Spy):
+            self.assertEqual(self._fetch(repo, dest, manifest_path), 1)
+        self.assertEqual(fed, [])
+        self.assertEqual(seen, [])
+        self.assertFalse((Path(dest) / (name + ".part")).exists())
+
+    def test_part_refusal_covers_a_locally_damaged_part(self) -> None:
+        name, data = "m.gguf", fake_gguf(b"x" * 500)
+        repo, _ = self._serve_ranged(name, data)
+        dest, manifest_path = self.make_dest_dir(), self.make_manifest_path()
+        Path(dest).mkdir(parents=True)
+        (Path(dest) / (name + ".part")).write_bytes(b"\x00" * 40)
+        with self.assertLogs(level="ERROR") as logs, contextlib.redirect_stderr(io.StringIO()) as err:
+            self._fetch(repo, dest, manifest_path)
+        text = "\n".join(logs.output) + err.getvalue()
+        self.assertIn("partial download's head", text)
+        self.assertIn("run fetch again", text)
 
     # -- the check itself ---------------------------------------------------
 
