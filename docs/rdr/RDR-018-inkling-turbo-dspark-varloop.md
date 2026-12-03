@@ -2,12 +2,12 @@
 title: "Inkling turbo in phlegethon: DSpark speculative decoding, turbo presets and the variable-loop model, served through serve-openai"
 id: RDR-018
 type: Feature
-status: draft
+status: accepted
 priority: high
 author: hal
-reviewed-by:
+reviewed-by: self
 created: 2026-12-02
-accepted_date:
+accepted_date: 2026-12-03
 related_issues: [qwen-coprocessor-stack-mr7l]
 ---
 
