@@ -8141,6 +8141,42 @@
           "size": 2231416848
         }
       ]
+    },
+    {
+      "id": "inkling-2-mini-mtp-drafter@ed40e7da",
+      "kind": "model",
+      "status": "verified",
+      "source": {
+        "host": "huggingface",
+        "repo": "thinkingmachines/Inkling-2-Mini",
+        "revision": "ed40e7da625f594fc9c4990f5f66be24873c22d7",
+        "url": "https://huggingface.co/thinkingmachines/Inkling-2-Mini/resolve/ed40e7da625f594fc9c4990f5f66be24873c22d7/"
+      },
+      "format": "safetensors",
+      "trust_tier": "origin",
+      "quantized_by": null,
+      "remote_code_files": [],
+      "remote_code_present": false,
+      "files": [
+        {
+          "path": "mtp.safetensors",
+          "sha256": "7c3b651317f01f73bcf4e1dceba66ef8b7e1a1eac6bc171e882e690a4b10a1d2",
+          "size": 635801416,
+          "hf_security": {
+            "status": "safe",
+            "avScan": "safe",
+            "protectAiScan": "safe",
+            "pickleImportScan": "unscanned",
+            "virusTotalScan": "unscanned",
+            "jFrogScan": "safe"
+          }
+        }
+      ],
+      "verified_on": [
+        "mac"
+      ],
+      "verified_at": "2026-12-03T21:05:20Z",
+      "notes": "as-of: fetched at revision 'ed40e7da625f594fc9c4990f5f66be24873c22d7' (resolved to ed40e7da625f594fc9c4990f5f66be24873c22d7); RDR-018 Phase 0 DSpark drafter (bead qwen-coprocessor-stack-pxky.1); spike on unmodified upstream erisinky build"
     }
   ]
 }
