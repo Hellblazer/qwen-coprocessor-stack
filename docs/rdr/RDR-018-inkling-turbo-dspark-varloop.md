@@ -99,7 +99,7 @@ published adapters come from a source our provenance allowlist has no tier for.
 | Prior RDR | Relationship | What it means for this one |
 | --- | --- | --- |
 | RDR-017 (Inkling on erisinky, closed) | Origin | It created phlegethon's `serve-openai`, the inkling-mac slot and the prefix cache. Its rationale, a fork we control serving one model with our own cache, still holds; this RDR extends that server and does not replace it. |
-| RDR-016 (provenance, closed) | Precedent and constraint | Every new asset goes through `provenance.py`. Its allowlist names the trusted sources: `origin` (model authors) and `packager` (re-publishers, with `--derived-from`). `thinkingmachines` is in neither tier; the served Inkling GGUF came through the packager `lmstudio-community`. Fetching the DSpark drafter or the varloop weights from Thinking Machines needs Sam to add it to `origin`. No tier covers third-party adapters (Gap 7). |
+| RDR-016 (provenance, closed) | Precedent and constraint | Every new asset goes through `provenance.py`. Its allowlist names the trusted sources: `origin` (model authors) and `packager` (re-publishers, with `--derived-from`). The served Inkling GGUF came through the packager `lmstudio-community`. `thinkingmachines` was in neither tier; PR #219 (`fc066a3`, 2026-12-02) added it to `origin`, so the DSpark drafter and the varloop weights can be fetched from Thinking Machines. No tier covers third-party adapters (Gap 7). |
 | RDR-006 (coding-agent eval, closed) | Precedent | The eval rules apply: numbers from another harness are leads; reproduce an anchor in ours first. Upstream's AIME/LiveCodeBench figures are leads, not results. |
 
 Searched the RDR list for "speculative", "DSpark", "Inkling", "phlegethon",
@@ -145,7 +145,7 @@ logs, diffstats, `README.md`, `docs/varloop_report.md`, `src/models.rs`,
 | Eriskii/erisinky v0.2.0/0.2.1 | Yes | DSpark (`src/spec.rs`, `src/dspark.rs`, `src/verify.metal`), turbo presets, `--fast` default ON, auto-download in `src/models.rs` |
 | djkz/erisinky turbo-varloop | Yes | Variable passes in `src/engine.rs`, policies in `src/varloop_bench.rs`, trainer in `tools/varloop/` |
 | thinkingmachines/TML-d24-varloop-research | Yes (HF API metadata via `provenance.py`) | Apache-2.0, ungated, commit `422ff4f8`; one 18.19 GiB pre-quantized safetensors plus a 0.59 GiB `mtp.safetensors`; no GGUF published |
-| `scripts/ops/provenance/allowlist.json` | Yes | `thinkingmachines` is in no tier |
+| `scripts/ops/provenance/allowlist.json` | Yes | `thinkingmachines` was in no tier; PR #219 (`fc066a3`) added it to `origin` |
 | mlx / llama.cpp | N/A | Not used by this design |
 
 ### Key Discoveries
@@ -210,13 +210,13 @@ logs, diffstats, `README.md`, `docs/varloop_report.md`, `src/models.rs`,
   GGUF is published there, so djkz's 16.3 GiB Q4_K_M figure is unverified.
   *Source: `provenance.py hf-meta` and `fetch_hf_model_meta`, 2026-12-02; T2
   `018-research-4`.*
-- **✅ Verified** (source search) `thinkingmachines` is in no allowlist tier.
-  The `origin` tier lists Qwen, openai, zai-org, moonshotai, deepseek-ai,
+- **✅ Verified** (source search) When this RDR was drafted, `thinkingmachines`
+  was in no allowlist tier. The `origin` tier listed Qwen, openai, zai-org, moonshotai, deepseek-ai,
   google, meta-llama, mistralai, nvidia, prism-ml and BAAI. The served Inkling
   GGUF came through the packager `lmstudio-community`, `derived_from`
   `thinkingmachines/Inkling-2-Mini@ed40e7da`. Any file fetched from Thinking
-  Machines, both drafters included, needs Sam to add `thinkingmachines` to
-  `origin`. *Source: `scripts/ops/provenance/allowlist.json`,
+  Machines, both drafters included, needed `thinkingmachines` in `origin`;
+  PR #219 (`fc066a3`, 2026-12-02) added it. *Source: `scripts/ops/provenance/allowlist.json`,
   `models/MANIFEST.json`; T2 `018-research-5`.*
 - **❓ Assumed** (docs only) How the pre-quantized varloop checkpoint becomes a
   GGUF that phlegethon loads, and that GGUF's size and quality, are unknown.
