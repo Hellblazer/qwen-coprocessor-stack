@@ -2,7 +2,7 @@
 title: "Inkling turbo in phlegethon: DSpark speculative decoding, turbo presets and the variable-loop model, served through serve-openai"
 id: RDR-018
 type: Feature
-status: accepted
+status: deferred
 priority: high
 author: hal
 reviewed-by: self
@@ -663,3 +663,4 @@ them starts.
 
 - 2026-12-02: Gate round 1 — PASSED (0 Critical, 11 Significant, 0 ship-blocker(s)); blob `feea95cae3b7`; critique `qwen-coprocessor-stack_rdr/018-gate-critique-2026-12-02-r1`.
 - 2026-12-03: Gate round 2 — PASSED (0 Critical, 2 Significant, 0 ship-blocker(s)); blob `987d9ea1e8e8`; critique `qwen-coprocessor-stack_rdr/018-gate-critique-2026-12-03-r2`.
+- 2026-12-04: Deferred (Sam, ask `rdr018-no-m4-route`, option 2). Phase 0 failed A2: upstream DSpark aborts on the M4 Max because verify needs the fp16 hgemm engine, whose layout check fails there (bead pxky.1). The turbo presets and L17 steering take effect only inside that verify step, so dropping DSpark leaves nothing to serve faster on the stock model (T2 `qwen-coprocessor-stack_rdr/018-replan-source-check-2026-12-04`). Resumes on M5 hardware or an M4 verify path. The drafter manifest entry (PR #220) stays open.

@@ -32,4 +32,4 @@ namespace) for cross-session discoverability.
 | 015 | Closed | design       | [codeIntel agent-lsp daemon lifecycle — document TS/Go daemon-broker warm reuse and the in-process jdtls model; defer any spawn-concurrency cap](RDR-015-codeintel-agent-lsp-daemon-lifecycle.md) |
 | 016 | Closed | design       | [Model and runtime provenance — pinned-source fetch, hash-verified lineage, committed manifest, hooks/skills that make the unverified path the hard path](RDR-016-model-binary-provenance.md) |
 | 017 | Closed | design       | [Inkling 2 Mini on erisinky — OpenAI-compatible serving, self-built runtime provenance, an inkling-mac keepalive slot, and gated .ikv KV-cartridge reuse](RDR-017-erisinky-inkling-backend-and-ikv.md) |
-| 018 | Accepted | design       | [Inkling turbo in phlegethon — DSpark speculative decoding, turbo presets and the variable-loop model, served through serve-openai](RDR-018-inkling-turbo-dspark-varloop.md) |
+| 018 | Deferred | design       | [Inkling turbo in phlegethon — DSpark speculative decoding, turbo presets and the variable-loop model, served through serve-openai](RDR-018-inkling-turbo-dspark-varloop.md) |
