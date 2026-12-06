@@ -59,8 +59,6 @@ export interface SessionPool {
    * use (a single global flag would miss it; per-spawn would storm the log).
    */
   headersWarned: Set<string>;
-  /** Backend ids already warned about an un-forwardable `provider` (bead mxwm); same scope as `headersWarned`. */
-  providerWarned: Set<string>;
 }
 
 export interface CreatePoolOpts {
@@ -86,25 +84,27 @@ export function createPool(opts: CreatePoolOpts = {}): SessionPool {
     qwenRealBin: opts.qwenRealBin ?? "",
     wrapperPath: opts.wrapperPath ?? "",
     headersWarned: new Set(),
-    providerWarned: new Set(),
   };
 }
 
 /**
- * WARN once (per `backend.id`, per process) when an agentic spawn routes to a
- * backend that declares custom `headers` (RDR-012 §Decision item 2, gate S2).
+ * WARN once (per `backend.id`, per process) when an agentic spawn routes to an
+ * openrouter.ai backend that declares an `HTTP-Referer` header (RDR-012 item 2,
+ * narrowed by bead yrv7).
  *
- * Those headers (e.g. OpenRouter's `HTTP-Referer` / `X-Title` attribution) are
- * NOT forwarded on the agentic path: `@qwen-code/sdk` authenticates via env and
- * exposes no request-header channel. They ARE honored on the direct-HTTP tools
- * (qwen_chat / qwen_oneshot_vision / qwen_embed / qwen_rerank / qwen_tokenize).
- * OpenRouter functions without them; only dashboard attribution is affected.
+ * The agentic path now carries a backend's `provider` and custom headers through
+ * the per-spawn system settings file (`agentic-settings.ts`), so the one header
+ * that still does not arrive is `HTTP-Referer` on OpenRouter: qwen-code's
+ * OpenRouter provider class sets `HTTP-Referer` and `X-OpenRouter-Title` after
+ * spreading the custom headers, overwriting ours. `X-Title` and every other
+ * custom header pass. Attribution only; OpenRouter works without it.
  *
- * Logs only the header NAMES (keys), never their values. The dedup Set lives on
- * the pool so the warning fires once per distinct backend, not per spawn.
+ * Logs only the header NAME, never a value. The dedup Set lives on the pool so
+ * the warning fires once per distinct backend, not per spawn.
  */
 export function warnAgenticHeadersDropped(pool: SessionPool, backend: Backend): void {
-  const names = backend.headers ? Object.keys(backend.headers) : [];
+  if (!isOpenRouterUrl(backend.url)) return;
+  const names = Object.keys(backend.headers ?? {}).filter((n) => n.toLowerCase() === "http-referer");
   if (names.length === 0) return;
   if (pool.headersWarned.has(backend.id)) return;
   pool.headersWarned.add(backend.id);
@@ -114,33 +114,18 @@ export function warnAgenticHeadersDropped(pool: SessionPool, backend: Backend): 
       backend_id: backend.id,
       header_names: names,
     },
-    "backend.headers are not forwarded on the agentic path (SDK has no header " +
-      "channel); they are honored only on the direct-HTTP tools",
+    "backend HTTP-Referer is overwritten by qwen-code on openrouter.ai (X-Title and other " +
+      "custom headers are forwarded); it is honored on the direct-HTTP tools",
   );
 }
 
-/**
- * WARN once (per `backend.id`, per process) when an agentic spawn routes to a
- * backend that declares an OpenRouter `provider` routing object (bead mxwm).
- * `provider` is a request-body field and `@qwen-code/sdk` has no body channel,
- * so on qwen_spawn / qwen_oneshot / qwen_dispatch (which spawns through the
- * same path) OpenRouter picks the provider itself. The
- * direct-HTTP tools do send it. Logs the field names only.
- */
-export function warnAgenticProviderDropped(pool: SessionPool, backend: Backend): void {
-  const provider = declaredProvider(backend);
-  if (provider === undefined) return;
-  if (pool.providerWarned.has(backend.id)) return;
-  pool.providerWarned.add(backend.id);
-  log.warn(
-    {
-      event_type: "agentic_provider_not_forwarded",
-      backend_id: backend.id,
-      provider_fields: Object.keys(provider),
-    },
-    "backend.provider is not forwarded on the agentic path (SDK has no request-body " +
-      "channel), so OpenRouter chooses the provider; it is honored only on the direct-HTTP tools",
-  );
+function isOpenRouterUrl(url: string): boolean {
+  try {
+    const host = new URL(url).hostname.toLowerCase();
+    return host === "openrouter.ai" || host.endsWith(".openrouter.ai");
+  } catch {
+    return false;
+  }
 }
 
 // ─────────────────────────────────────────────────────────────────
@@ -261,10 +246,9 @@ export async function spawnSession(
     );
   }
 
-  // RDR-012 Item2: surface (once per backend) that any declared custom headers
-  // won't reach the inner qwen-code on this agentic path.
+  // RDR-012 Item2 (narrowed by bead yrv7): surface (once per backend) that an
+  // HTTP-Referer on openrouter.ai is overwritten by qwen-code on this agentic path.
   warnAgenticHeadersDropped(pool, backend);
-  warnAgenticProviderDropped(pool, backend);
 
   // Fill in budget defaults now that the backend is known. Caller-set
   // opts win; otherwise env / config / floor(0.85 * backend.ctx_size) /

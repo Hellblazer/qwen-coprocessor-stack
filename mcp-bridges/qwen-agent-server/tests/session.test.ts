@@ -7,6 +7,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { QueryOptions, SDKMessage } from "@qwen-code/sdk";
 import type { Backend, SpawnOpts } from "../src/types.js";
 import { QwenSession, _resetEventSeq } from "../src/session.js";
+import { _cleanupAllAgenticSettings } from "../src/agentic-settings.js";
+import { existsSync, readFileSync } from "node:fs";
 // RDR-014: the server-side codeIntel expansion (applyCodeIntel) is composed with
 // buildSpawnOptsFromRaw exactly as the qwen_spawn/qwen_oneshot wire handlers do
 // it; these tests assert the resolved opts flow through QwenSession into the
@@ -214,6 +216,7 @@ describe("QwenSession", () => {
   });
 
   afterEach(() => {
+    _cleanupAllAgenticSettings();
     vi.clearAllMocks();
     // RDR-012 review: unstub env in afterEach (not inline in a test body) so a
     // failed assertion mid-test cannot leak a stubbed OPENAI_API_KEY into the
@@ -565,6 +568,110 @@ describe("QwenSession", () => {
       expect(env?.["QWEN_MODEL"]).toBe(LOCAL_BACKEND.model);
       expect(typeof env?.["OPENAI_API_KEY"]).toBe("string");
       ctrl.end();
+    });
+
+    // ── Per-spawn system settings file (beads yrv7, cimn) ──
+
+    it("points QWEN_CODE_SYSTEM_SETTINGS_PATH at a per-spawn file carrying the backend entry, for every spawn", () => {
+      for (const backend of [
+        LOCAL_BACKEND,
+        {
+          ...LOCAL_BACKEND,
+          id: "glm",
+          url: "https://openrouter.ai/api/v1",
+          model: "z-ai/glm-5.2",
+          api_key: "sk-remote-123",
+          provider: { order: ["friendli/zdr"], allow_fallbacks: false },
+          headers: { "X-Title": "t" },
+        } satisfies Backend,
+      ]) {
+        const ctrl = makeControllableIter();
+        _makeIter = () => ctrl.iter;
+        const s = new QwenSession(backend, "task", makeSpawnOpts());
+        const env = capturedOptions?.env as Record<string, string>;
+        const path = env["QWEN_CODE_SYSTEM_SETTINGS_PATH"]!;
+        expect(path).toBe(s.agenticSettingsPath);
+        const text = readFileSync(path, "utf8");
+        expect(text).not.toContain("sk-remote-123");
+        const entry = JSON.parse(text).modelProviders.openai[0];
+        expect(entry).toMatchObject({ id: backend.model, baseUrl: backend.url, envKey: "OPENAI_API_KEY" });
+        expect(entry.generationConfig.extra_body).toEqual(backend.provider === undefined ? {} : { provider: backend.provider });
+        expect(entry.generationConfig.customHeaders).toEqual(backend.headers ?? {});
+        ctrl.end();
+        s.stop();
+      }
+    });
+
+    it("logs the effective pin at spawn (INFO), without any key", () => {
+      const ctrl = makeControllableIter();
+      _makeIter = () => ctrl.iter;
+      const remote: Backend = {
+        ...LOCAL_BACKEND,
+        id: "glm",
+        api_key: "sk-remote-123",
+        provider: { order: ["friendli/zdr"] },
+        headers: { "X-Title": "t" },
+      };
+      new QwenSession(remote, "task", makeSpawnOpts());
+      const pin = logCapture.lines.find((a) => (a[0] as { event_type?: string })?.event_type === "agentic_provider_pin");
+      expect(pin).toBeDefined();
+      expect(pin![0]).toMatchObject({
+        backend_id: "glm",
+        provider: { order: ["friendli/zdr"] },
+        header_names: ["X-Title"],
+      });
+      expect(JSON.stringify(logCapture.lines)).not.toContain("sk-remote-123");
+      ctrl.end();
+    });
+
+    it("removes the settings directory on stop()", () => {
+      const ctrl = makeControllableIter();
+      _makeIter = () => ctrl.iter;
+      const s = new QwenSession(LOCAL_BACKEND, "task", makeSpawnOpts());
+      const path = s.agenticSettingsPath!;
+      expect(existsSync(path)).toBe(true);
+      s.stop();
+      expect(existsSync(path)).toBe(false);
+      expect(s.agenticSettingsPath).toBeUndefined();
+      expect(() => s.stop()).not.toThrow();
+    });
+
+    it("removes the settings directory when the SDK iterator ends in an error result or a throw", async () => {
+      for (const fail of ["result", "throw"] as const) {
+        const ctrl = makeControllableIter();
+        _makeIter = () => ctrl.iter;
+        const s = new QwenSession(LOCAL_BACKEND, "task", makeSpawnOpts());
+        const path = s.agenticSettingsPath!;
+        expect(existsSync(path)).toBe(true);
+        if (fail === "result") {
+          ctrl.push({ ...resultMsg("x"), is_error: true, subtype: "error_during_execution" } as unknown as SDKMessage);
+        } else {
+          ctrl.error(new Error("boom"));
+        }
+        await flush();
+        expect(s.state).toBe("error");
+        expect(existsSync(path)).toBe(false);
+      }
+    });
+
+    it("removes the settings directory when query() throws during construction", () => {
+      _makeIter = () => {
+        throw new Error("cannot start");
+      };
+      expect(() => new QwenSession(LOCAL_BACKEND, "task", makeSpawnOpts())).toThrow("cannot start");
+      const pin = logCapture.lines.find((a) => (a[0] as { event_type?: string })?.event_type === "agentic_provider_pin");
+      expect(existsSync((pin![0] as { settings_path: string }).settings_path)).toBe(false);
+    });
+
+    it("keeps the settings directory while the session idles between turns", async () => {
+      const ctrl = makeControllableIter();
+      _makeIter = () => ctrl.iter;
+      const s = new QwenSession(LOCAL_BACKEND, "task", makeSpawnOpts());
+      ctrl.push(resultMsg("turn one"));
+      await flush();
+      expect(s.state).toBe("idle");
+      expect(existsSync(s.agenticSettingsPath!)).toBe(true);
+      s.stop();
     });
 
     it("forwards the backend's own api_key as OPENAI_API_KEY (RDR-012)", () => {

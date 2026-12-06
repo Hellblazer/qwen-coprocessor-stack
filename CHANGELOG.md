@@ -18,11 +18,19 @@ the **Claude Code plugin** at `.claude-plugin/plugin.json`.
 
 - A backend may carry `provider`, OpenRouter's provider routing object (`order`, `only`, `ignore`, `allow_fallbacks`,
   `quantizations`, ...). The supervisor sends it unchanged in the request body on `qwen_chat`, `qwen_oneshot_vision`,
-  `qwen_embed`, `qwen_rerank` and `qwen_tokenize`. The agentic path (`qwen_spawn`, `qwen_oneshot`, `qwen_dispatch`)
-  cannot carry it and WARNs once per backend (`agentic_provider_not_forwarded`); that is where tool calls happen, so
-  the tool-call reliability that motivates the field (across 48 models, a median 25x gap in invalid tool calls between
-  a model's worst and best provider, blog.dottxt.ai) does not reach agentic work yet. Example on `glm-openrouter` in
+  `qwen_embed`, `qwen_rerank` and `qwen_tokenize`, and, through the per-spawn settings file below, on the agentic path
+  (`qwen_spawn`, `qwen_oneshot`, `qwen_dispatch`), where tool calls happen: across 48 models, a median 25x gap in invalid
+  tool calls between a model's worst and best provider (blog.dottxt.ai). Example on `glm-openrouter` in
   `config/coprocessor-pool-openrouter.example.json`; recipe in `docs/USER_GUIDE.md`. (mxwm)
+- Every agentic spawn writes a qwen-code system settings file (`QWEN_CODE_SYSTEM_SETTINGS_PATH`, a private `qwen-agentic-<pid>-*`
+  temp directory, 0700/0600, removed when the session ends; a startup sweep removes directories of dead supervisors).
+  It holds one `modelProviders.openai` entry for the backend with its `provider` as `extra_body.provider` and its `headers`
+  as `customHeaders`, so both now reach the agentic request; the API key is never written. An existing system settings
+  file and `system-defaults.json` are copied in and merged, not bypassed. Header names that carry credentials and values
+  containing `$` are left out with a WARN. `HTTP-Referer` on `openrouter.ai` still does not arrive (qwen-code overwrites
+  it): `agentic_headers_not_forwarded` now fires only for that, and `agentic_provider_not_forwarded` is gone. INFO
+  `agentic_provider_pin` at each spawn names the effective pin. Integration test:
+  `tests/integration/agentic-provider.test.ts`. (yrv7)
 
 ### Changed
 
@@ -67,6 +75,14 @@ the **Claude Code plugin** at `.claude-plugin/plugin.json`.
 - `provenance.py check-path --verify-sha256`: hashes the local file at PATH and compares it with the
   manifest's sha256. Refuses a missing file, a symlink, a non-regular file and anything over 512 MiB.
   Without the flag `check-path` is unchanged (RDR-017 P2, gj36.3.6).
+
+### Fixed
+
+- A `.qwen/settings.json` (user or project) with a `modelProviders.openai` entry whose `id` equals the backend's model no
+  longer redirects an agentic spawn: the request went to the entry's `baseUrl`, or to api.openai.com when it had none,
+  carrying the supervisor's resolved key. The per-spawn system settings entry replaces the user's and the project's.
+  Side effect: a `model.generationConfig` in user, project or admin settings (`samplingParams`, `extra_body`,
+  `timeout`, `contextWindowSize`, ...) no longer applies to agentic spawns. (cimn)
 
 ## [0.14.0] - 2026-10-12
 

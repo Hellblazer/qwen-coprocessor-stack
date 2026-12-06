@@ -54,6 +54,7 @@ import {
 } from "./dispatch-tool.js";
 import { callerSuppliedWorktree, executorManagedWorktree, worktreeDiffersFromBase, worktreePath } from "./worktree.js";
 import { QwenSession } from "./session.js";
+import { sweepAgenticSettingsDirs } from "./agentic-settings.js";
 import {
   createPool,
   reapSweep,
@@ -1665,6 +1666,9 @@ async function main(): Promise<void> {
   );
 
   const pool = createPool({ qwenRealBin, wrapperPath });
+  // Bead yrv7: remove per-spawn qwen-code settings directories that a supervisor
+  // killed without cleanup left in the temp dir (own prefix, dead pid only).
+  sweepAgenticSettingsDirs();
   // Per-session settings from the human-operated settings page (bead 9sm2).
   // In memory only. Everything the model can reach gets the read-only `view`;
   // the `writer` goes to the settings page and nowhere else.

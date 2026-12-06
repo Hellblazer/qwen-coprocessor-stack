@@ -347,8 +347,10 @@ Notes on these selectors:
 A backend can set `api_key` or `api_key_env`, and `headers`. The
 [RDR-012](rdr/RDR-012-agentic-path-remote-credentials.md) record explains the
 design. The credential is sent on both the direct path and the agentic path.
-The `headers` field is sent only on the direct HTTP tools. The agentic SDK has
-no channel for request headers. The supervisor logs a warning once per such
+The `headers` field is sent on the direct HTTP tools and, through a per-spawn
+qwen-code system settings file, on the agentic path (bead yrv7; see
+USER_GUIDE, "Choose the OpenRouter provider"). qwen-code overwrites
+`HTTP-Referer` on openrouter.ai; the supervisor logs a warning once per such
 backend (`agentic_headers_not_forwarded`).
 
 The capacity heuristic does not suit a large remote endpoint. Pin that backend

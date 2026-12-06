@@ -321,13 +321,14 @@ Start from [`config/coprocessor-pool-openrouter.example.json`](../config/coproce
   the supervisor. If the variable is unset, the agent path sends no key and logs
   `agentic_api_key_env_unset`. The provider then rejects the request. The direct
   HTTP path leaves out the header.
-- **Extra headers work only on direct HTTP tools.** `headers` (for example the
-  OpenRouter attribution headers `HTTP-Referer` and `X-Title`) are sent by
-  `qwen_chat`, `qwen_oneshot_vision`, `qwen_embed`, `qwen_rerank`, and
-  `qwen_tokenize`. They are not sent on the agent path (`qwen_spawn` and
-  `qwen_oneshot`). The SDK has no channel for request headers, so the supervisor
-  logs `agentic_headers_not_forwarded` once per backend. OpenRouter works without
-  the headers.
+- **Extra headers reach both paths, with one exception.** `headers` (for example
+  the OpenRouter attribution headers `HTTP-Referer` and `X-Title`) are sent by
+  the direct HTTP tools and, through the per-spawn settings file, on the agent
+  path (`qwen_spawn`, `qwen_oneshot`, `qwen_dispatch`). On `openrouter.ai`
+  qwen-code overwrites `HTTP-Referer` on the agent path, and the supervisor logs
+  `agentic_headers_not_forwarded` once per such backend. Credential-like header
+  names and values containing `$` are not written to the file. See "Choose the
+  OpenRouter provider".
 - **Do not rely on the capacity estimate for a remote heavy backend.** The
   estimate is based on prompt size, and it does not fit a remote endpoint. Pin the
   backend with `opts.backend`, or route by `role`.
@@ -421,19 +422,69 @@ supervisor sends it unchanged as the request body's `provider` field:
   passes through. OpenRouter checks the object; the supervisor checks only
   that it is a JSON object.
 
-It works on the direct-HTTP tools: `qwen_chat`, `qwen_oneshot_vision`,
-`qwen_embed`, `qwen_rerank` and `qwen_tokenize`. It does not work on
-`qwen_spawn`, `qwen_oneshot` or `qwen_dispatch`, because `@qwen-code/sdk` has
-no way to add a field to the request body. There the supervisor logs
-`agentic_provider_not_forwarded` once per backend and OpenRouter picks the
-provider.
+It works on every path:
 
-None of the direct-HTTP tools sends tools to the model, so none of them makes
-tool calls. Tool calls happen on the agentic path, which does not carry
-`provider` yet. Today the field chooses who serves `qwen_chat` and the other
-direct calls (availability, price, quantization); it does not yet improve
-tool-call reliability. A backend whose `provider` is not a JSON object is
-logged once (`config_invalid`) and ignored; an empty object is ignored.
+- The direct-HTTP tools (`qwen_chat`, `qwen_oneshot_vision`, `qwen_embed`,
+  `qwen_rerank`, `qwen_tokenize`) put it in the request body.
+- `qwen_spawn`, `qwen_oneshot` and `qwen_dispatch`, where tool calls happen,
+  carry it through a per-spawn qwen-code settings file (next section). The
+  supervisor logs `agentic_provider_pin` at each spawn, naming the backend and
+  the `provider` it sends.
+
+A backend whose `provider` is not a JSON object is logged once
+(`config_invalid`) and ignored; an empty object is ignored. A string in
+`provider` that contains `$` is left out of the agentic settings file with a
+warning (`agentic_provider_refused`), because qwen-code expands `$VAR` in its
+settings from its own environment.
+
+#### How the agentic path carries it
+
+`@qwen-code/sdk` has no way to add a body field or a header, but the qwen-code
+CLI it runs reads a system settings file from `QWEN_CODE_SYSTEM_SETTINGS_PATH`.
+For every agentic spawn the supervisor writes one in a private temp directory
+(`qwen-agentic-<pid>-*`, mode 0700, file 0600) and removes it when the session
+ends. The file holds a single `modelProviders.openai` entry for the chosen
+backend: its model id, URL, `provider` (as `extra_body.provider`) and `headers`
+(as `customHeaders`). The API key is not written; the entry names
+`OPENAI_API_KEY`, which the supervisor puts in the CLI's environment. A
+supervisor that was killed leaves its directory behind; the next supervisor
+removes directories whose pid is dead at startup.
+
+Consequences:
+
+- The entry is written for every agentic spawn, with or without `provider` or
+  `headers`. The system layer wins and its `modelProviders` replaces the user's
+  and the project's, so a `.qwen/settings.json` with an entry for the same
+  model id can no longer redirect the backend's URL or key.
+- qwen-code takes every generation setting from that entry. A
+  `model.generationConfig` in your user, project or admin settings (`extra_body`,
+  `samplingParams`, `timeout`, `maxRetries`, `contextWindowSize`, ...) does not
+  apply to an agentic spawn. The context window comes from the model id, and
+  `max_output_tokens` still works.
+- An existing system settings file (`QWEN_CODE_SYSTEM_SETTINGS_PATH`, else
+  `/Library/Application Support/QwenCode/settings.json` on macOS) and its
+  `system-defaults.json` still apply: the supervisor copies them into the
+  per-spawn directory and merges its entry in. Only `$version: 3` files are
+  merged; any other file is skipped with a warning
+  (`agentic_settings_existing_not_merged`).
+- Header names that carry credentials (`Authorization`, `X-API-Key`, `api-key`,
+  `Cookie`, `Proxy-Authorization`) and header values containing `$` are left out
+  of the file with a warning (`agentic_header_refused`; names only). The
+  Authorization header on the agentic path is the `api_key`, as before.
+- `HTTP-Referer` does not arrive on `openrouter.ai`: qwen-code's OpenRouter
+  client sets it after the custom headers. `X-Title` and other custom headers
+  do. The supervisor logs `agentic_headers_not_forwarded` once per backend that
+  declares `HTTP-Referer` on an openrouter.ai URL.
+- A subagent (`opts.agents`) inherits the parent's generation config, so a
+  subagent on a different model carries this backend's `provider`. With
+  `allow_fallbacks: false` that can fail the subagent's request.
+- qwen-code retries 429 and 503 against the same pin (up to 10 times, 60 s
+  apart), so with `allow_fallbacks: false` an outage of the pinned providers
+  fails after those retries.
+- If a later qwen-code stops honoring the system settings file, the pin goes
+  away without an error. `tests/integration/agentic-provider.test.ts` drives the
+  real path against a capture server and fails when that happens; run it
+  (`npm run test:integration`) when you change the qwen-code version.
 
 The rates move from day to day, so an order is a snapshot. The example's
 order is from providers.dottxt.ai's 7-day window ending 2026-12-04. Check the

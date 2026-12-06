@@ -185,6 +185,12 @@ export interface Backend {
    * `HTTP-Referer` / `X-Title`) or custom routing tags. Merged after the
    * supervisor's built-in headers (Content-Type, Authorization), so
    * caller-supplied entries can override defaults.
+   *
+   * On the agentic path they travel as `customHeaders` of the per-spawn
+   * settings file, except credential-like names (Authorization, X-API-Key,
+   * api-key, Cookie, Proxy-Authorization) and values containing `$`, which are
+   * left out with a WARN; and qwen-code overwrites `HTTP-Referer` on
+   * openrouter.ai.
    */
   headers?: Record<string, string>;
   /**
@@ -198,12 +204,11 @@ export interface Backend {
    * endpoint slug (`deepinfra/fp8`). OpenRouter validates the object; the
    * supervisor checks only that it is a JSON object.
    *
-   * Honored on the direct-HTTP tools (qwen_chat, qwen_oneshot_vision,
-   * qwen_embed, qwen_rerank, qwen_tokenize). NOT forwarded on the agentic
-   * path (qwen_spawn / qwen_oneshot / qwen_dispatch), which is where tool
-   * calls happen: `@qwen-code/sdk` has no request-body
-   * channel, so the supervisor WARNs once per backend
-   * (`agentic_provider_not_forwarded`).
+   * Honored on every path. The direct-HTTP tools (qwen_chat,
+   * qwen_oneshot_vision, qwen_embed, qwen_rerank, qwen_tokenize) put it in the
+   * request body. The agentic path (qwen_spawn / qwen_oneshot / qwen_dispatch)
+   * carries it as `extra_body.provider` of the per-spawn qwen-code system
+   * settings file (`agentic-settings.ts`, bead yrv7).
    */
   provider?: ProviderRouting;
 }
