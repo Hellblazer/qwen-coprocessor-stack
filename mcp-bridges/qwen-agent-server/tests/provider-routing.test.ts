@@ -120,6 +120,11 @@ describe("withProviderRouting", () => {
     expect(out.provider).toEqual({ order: ["deepinfra/fp8"] });
   });
 
+  it("treats an empty provider object as absent", () => {
+    const body = { model: "m" };
+    expect(withProviderRouting({ ...BASE, provider: {} }, body)).toBe(body);
+  });
+
   it("ignores a provider value that is not a JSON object", () => {
     const body = { model: "m" };
     for (const bad of [null, "friendli", ["friendli"], 3, true]) {

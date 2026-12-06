@@ -14,6 +14,7 @@ import type { Backend, SpawnOpts } from "./types.js";
 import { QwenSession } from "./session.js";
 import { chooseBackend, getSessionBudgetDefaults, loadBackends } from "./backends.js";
 import { pinOnlyHint } from "./pin-only.js";
+import { declaredProvider } from "./openai-compat.js";
 import type { ResolveExtensionsResult } from "./extensions.js";
 
 const log = createLogger("qwen-pool");
@@ -122,12 +123,13 @@ export function warnAgenticHeadersDropped(pool: SessionPool, backend: Backend): 
  * WARN once (per `backend.id`, per process) when an agentic spawn routes to a
  * backend that declares an OpenRouter `provider` routing object (bead mxwm).
  * `provider` is a request-body field and `@qwen-code/sdk` has no body channel,
- * so on qwen_spawn / qwen_oneshot OpenRouter picks the provider itself. The
+ * so on qwen_spawn / qwen_oneshot / qwen_dispatch (which spawns through the
+ * same path) OpenRouter picks the provider itself. The
  * direct-HTTP tools do send it. Logs the field names only.
  */
 export function warnAgenticProviderDropped(pool: SessionPool, backend: Backend): void {
-  const provider: unknown = backend.provider;
-  if (typeof provider !== "object" || provider === null || Array.isArray(provider)) return;
+  const provider = declaredProvider(backend);
+  if (provider === undefined) return;
   if (pool.providerWarned.has(backend.id)) return;
   pool.providerWarned.add(backend.id);
   log.warn(

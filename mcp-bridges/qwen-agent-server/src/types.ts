@@ -189,9 +189,10 @@ export interface Backend {
   headers?: Record<string, string>;
   /**
    * OpenRouter provider routing (bead mxwm), sent unchanged as the request
-   * body's `provider` field. Use it to pin a model to the endpoints that
-   * serve it well: tool-call failure rates for one model differ by about
-   * 25x between OpenRouter providers. Example:
+   * body's `provider` field. Use it to choose which OpenRouter providers
+   * serve the model (across 48 models, the median gap between a model's
+   * worst and best provider in invalid tool calls was about 25x, week of
+   * 24-30 Nov 2026, blog.dottxt.ai). Example:
    * `{ "order": ["friendli/zdr", "wafer"], "allow_fallbacks": false }`.
    * `order`, `only` and `ignore` take a base provider slug or an exact
    * endpoint slug (`deepinfra/fp8`). OpenRouter validates the object; the
@@ -199,7 +200,8 @@ export interface Backend {
    *
    * Honored on the direct-HTTP tools (qwen_chat, qwen_oneshot_vision,
    * qwen_embed, qwen_rerank, qwen_tokenize). NOT forwarded on the agentic
-   * path (qwen_spawn / qwen_oneshot): `@qwen-code/sdk` has no request-body
+   * path (qwen_spawn / qwen_oneshot / qwen_dispatch), which is where tool
+   * calls happen: `@qwen-code/sdk` has no request-body
    * channel, so the supervisor WARNs once per backend
    * (`agentic_provider_not_forwarded`).
    */
@@ -207,8 +209,8 @@ export interface Backend {
 }
 
 /**
- * OpenRouter's request-body `provider` object. The listed fields are the
- * ones this repo's examples use; any other field OpenRouter accepts
+ * OpenRouter's request-body `provider` object. The listed fields are typed
+ * for convenience; any other field OpenRouter accepts
  * (`sort`, `zdr`, `data_collection`, `max_price`, ...) passes through.
  */
 export interface ProviderRouting {

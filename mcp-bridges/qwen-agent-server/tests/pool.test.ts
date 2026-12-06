@@ -456,6 +456,8 @@ describe("SessionPool", () => {
       const pool = createPool();
       warnAgenticProviderDropped(pool, LOCAL_BACKEND);
       warnAgenticProviderDropped(pool, { ...LOCAL_BACKEND, id: "x", provider: "friendli" } as unknown as Backend);
+      warnAgenticProviderDropped(pool, { ...LOCAL_BACKEND, id: "y", provider: ["friendli"] } as unknown as Backend);
+      warnAgenticProviderDropped(pool, { ...LOCAL_BACKEND, id: "z", provider: {} });
       expect(providerWarns()).toHaveLength(0);
     });
 

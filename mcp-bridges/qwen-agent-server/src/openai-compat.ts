@@ -29,7 +29,10 @@
 //   - module-specific error codes (kept in each caller for type-safety
 //     of the public error union)
 
+import { createLogger } from "./log.js";
 import type { Backend } from "./types.js";
+
+const log = createLogger("openai-compat");
 
 /**
  * Outcome of a dispatch attempt. Discriminated by `ok`.
@@ -194,16 +197,41 @@ function isJsonObject(v: unknown): v is Record<string, unknown> {
   return typeof v === "object" && v !== null && !Array.isArray(v);
 }
 
+const malformedProviderWarned = new Set<string>();
+
+/**
+ * The backend's `provider` when it is a non-empty JSON object, else
+ * `undefined` (bead mxwm). The one test both the request path and the
+ * agentic WARN use, so they cannot disagree about what counts as declared.
+ * A declared value that is not a JSON object is logged once per backend id
+ * (`config_invalid`) and treated as absent; `{}` is absent without a log.
+ */
+export function declaredProvider(backend: Backend): Record<string, unknown> | undefined {
+  const provider: unknown = backend.provider;
+  if (provider === undefined) return undefined;
+  if (!isJsonObject(provider)) {
+    if (!malformedProviderWarned.has(backend.id)) {
+      malformedProviderWarned.add(backend.id);
+      log.warn(
+        { event_type: "config_invalid", backend_id: backend.id, field: "provider" },
+        "backend.provider is not a JSON object; ignored",
+      );
+    }
+    return undefined;
+  }
+  return Object.keys(provider).length > 0 ? provider : undefined;
+}
+
 /**
  * Add the backend's OpenRouter `provider` routing object to a request body
  * (bead mxwm). Returns `body` itself, unchanged, when the backend declares
- * no provider, when the value is not a JSON object, or when the body already
- * carries a `provider` (the request wins over the backend). Otherwise returns
- * a shallow copy with `provider` added; the caller's object is not mutated.
+ * no provider (see `declaredProvider`) or when the body already carries a
+ * `provider` (the request wins over the backend). Otherwise returns a
+ * shallow copy with `provider` added; the caller's object is not mutated.
  */
 export function withProviderRouting(backend: Backend, body: unknown): unknown {
-  const provider: unknown = backend.provider;
-  if (!isJsonObject(provider) || !isJsonObject(body)) return body;
+  const provider = declaredProvider(backend);
+  if (provider === undefined || !isJsonObject(body)) return body;
   if (body["provider"] !== undefined) return body;
   return { ...body, provider };
 }

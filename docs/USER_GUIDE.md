@@ -396,12 +396,13 @@ are `pin_only`. They are reasoning models, so set a generous `max_tokens`.
 
 ### Choose the OpenRouter provider
 
-OpenRouter serves one model from several providers, and they differ. For the
-same model, the share of tool calls that come back invalid differs by about 25
-times between providers, and the model maker's own endpoint is often near the
-bottom (blog.dottxt.ai, "Your open model isn't bad at tool calling"; daily
-rates at providers.dottxt.ai). Without a choice, OpenRouter picks a provider
-for each request.
+OpenRouter serves one model from several providers, and they differ. dottxt
+measured OpenRouter's tool calls that failed to parse, per provider, for 48
+models in the week of 24-30 November 2026. For the median model, the worst
+provider's rate was about 25 times the best's, and the model maker's own
+endpoint was usually not the best (blog.dottxt.ai, "Your open model isn't bad
+at tool calling"; daily rates at providers.dottxt.ai). Without a choice,
+OpenRouter picks a provider for each request.
 
 A backend's `provider` field is OpenRouter's provider routing object. The
 supervisor sends it unchanged as the request body's `provider` field:
@@ -411,8 +412,9 @@ supervisor sends it unchanged as the request body's `provider` field:
 ```
 
 - `order` lists providers to try first. A base slug (`deepinfra`) matches every
-  endpoint of that provider; an endpoint slug (`deepinfra/fp8`) matches one.
-  `only` and `ignore` take the same slugs.
+  eligible endpoint of that provider, which for an open-weight model can
+  include its priority endpoint; an endpoint slug (`deepinfra/fp8`) matches
+  one. `only` and `ignore` take the same slugs.
 - `allow_fallbacks: false` fails the request when none of the listed providers
   can serve it. `true` lets OpenRouter go on to the others.
 - Any other field OpenRouter accepts (`quantizations`, `sort`, `zdr`, ...)
@@ -421,13 +423,21 @@ supervisor sends it unchanged as the request body's `provider` field:
 
 It works on the direct-HTTP tools: `qwen_chat`, `qwen_oneshot_vision`,
 `qwen_embed`, `qwen_rerank` and `qwen_tokenize`. It does not work on
-`qwen_spawn` or `qwen_oneshot`, because `@qwen-code/sdk` has no way to add a
-field to the request body. There the supervisor logs
+`qwen_spawn`, `qwen_oneshot` or `qwen_dispatch`, because `@qwen-code/sdk` has
+no way to add a field to the request body. There the supervisor logs
 `agentic_provider_not_forwarded` once per backend and OpenRouter picks the
 provider.
 
-The rates move from day to day, so an order is a snapshot. Check
-providers.dottxt.ai for the model before you set one.
+None of the direct-HTTP tools sends tools to the model, so none of them makes
+tool calls. Tool calls happen on the agentic path, which does not carry
+`provider` yet. Today the field chooses who serves `qwen_chat` and the other
+direct calls (availability, price, quantization); it does not yet improve
+tool-call reliability. A backend whose `provider` is not a JSON object is
+logged once (`config_invalid`) and ignored; an empty object is ignored.
+
+The rates move from day to day, so an order is a snapshot. The example's
+order is from providers.dottxt.ai's 7-day window ending 2026-12-04. Check the
+page for the model before you set one.
 
 ## Dispatch a repo task
 
