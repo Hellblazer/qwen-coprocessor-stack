@@ -58,6 +58,8 @@ export interface SessionPool {
    * use (a single global flag would miss it; per-spawn would storm the log).
    */
   headersWarned: Set<string>;
+  /** Backend ids already warned about an un-forwardable `provider` (bead mxwm); same scope as `headersWarned`. */
+  providerWarned: Set<string>;
 }
 
 export interface CreatePoolOpts {
@@ -83,6 +85,7 @@ export function createPool(opts: CreatePoolOpts = {}): SessionPool {
     qwenRealBin: opts.qwenRealBin ?? "",
     wrapperPath: opts.wrapperPath ?? "",
     headersWarned: new Set(),
+    providerWarned: new Set(),
   };
 }
 
@@ -112,6 +115,29 @@ export function warnAgenticHeadersDropped(pool: SessionPool, backend: Backend): 
     },
     "backend.headers are not forwarded on the agentic path (SDK has no header " +
       "channel); they are honored only on the direct-HTTP tools",
+  );
+}
+
+/**
+ * WARN once (per `backend.id`, per process) when an agentic spawn routes to a
+ * backend that declares an OpenRouter `provider` routing object (bead mxwm).
+ * `provider` is a request-body field and `@qwen-code/sdk` has no body channel,
+ * so on qwen_spawn / qwen_oneshot OpenRouter picks the provider itself. The
+ * direct-HTTP tools do send it. Logs the field names only.
+ */
+export function warnAgenticProviderDropped(pool: SessionPool, backend: Backend): void {
+  const provider: unknown = backend.provider;
+  if (typeof provider !== "object" || provider === null || Array.isArray(provider)) return;
+  if (pool.providerWarned.has(backend.id)) return;
+  pool.providerWarned.add(backend.id);
+  log.warn(
+    {
+      event_type: "agentic_provider_not_forwarded",
+      backend_id: backend.id,
+      provider_fields: Object.keys(provider),
+    },
+    "backend.provider is not forwarded on the agentic path (SDK has no request-body " +
+      "channel), so OpenRouter chooses the provider; it is honored only on the direct-HTTP tools",
   );
 }
 
@@ -236,6 +262,7 @@ export async function spawnSession(
   // RDR-012 Item2: surface (once per backend) that any declared custom headers
   // won't reach the inner qwen-code on this agentic path.
   warnAgenticHeadersDropped(pool, backend);
+  warnAgenticProviderDropped(pool, backend);
 
   // Fill in budget defaults now that the backend is known. Caller-set
   // opts win; otherwise env / config / floor(0.85 * backend.ctx_size) /

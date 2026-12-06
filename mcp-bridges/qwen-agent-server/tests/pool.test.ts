@@ -112,6 +112,7 @@ import {
   lruEvict,
   reapSweep,
   warnAgenticHeadersDropped,
+  warnAgenticProviderDropped,
 } from "../src/pool.js";
 
 // ─────────────────────────────────────────────────────────────────
@@ -417,6 +418,58 @@ describe("SessionPool", () => {
       pool.backends.splice(0, pool.backends.length, { ...HEADERS_BACKEND });
       await spawnSession(pool, "task B", {});
       expect(headerWarns()).toHaveLength(1);
+    });
+  });
+
+  // ── Agentic provider-routing WARN-once (bead mxwm) ──
+  describe("warnAgenticProviderDropped", () => {
+    const PROVIDER_BACKEND: Backend = {
+      ...LOCAL_BACKEND,
+      id: "glm-openrouter",
+      provider: { order: ["friendli/zdr", "wafer"], allow_fallbacks: false },
+    };
+
+    const providerWarns = () =>
+      logCapture.lines.filter(
+        (a) => (a[0] as { event_type?: string })?.event_type === "agentic_provider_not_forwarded",
+      );
+
+    it("warns once for a backend declaring provider, naming the backend and the fields", () => {
+      const pool = createPool();
+      warnAgenticProviderDropped(pool, PROVIDER_BACKEND);
+      const warns = providerWarns();
+      expect(warns).toHaveLength(1);
+      const fields = warns[0]![0] as { backend_id?: string; provider_fields?: string[] };
+      expect(fields.backend_id).toBe("glm-openrouter");
+      expect(fields.provider_fields).toEqual(["order", "allow_fallbacks"]);
+    });
+
+    it("dedups per backend.id and warns again for a different one", () => {
+      const pool = createPool();
+      warnAgenticProviderDropped(pool, PROVIDER_BACKEND);
+      warnAgenticProviderDropped(pool, PROVIDER_BACKEND);
+      warnAgenticProviderDropped(pool, { ...PROVIDER_BACKEND, id: "deepseek-pro" });
+      expect(providerWarns()).toHaveLength(2);
+    });
+
+    it("never warns for a backend without provider, or with a non-object provider", () => {
+      const pool = createPool();
+      warnAgenticProviderDropped(pool, LOCAL_BACKEND);
+      warnAgenticProviderDropped(pool, { ...LOCAL_BACKEND, id: "x", provider: "friendli" } as unknown as Backend);
+      expect(providerWarns()).toHaveLength(0);
+    });
+
+    it("is independent of the headers WARN: a backend with both warns once for each", async () => {
+      backendHolder.current = { ...PROVIDER_BACKEND, headers: { "X-Title": "app" } };
+      const pool = createPool();
+      await spawnSession(pool, "task A", {});
+      await spawnSession(pool, "task B", {});
+      expect(providerWarns()).toHaveLength(1);
+      expect(
+        logCapture.lines.filter(
+          (a) => (a[0] as { event_type?: string })?.event_type === "agentic_headers_not_forwarded",
+        ),
+      ).toHaveLength(1);
     });
   });
 

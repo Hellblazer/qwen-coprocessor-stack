@@ -187,6 +187,38 @@ export interface Backend {
    * caller-supplied entries can override defaults.
    */
   headers?: Record<string, string>;
+  /**
+   * OpenRouter provider routing (bead mxwm), sent unchanged as the request
+   * body's `provider` field. Use it to pin a model to the endpoints that
+   * serve it well: tool-call failure rates for one model differ by about
+   * 25x between OpenRouter providers. Example:
+   * `{ "order": ["friendli/zdr", "wafer"], "allow_fallbacks": false }`.
+   * `order`, `only` and `ignore` take a base provider slug or an exact
+   * endpoint slug (`deepinfra/fp8`). OpenRouter validates the object; the
+   * supervisor checks only that it is a JSON object.
+   *
+   * Honored on the direct-HTTP tools (qwen_chat, qwen_oneshot_vision,
+   * qwen_embed, qwen_rerank, qwen_tokenize). NOT forwarded on the agentic
+   * path (qwen_spawn / qwen_oneshot): `@qwen-code/sdk` has no request-body
+   * channel, so the supervisor WARNs once per backend
+   * (`agentic_provider_not_forwarded`).
+   */
+  provider?: ProviderRouting;
+}
+
+/**
+ * OpenRouter's request-body `provider` object. The listed fields are the
+ * ones this repo's examples use; any other field OpenRouter accepts
+ * (`sort`, `zdr`, `data_collection`, `max_price`, ...) passes through.
+ */
+export interface ProviderRouting {
+  order?: string[];
+  only?: string[];
+  ignore?: string[];
+  allow_fallbacks?: boolean;
+  quantizations?: string[];
+  require_parameters?: boolean;
+  [field: string]: unknown;
 }
 
 /**

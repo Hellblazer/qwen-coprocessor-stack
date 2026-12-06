@@ -16,6 +16,7 @@
 //
 // What's centralised here:
 //   - auth header resolution (api_key literal / api_key_env / extra headers)
+//   - the backend's OpenRouter `provider` routing object, added to the body
 //   - timeout via AbortController
 //   - HTTP error envelope { timeout | backend_error }
 //   - JSON parse error envelope
@@ -189,6 +190,24 @@ export function buildRequestUrl(backendUrl: string, endpoint: string): string {
   return `${base}/${endpoint.replace(/^\//, "")}`;
 }
 
+function isJsonObject(v: unknown): v is Record<string, unknown> {
+  return typeof v === "object" && v !== null && !Array.isArray(v);
+}
+
+/**
+ * Add the backend's OpenRouter `provider` routing object to a request body
+ * (bead mxwm). Returns `body` itself, unchanged, when the backend declares
+ * no provider, when the value is not a JSON object, or when the body already
+ * carries a `provider` (the request wins over the backend). Otherwise returns
+ * a shallow copy with `provider` added; the caller's object is not mutated.
+ */
+export function withProviderRouting(backend: Backend, body: unknown): unknown {
+  const provider: unknown = backend.provider;
+  if (!isJsonObject(provider) || !isJsonObject(body)) return body;
+  if (body["provider"] !== undefined) return body;
+  return { ...body, provider };
+}
+
 /**
  * POST a JSON body to an OpenAI-compatible endpoint on a backend.
  *
@@ -220,7 +239,7 @@ export async function dispatchOpenAIPost(
     resp = await fetch(url, {
       method: "POST",
       headers,
-      body: JSON.stringify(body),
+      body: JSON.stringify(withProviderRouting(backend, body)),
       signal: controller.signal,
     });
   } catch (err) {

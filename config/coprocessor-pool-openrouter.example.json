@@ -32,7 +32,7 @@
       }
     },
     {
-      "_comment": "GLM 5.2 via OpenRouter (z-ai/glm-5.2) — reasoning-first coding model, 1M ctx, validated 4/4 by scripts/shakeout-openrouter.py incl. clean OpenAI-shape tool-calling. pin_only: never chosen automatically, so it does NOT absorb coder-box/reason-mac traffic. Select it with opts.backend='glm-openrouter', role 'glm' (qwen_chat), or a dispatch provider pinned to it. REASONING MODEL: give generous max_tokens (think block precedes content; small budgets => empty content / finish=length). Direct-HTTP (qwen_chat) works on supervisor >=0.11.8; agentic qwen_spawn needs >=0.11.11 (RDR-012 release).",
+      "_comment": "GLM 5.2 via OpenRouter (z-ai/glm-5.2) — reasoning-first coding model, 1M ctx, validated 4/4 by scripts/shakeout-openrouter.py incl. clean OpenAI-shape tool-calling. pin_only: never chosen automatically, so it does NOT absorb coder-box/reason-mac traffic. Select it with opts.backend='glm-openrouter', role 'glm' (qwen_chat), or a dispatch provider pinned to it. REASONING MODEL: give generous max_tokens (think block precedes content; small budgets => empty content / finish=length). Direct-HTTP (qwen_chat) works on supervisor >=0.11.8; agentic qwen_spawn needs >=0.11.11 (RDR-012 release). PROVIDER: the `provider` object is OpenRouter's provider routing, sent as the request body's `provider` field on the direct-HTTP tools only; qwen_spawn/qwen_oneshot cannot carry it (WARN agentic_provider_not_forwarded) and OpenRouter picks the provider there. The order is a snapshot of providers.dottxt.ai on 2026-12-04 (lowest invalid tool-call rate for z-ai/glm-5.2: friendli/zdr 0.02%, the maker's own endpoint 1.46%); the rates move daily, so re-check before relying on it. allow_fallbacks true lets OpenRouter use other providers when these are down; false fails the request instead.",
       "id": "glm-openrouter",
       "url": "https://openrouter.ai/api/v1",
       "model": "z-ai/glm-5.2",
@@ -47,6 +47,10 @@
       "headers": {
         "HTTP-Referer": "https://github.com/Hellblazer/qwen-coprocessor-stack",
         "X-Title": "qwen-coprocessor-stack"
+      },
+      "provider": {
+        "order": ["friendli/zdr", "wafer", "together"],
+        "allow_fallbacks": true
       }
     },
     {
