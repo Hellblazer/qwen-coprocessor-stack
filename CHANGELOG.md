@@ -18,11 +18,25 @@ the **Claude Code plugin** at `.claude-plugin/plugin.json`.
 
 - A backend may carry `provider`, OpenRouter's provider routing object (`order`, `only`, `ignore`, `allow_fallbacks`,
   `quantizations`, ...). The supervisor sends it unchanged in the request body on `qwen_chat`, `qwen_oneshot_vision`,
-  `qwen_embed`, `qwen_rerank` and `qwen_tokenize`. The agentic path (`qwen_spawn`, `qwen_oneshot`, `qwen_dispatch`)
-  cannot carry it and WARNs once per backend (`agentic_provider_not_forwarded`); that is where tool calls happen, so
-  the tool-call reliability that motivates the field (across 48 models, a median 25x gap in invalid tool calls between
-  a model's worst and best provider, blog.dottxt.ai) does not reach agentic work yet. Example on `glm-openrouter` in
+  `qwen_embed`, `qwen_rerank` and `qwen_tokenize`, and, through the per-spawn settings file below, on the agentic path
+  (`qwen_spawn`, `qwen_oneshot`, `qwen_dispatch`), where tool calls happen: across 48 models, a median 25x gap in invalid
+  tool calls between a model's worst and best provider (blog.dottxt.ai). Example on `glm-openrouter` in
   `config/coprocessor-pool-openrouter.example.json`; recipe in `docs/USER_GUIDE.md`. (mxwm)
+- Every agentic spawn writes a qwen-code system settings file (`QWEN_CODE_SYSTEM_SETTINGS_PATH`, a private `qwen-agentic-<pid>-*`
+  temp directory, 0700/0600, removed when the session ends; a startup sweep removes directories of dead supervisors).
+  It holds one `modelProviders.openai` entry for the backend, with its `provider` as `extra_body.provider` and its `headers`
+  as `customHeaders`, so both now reach the agentic request; the API key is never written. A `$version: 3` admin system
+  settings file is merged (its other entries stay) together with its `system-defaults.json`. The spawn fails closed
+  instead of running without what the backend declares: it is refused, naming the backend, for a `$` in `provider`,
+  `model` or `url` (qwen-code expands `$VAR` in settings strings), for an existing admin system settings file that is not
+  `$version: 3` or does not parse, and on a write error. Headers are attribution: credential-like names (a match on
+  `auth|key|token|secret|cookie|password|credential|session`) and values containing `$` are left out with a WARN.
+  `HTTP-Referer` on a URL containing `openrouter.ai` does not arrive (qwen-code overwrites it; read from source, not run):
+  `agentic_headers_not_forwarded` now fires only for that, and `agentic_provider_not_forwarded` is gone. INFO
+  `agentic_provider_pin` at each spawn logs what the entry carries. At startup the supervisor runs
+  `$QWEN_REAL_BIN --version` once and WARNs `agentic_cli_version_untested` outside qwen-code 0.15.2 and 0.15.6, the versions
+  tested; it never blocks a spawn. Integration test: `tests/integration/agentic-provider.test.ts` (bundled 0.15.2 and
+  Homebrew 0.15.6). (yrv7)
 
 ### Changed
 
@@ -67,6 +81,18 @@ the **Claude Code plugin** at `.claude-plugin/plugin.json`.
 - `provenance.py check-path --verify-sha256`: hashes the local file at PATH and compares it with the
   manifest's sha256. Refuses a missing file, a symlink, a non-regular file and anything over 512 MiB.
   Without the flag `check-path` is unchanged (RDR-017 P2, gj36.3.6).
+
+### Fixed
+
+- A `.qwen/settings.json` (user or project) with a `modelProviders.openai` entry whose `id` equals the backend's model no
+  longer redirects an agentic spawn: the request went to the entry's `baseUrl`, or to api.openai.com when it had none,
+  carrying the supervisor's resolved key. The per-spawn system settings entry replaces the user's and the project's.
+  Side effect, for every agentic backend including local ones: a `model.generationConfig` in user, project or admin
+  settings (`samplingParams`, `extra_body`, `timeout`, `maxRetries`, `contextWindowSize`, `modalities`, ...) no longer
+  applies to agentic spawns, because qwen-code takes every generation field from the entry. `contextWindowSize` and
+  `modalities` come from qwen-code's model-id tables (unchanged for `qwen`, `default_model` and `inkling-2-mini`);
+  qwen-code's defaults apply to timeout (120 s) and rate-limit retries (10 x 60 s). There is no per-backend sampling,
+  timeout or retry setting yet. (cimn)
 
 ## [0.14.0] - 2026-10-12
 

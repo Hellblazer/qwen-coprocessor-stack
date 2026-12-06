@@ -112,7 +112,6 @@ import {
   lruEvict,
   reapSweep,
   warnAgenticHeadersDropped,
-  warnAgenticProviderDropped,
 } from "../src/pool.js";
 
 // ─────────────────────────────────────────────────────────────────
@@ -353,11 +352,15 @@ describe("SessionPool", () => {
     });
   });
 
-  // ── Agentic headers WARN-once (RDR-012 §Decision item 2 / gate S2) ──
+  // ── HTTP-Referer WARN-once (RDR-012 §Decision item 2, narrowed by bead yrv7) ──
+  // The agentic path carries provider and custom headers through the per-spawn
+  // settings file. The one header that does not arrive is HTTP-Referer on
+  // openrouter.ai, which qwen-code's OpenRouter class overwrites.
   describe("warnAgenticHeadersDropped", () => {
-    const HEADERS_BACKEND: Backend = {
+    const OR_BACKEND: Backend = {
       ...LOCAL_BACKEND,
       id: "openrouter",
+      url: "https://openrouter.ai/api/v1",
       headers: { "HTTP-Referer": "https://example.com", "X-Title": "app" },
     };
 
@@ -366,42 +369,73 @@ describe("SessionPool", () => {
         (a) => (a[0] as { event_type?: string })?.event_type === "agentic_headers_not_forwarded",
       );
 
-    it("warns once for a backend declaring headers, logging names not values", () => {
+    it("warns once for an openrouter.ai backend declaring HTTP-Referer, naming only that header", () => {
       const pool = createPool();
-      warnAgenticHeadersDropped(pool, HEADERS_BACKEND);
+      warnAgenticHeadersDropped(pool, OR_BACKEND);
       const warns = headerWarns();
       expect(warns).toHaveLength(1);
       const fields = warns[0]![0] as { backend_id?: string; header_names?: string[] };
       expect(fields.backend_id).toBe("openrouter");
-      expect(fields.header_names).toEqual(["HTTP-Referer", "X-Title"]);
+      expect(fields.header_names).toEqual(["HTTP-Referer"]);
       // header VALUES must never be logged.
       expect(JSON.stringify(warns)).not.toContain("https://example.com");
     });
 
-    it("does NOT warn again for the same backend.id (dedup at pool level)", () => {
+    it("matches the header name case-insensitively and any URL containing openrouter.ai (qwen-code's own test)", () => {
       const pool = createPool();
-      warnAgenticHeadersDropped(pool, HEADERS_BACKEND);
-      warnAgenticHeadersDropped(pool, HEADERS_BACKEND);
-      warnAgenticHeadersDropped(pool, HEADERS_BACKEND);
+      warnAgenticHeadersDropped(pool, {
+        ...OR_BACKEND,
+        id: "or-lower",
+        url: "https://eu.openrouter.ai/api/v1",
+        headers: { "http-referer": "x" },
+      });
       expect(headerWarns()).toHaveLength(1);
     });
 
-    it("warns again for a DIFFERENT backend.id", () => {
+    it("never warns for X-Title and other custom headers, which are forwarded", () => {
       const pool = createPool();
-      warnAgenticHeadersDropped(pool, HEADERS_BACKEND);
-      warnAgenticHeadersDropped(pool, { ...HEADERS_BACKEND, id: "together" });
-      expect(headerWarns()).toHaveLength(2);
-    });
-
-    it("never warns for a backend with no headers (or empty headers)", () => {
-      const pool = createPool();
-      warnAgenticHeadersDropped(pool, LOCAL_BACKEND); // no headers field
-      warnAgenticHeadersDropped(pool, { ...LOCAL_BACKEND, id: "x", headers: {} });
+      warnAgenticHeadersDropped(pool, { ...OR_BACKEND, headers: { "X-Title": "app", "X-Custom": "1" } });
       expect(headerWarns()).toHaveLength(0);
     });
 
+    it("never warns for HTTP-Referer on a non-openrouter.ai URL (qwen-code does not overwrite it there)", () => {
+      const pool = createPool();
+      warnAgenticHeadersDropped(pool, { ...OR_BACKEND, id: "together", url: "https://api.together.xyz/v1" });
+      warnAgenticHeadersDropped(pool, { ...OR_BACKEND, id: "bad-url", url: "not a url" });
+      expect(headerWarns()).toHaveLength(0);
+    });
+
+    it("never warns for a backend with no headers (or empty headers), or for provider alone", () => {
+      const pool = createPool();
+      warnAgenticHeadersDropped(pool, LOCAL_BACKEND); // no headers field
+      warnAgenticHeadersDropped(pool, { ...LOCAL_BACKEND, id: "x", headers: {} });
+      warnAgenticHeadersDropped(pool, {
+        ...OR_BACKEND,
+        id: "p",
+        headers: {},
+        provider: { order: ["friendli/zdr"], allow_fallbacks: false },
+      });
+      expect(headerWarns()).toHaveLength(0);
+      // the provider is forwarded now, so the old agentic_provider_not_forwarded WARN is gone
+      expect(
+        logCapture.lines.filter(
+          (a) => (a[0] as { event_type?: string })?.event_type === "agentic_provider_not_forwarded",
+        ),
+      ).toHaveLength(0);
+    });
+
+    it("does NOT warn again for the same backend.id (dedup at pool level), but does for another", () => {
+      const pool = createPool();
+      warnAgenticHeadersDropped(pool, OR_BACKEND);
+      warnAgenticHeadersDropped(pool, OR_BACKEND);
+      warnAgenticHeadersDropped(pool, OR_BACKEND);
+      expect(headerWarns()).toHaveLength(1);
+      warnAgenticHeadersDropped(pool, { ...OR_BACKEND, id: "together" });
+      expect(headerWarns()).toHaveLength(2);
+    });
+
     it("fires on the spawn path, once across multiple spawns to the same backend", async () => {
-      backendHolder.current = HEADERS_BACKEND;
+      backendHolder.current = OR_BACKEND;
       const pool = createPool();
       await spawnSession(pool, "task A", {});
       await spawnSession(pool, "task B", {});
@@ -412,66 +446,12 @@ describe("SessionPool", () => {
       // refreshPoolBackends() splices pool.backends in place — the pool object
       // (and its headersWarned Set) persists, so a same-id backend re-added by a
       // config hot-reload must NOT re-warn. Simulate the in-place list swap.
-      backendHolder.current = HEADERS_BACKEND;
+      backendHolder.current = OR_BACKEND;
       const pool = createPool();
       await spawnSession(pool, "task A", {});
-      pool.backends.splice(0, pool.backends.length, { ...HEADERS_BACKEND });
+      pool.backends.splice(0, pool.backends.length, { ...OR_BACKEND });
       await spawnSession(pool, "task B", {});
       expect(headerWarns()).toHaveLength(1);
-    });
-  });
-
-  // ── Agentic provider-routing WARN-once (bead mxwm) ──
-  describe("warnAgenticProviderDropped", () => {
-    const PROVIDER_BACKEND: Backend = {
-      ...LOCAL_BACKEND,
-      id: "glm-openrouter",
-      provider: { order: ["friendli/zdr", "wafer"], allow_fallbacks: false },
-    };
-
-    const providerWarns = () =>
-      logCapture.lines.filter(
-        (a) => (a[0] as { event_type?: string })?.event_type === "agentic_provider_not_forwarded",
-      );
-
-    it("warns once for a backend declaring provider, naming the backend and the fields", () => {
-      const pool = createPool();
-      warnAgenticProviderDropped(pool, PROVIDER_BACKEND);
-      const warns = providerWarns();
-      expect(warns).toHaveLength(1);
-      const fields = warns[0]![0] as { backend_id?: string; provider_fields?: string[] };
-      expect(fields.backend_id).toBe("glm-openrouter");
-      expect(fields.provider_fields).toEqual(["order", "allow_fallbacks"]);
-    });
-
-    it("dedups per backend.id and warns again for a different one", () => {
-      const pool = createPool();
-      warnAgenticProviderDropped(pool, PROVIDER_BACKEND);
-      warnAgenticProviderDropped(pool, PROVIDER_BACKEND);
-      warnAgenticProviderDropped(pool, { ...PROVIDER_BACKEND, id: "deepseek-pro" });
-      expect(providerWarns()).toHaveLength(2);
-    });
-
-    it("never warns for a backend without provider, or with a non-object provider", () => {
-      const pool = createPool();
-      warnAgenticProviderDropped(pool, LOCAL_BACKEND);
-      warnAgenticProviderDropped(pool, { ...LOCAL_BACKEND, id: "x", provider: "friendli" } as unknown as Backend);
-      warnAgenticProviderDropped(pool, { ...LOCAL_BACKEND, id: "y", provider: ["friendli"] } as unknown as Backend);
-      warnAgenticProviderDropped(pool, { ...LOCAL_BACKEND, id: "z", provider: {} });
-      expect(providerWarns()).toHaveLength(0);
-    });
-
-    it("is independent of the headers WARN: a backend with both warns once for each", async () => {
-      backendHolder.current = { ...PROVIDER_BACKEND, headers: { "X-Title": "app" } };
-      const pool = createPool();
-      await spawnSession(pool, "task A", {});
-      await spawnSession(pool, "task B", {});
-      expect(providerWarns()).toHaveLength(1);
-      expect(
-        logCapture.lines.filter(
-          (a) => (a[0] as { event_type?: string })?.event_type === "agentic_headers_not_forwarded",
-        ),
-      ).toHaveLength(1);
     });
   });
 

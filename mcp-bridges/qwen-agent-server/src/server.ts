@@ -54,6 +54,8 @@ import {
 } from "./dispatch-tool.js";
 import { callerSuppliedWorktree, executorManagedWorktree, worktreeDiffersFromBase, worktreePath } from "./worktree.js";
 import { QwenSession } from "./session.js";
+import { sweepAgenticSettingsDirs } from "./agentic-settings.js";
+import { checkQwenCliVersion } from "./cli-version.js";
 import {
   createPool,
   reapSweep,
@@ -1655,6 +1657,10 @@ async function main(): Promise<void> {
     "extension bridge resolved",
   );
 
+  // Bead yrv7 (design risk 4): say once if the bridged qwen-code binary is outside
+  // the versions the agentic provider pin was tested on. Async, bounded, advisory.
+  void checkQwenCliVersion(qwenRealBin);
+
   // Prime the installed-extensions cache once at startup. Exec errors
   // propagate; unparseable output degrades to an empty cache + warn
   // (RDR-002 audit-note #4 — no hard-brick on routine SDK output drift).
@@ -1665,6 +1671,9 @@ async function main(): Promise<void> {
   );
 
   const pool = createPool({ qwenRealBin, wrapperPath });
+  // Bead yrv7: remove per-spawn qwen-code settings directories that a supervisor
+  // killed without cleanup left in the temp dir (own prefix, dead pid only).
+  sweepAgenticSettingsDirs();
   // Per-session settings from the human-operated settings page (bead 9sm2).
   // In memory only. Everything the model can reach gets the read-only `view`;
   // the `writer` goes to the settings page and nowhere else.

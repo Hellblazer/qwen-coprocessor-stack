@@ -39,6 +39,7 @@ import type {
 import { makeCanUseTool } from "./permissions.js";
 import type { ResolveExtensionsResult } from "./extensions.js";
 import { resolveAgenticApiKey } from "./openai-compat.js";
+import { writeAgenticSettings, type AgenticSettings } from "./agentic-settings.js";
 
 /**
  * Per-spawn bridge infrastructure (RDR-002).
@@ -143,6 +144,8 @@ export class QwenSession {
   private _turns_completed = 0;
   private _sdkIter: Query | null = null;
   private _abortController: AbortController;
+  /** Per-spawn qwen-code system settings (provider pin, bead yrv7); removed when the session ends. */
+  private _agenticSettings: AgenticSettings | null = null;
 
   // ── Session budget (RDR-002 §Session budget, 2026-05-09 amendment) ─
   // Caps are zero-disabled; defaults are applied in the wiring layer
@@ -304,10 +307,42 @@ export class QwenSession {
       ...(opts.agents !== undefined ? { agents: opts.agents } : {}),
     };
 
-    this._sdkIter = query({
-      prompt: this._inputGenerator() as AsyncIterable<SDKUserMessage>,
-      options: queryOptions,
-    });
+    // Beads yrv7 / cimn: a per-spawn SYSTEM settings file with a modelProviders
+    // entry for this backend. It carries the backend's `provider` and custom
+    // headers onto the agentic request, and (the system layer wins, and
+    // modelProviders replaces across layers) stops any user or project
+    // .qwen/settings.json entry for the same model id from redirecting the
+    // backend's URL or key. Written for every spawn, not only when provider or
+    // headers are set. FAIL CLOSED: this throws when the backend declares
+    // something the file cannot carry (a `$` in provider/model/url, an existing
+    // admin settings file it cannot merge) or on a filesystem error, so a spawn
+    // never runs without what the backend declares. Written last, directly
+    // before the try that owns its cleanup, so nothing between can leak the dir.
+    const agenticSettings = writeAgenticSettings({ backend });
+    this._agenticSettings = agenticSettings;
+    env["QWEN_CODE_SYSTEM_SETTINGS_PATH"] = agenticSettings.path;
+    try {
+      log.info(
+        {
+          event_type: "agentic_provider_pin",
+          task_id: this.task_id,
+          backend_id: backend.id,
+          model: agenticSettings.entry.id,
+          // what the written entry carries, not what the backend declared
+          provider: agenticSettings.entry.generationConfig.extra_body["provider"] ?? null,
+          header_names: Object.keys(agenticSettings.entry.generationConfig.customHeaders),
+          settings_path: agenticSettings.path,
+        },
+        "agentic spawn settings written",
+      );
+      this._sdkIter = query({
+        prompt: this._inputGenerator() as AsyncIterable<SDKUserMessage>,
+        options: queryOptions,
+      });
+    } catch (err) {
+      this._cleanupAgenticSettings();
+      throw err;
+    }
 
     void this._run();
   }
@@ -320,6 +355,11 @@ export class QwenSession {
 
   /** Bound at construction; mirrors the permissionMode decision. */
   readonly write_authority: boolean;
+
+  /** Path of this session's per-spawn qwen-code system settings file; undefined once it is removed. */
+  get agenticSettingsPath(): string | undefined {
+    return this._agenticSettings?.path;
+  }
 
   /** Number of fully completed turns. Read by `qwen_sessions` for
    *  operator overviews; the same counter appears in `last_known` on
@@ -402,6 +442,22 @@ export class QwenSession {
       if (this._result === undefined) {
         this._result = this._last_message ?? "";
       }
+    }
+    this._cleanupAgenticSettings();
+  }
+
+  /** Remove the per-spawn settings directory. Idempotent. */
+  private _cleanupAgenticSettings(): void {
+    const h = this._agenticSettings;
+    if (h === null) return;
+    this._agenticSettings = null;
+    try {
+      h.cleanup();
+    } catch (err) {
+      log.warn(
+        { task_id: this.task_id, err: err instanceof Error ? err.message : String(err) },
+        "could not remove the per-spawn settings directory",
+      );
     }
   }
 
@@ -718,6 +774,10 @@ export class QwenSession {
         this.pushEvent("error", `sdk exception: ${message}`);
         log.error({ task_id: this.task_id, err }, "sdk iterator error");
       }
+    } finally {
+      // The iterator is done (stop(), an error result, a budget abort, or a throw):
+      // the CLI has read its settings, so the per-spawn directory can go.
+      this._cleanupAgenticSettings();
     }
   }
 }
