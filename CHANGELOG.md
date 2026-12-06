@@ -14,6 +14,16 @@ the **Claude Code plugin** at `.claude-plugin/plugin.json`.
 
 ## [Unreleased]
 
+### Added
+
+- A backend may carry `provider`, OpenRouter's provider routing object (`order`, `only`, `ignore`, `allow_fallbacks`,
+  `quantizations`, ...). The supervisor sends it unchanged in the request body on `qwen_chat`, `qwen_oneshot_vision`,
+  `qwen_embed`, `qwen_rerank` and `qwen_tokenize`. The agentic path (`qwen_spawn`, `qwen_oneshot`, `qwen_dispatch`)
+  cannot carry it and WARNs once per backend (`agentic_provider_not_forwarded`); that is where tool calls happen, so
+  the tool-call reliability that motivates the field (across 48 models, a median 25x gap in invalid tool calls between
+  a model's worst and best provider, blog.dottxt.ai) does not reach agentic work yet. Example on `glm-openrouter` in
+  `config/coprocessor-pool-openrouter.example.json`; recipe in `docs/USER_GUIDE.md`. (mxwm)
+
 ### Changed
 
 - The provenance allowlist's `origin` tier includes `thinkingmachines`, the authors of Inkling 2 Mini and
