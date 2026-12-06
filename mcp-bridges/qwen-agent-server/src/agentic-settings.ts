@@ -50,14 +50,13 @@ const log = createLogger("agentic-settings");
 /** Directory prefix; the owning supervisor pid follows, so the startup sweep can tell orphans from live spawns. */
 const DIR_PREFIX = "qwen-agentic-";
 
-/** Header names that carry credentials; refused for the settings file (it is not a credential channel). */
-const CREDENTIAL_HEADERS = new Set([
-  "authorization",
-  "x-api-key",
-  "api-key",
-  "cookie",
-  "proxy-authorization",
-]);
+/**
+ * Header names that look like they carry a credential; refused for the settings
+ * file (it is not a credential channel). A substring match, any case, so
+ * `X-Auth-Token`, `apikey`, `x-goog-api-key` and `X-Session-Id` are all caught.
+ * `X-Title` and `HTTP-Referer` (attribution) do not match.
+ */
+const CREDENTIAL_HEADER = /auth|key|token|secret|cookie|password|credential|session/i;
 
 export interface AgenticEntry {
   id: string;
@@ -89,7 +88,7 @@ export function buildAgenticEntry(backend: Backend): BuiltEntry {
   const refusedHeaders: BuiltEntry["refusedHeaders"] = [];
   const customHeaders: Record<string, string> = {};
   for (const [name, value] of Object.entries(backend.headers ?? {})) {
-    if (CREDENTIAL_HEADERS.has(name.toLowerCase())) {
+    if (CREDENTIAL_HEADER.test(name)) {
       refusedHeaders.push({ name, reason: "credential_header" });
     } else if (typeof value !== "string") {
       refusedHeaders.push({ name, reason: "not_a_string" });
@@ -173,6 +172,8 @@ export interface AgenticSettings {
   dir: string;
   /** The settings file to hand the CLI as QWEN_CODE_SYSTEM_SETTINGS_PATH. */
   path: string;
+  /** The entry as written: what the spawn actually carries (after any refusals). */
+  entry: AgenticEntry;
   /** Idempotent. */
   cleanup(): void;
 }
@@ -188,18 +189,34 @@ export interface WriteOpts {
   tmp?: string;
 }
 
+/** A spawn the settings file cannot serve faithfully; the message names the backend and the reason. */
+export class AgenticSettingsError extends Error {
+  constructor(backend: Backend, reason: string) {
+    super(`agentic spawn refused for backend "${backend.id}": ${reason}`);
+    this.name = "AgenticSettingsError";
+  }
+}
+
 /**
  * Write the per-spawn system settings file for `backend` and return a handle.
- * Throws on a filesystem error: a spawn without its pin must fail, not run
- * unpinned.
  *
- * An existing system settings file (QWEN_CODE_SYSTEM_SETTINGS_PATH, else the
- * platform default) and its sibling system-defaults.json are preserved: the
- * file is copied in, our `modelProviders.openai` entry merged into the copy, and
- * system-defaults.json copied beside it (the CLI looks for it next to the settings
- * file) unless QWEN_CODE_SYSTEM_DEFAULTS_PATH already points elsewhere. Only
- * `$version: 3` files are merged; another version is left out with a WARN (the CLI
- * would migrate it in place).
+ * FAILS CLOSED: it throws (before anything is written, or after removing what
+ * was) rather than let a spawn run without what the backend declares:
+ *   - `$` in `provider`, `model` or `url`: the CLI expands `$VAR` / `${VAR}` in
+ *     every settings string from its own environment, so the value would not
+ *     arrive as declared;
+ *   - an existing admin system settings file (QWEN_CODE_SYSTEM_SETTINGS_PATH,
+ *     else the platform default) that is not `$version: 3` or does not parse:
+ *     it cannot be merged and the CLI would migrate it in place, so its admin
+ *     controls would be lost;
+ *   - any filesystem error, including an unreadable system-defaults.json.
+ * Header refusals (credential-like names, `$` in a value) are not fatal: headers
+ * are attribution, not a pin; they are left out with a WARN.
+ *
+ * A `$version: 3` admin file is copied in and our `modelProviders.openai` entry
+ * merged into the copy (its other entries stay); its sibling system-defaults.json
+ * is copied beside it (the CLI looks for it next to the settings file) unless
+ * QWEN_CODE_SYSTEM_DEFAULTS_PATH already points elsewhere.
  */
 export function writeAgenticSettings(w: WriteOpts): AgenticSettings {
   const env = w.env ?? process.env;
@@ -213,37 +230,41 @@ export function writeAgenticSettings(w: WriteOpts): AgenticSettings {
     );
   }
   if (built.providerRefused) {
-    log.warn(
-      { event_type: "agentic_provider_refused", backend_id: backend.id, reason: "dollar_in_value" },
-      "backend.provider contains '$' (the CLI expands it from its environment); left out of the agentic settings file",
+    throw new AgenticSettingsError(
+      backend,
+      "backend.provider contains '$', which qwen-code would expand from its environment; remove it from the provider object",
     );
+  }
+  for (const field of ["model", "url"] as const) {
+    if (backend[field].includes("$")) {
+      throw new AgenticSettingsError(
+        backend,
+        `backend.${field} contains '$', which qwen-code would expand from its environment`,
+      );
+    }
   }
 
   const existingPath = defaultSystemSettingsPath(env, w.platform);
   let base: Record<string, unknown> = {};
   if (existsSync(existingPath)) {
+    let parsed: unknown;
     try {
-      const parsed = parseJsonc(readFileSync(existingPath, "utf8"));
-      if (isObject(parsed) && parsed["$version"] === 3) {
-        base = parsed;
-      } else {
-        log.warn(
-          { event_type: "agentic_settings_existing_not_merged", backend_id: backend.id, path: existingPath, reason: "not_version_3" },
-          "existing system settings file is not $version 3; its settings do not apply to this spawn",
-        );
-      }
+      parsed = parseJsonc(readFileSync(existingPath, "utf8"));
     } catch (err) {
-      log.warn(
-        {
-          event_type: "agentic_settings_existing_not_merged",
-          backend_id: backend.id,
-          path: existingPath,
-          reason: "unparseable",
-          err: err instanceof Error ? err.message : String(err),
-        },
-        "existing system settings file did not parse; its settings do not apply to this spawn",
+      throw new AgenticSettingsError(
+        backend,
+        `existing system settings file ${existingPath} cannot be read or parsed (${err instanceof Error ? err.message : String(err)}); ` +
+          "fix or remove it, or point QWEN_CODE_SYSTEM_SETTINGS_PATH elsewhere",
       );
     }
+    if (!isObject(parsed) || parsed["$version"] !== 3) {
+      throw new AgenticSettingsError(
+        backend,
+        `existing system settings file ${existingPath} is not "$version": 3, so it cannot be merged and qwen-code would migrate it in place; ` +
+          "upgrade it to version 3 or point QWEN_CODE_SYSTEM_SETTINGS_PATH elsewhere",
+      );
+    }
+    base = parsed;
   }
 
   const modelProviders = isObject(base["modelProviders"]) ? base["modelProviders"] : {};
@@ -260,6 +281,7 @@ export function writeAgenticSettings(w: WriteOpts): AgenticSettings {
   const handle: AgenticSettings = {
     dir,
     path: join(dir, "settings.json"),
+    entry: built.entry,
     cleanup() {
       if (!live.delete(handle)) return;
       rmSync(dir, { recursive: true, force: true });

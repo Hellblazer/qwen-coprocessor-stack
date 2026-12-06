@@ -96,7 +96,9 @@ export function createPool(opts: CreatePoolOpts = {}): SessionPool {
  * the per-spawn system settings file (`agentic-settings.ts`), so the one header
  * that still does not arrive is `HTTP-Referer` on OpenRouter: qwen-code's
  * OpenRouter provider class sets `HTTP-Referer` and `X-OpenRouter-Title` after
- * spreading the custom headers, overwriting ours. `X-Title` and every other
+ * spreading the custom headers, overwriting ours (read from cli.js 0.15.2
+ * lines 156281-156291, not run against openrouter.ai: the integration test's
+ * loopback URL selects the default class). `X-Title` and every other
  * custom header pass. Attribution only; OpenRouter works without it.
  *
  * Logs only the header NAME, never a value. The dedup Set lives on the pool so
@@ -119,13 +121,9 @@ export function warnAgenticHeadersDropped(pool: SessionPool, backend: Backend): 
   );
 }
 
+/** qwen-code's own test (cli.js 0.15.2 line ~156283): `baseUrl.includes("openrouter.ai")`, case-sensitive. */
 function isOpenRouterUrl(url: string): boolean {
-  try {
-    const host = new URL(url).hostname.toLowerCase();
-    return host === "openrouter.ai" || host.endsWith(".openrouter.ai");
-  } catch {
-    return false;
-  }
+  return url.includes("openrouter.ai");
 }
 
 // ─────────────────────────────────────────────────────────────────

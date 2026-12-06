@@ -187,10 +187,10 @@ export interface Backend {
    * caller-supplied entries can override defaults.
    *
    * On the agentic path they travel as `customHeaders` of the per-spawn
-   * settings file, except credential-like names (Authorization, X-API-Key,
-   * api-key, Cookie, Proxy-Authorization) and values containing `$`, which are
-   * left out with a WARN; and qwen-code overwrites `HTTP-Referer` on
-   * openrouter.ai.
+   * settings file, except credential-like names (a case-insensitive match on
+   * auth|key|token|secret|cookie|password|credential|session) and values
+   * containing `$`, which are left out with a WARN; and qwen-code overwrites
+   * `HTTP-Referer` on a URL containing openrouter.ai.
    */
   headers?: Record<string, string>;
   /**

@@ -381,7 +381,7 @@ describe("SessionPool", () => {
       expect(JSON.stringify(warns)).not.toContain("https://example.com");
     });
 
-    it("matches the header name case-insensitively and a subdomain of openrouter.ai", () => {
+    it("matches the header name case-insensitively and any URL containing openrouter.ai (qwen-code's own test)", () => {
       const pool = createPool();
       warnAgenticHeadersDropped(pool, {
         ...OR_BACKEND,
@@ -401,7 +401,6 @@ describe("SessionPool", () => {
     it("never warns for HTTP-Referer on a non-openrouter.ai URL (qwen-code does not overwrite it there)", () => {
       const pool = createPool();
       warnAgenticHeadersDropped(pool, { ...OR_BACKEND, id: "together", url: "https://api.together.xyz/v1" });
-      warnAgenticHeadersDropped(pool, { ...OR_BACKEND, id: "lookalike", url: "https://notopenrouter.ai/v1" });
       warnAgenticHeadersDropped(pool, { ...OR_BACKEND, id: "bad-url", url: "not a url" });
       expect(headerWarns()).toHaveLength(0);
     });

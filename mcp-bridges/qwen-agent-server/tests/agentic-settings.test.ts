@@ -7,6 +7,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   existsSync,
+  readdirSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -32,6 +33,7 @@ vi.mock("../src/log.js", () => {
 });
 
 import {
+  AgenticSettingsError,
   _cleanupAllAgenticSettings,
   buildAgenticEntry,
   defaultSystemSettingsPath,
@@ -106,23 +108,25 @@ describe("buildAgenticEntry", () => {
   });
 
   it("refuses credential-like header names, any case, and keeps the rest", () => {
-    const headers = {
-      Authorization: "Bearer x",
-      "X-API-Key": "k",
-      "api-key": "k",
-      Cookie: "a=b",
-      "Proxy-Authorization": "p",
-      "X-Title": "ok",
-    };
-    const { entry, refusedHeaders } = buildAgenticEntry({ ...BACKEND, headers });
-    expect(entry.generationConfig.customHeaders).toEqual({ "X-Title": "ok" });
-    expect(refusedHeaders.map((r) => r.name)).toEqual([
+    const refused = [
       "Authorization",
       "X-API-Key",
       "api-key",
+      "apikey",
       "Cookie",
       "Proxy-Authorization",
-    ]);
+      "X-Auth-Token",
+      "x-goog-api-key",
+      "X-Session-Id",
+      "X-Client-Secret",
+      "X-Password",
+      "X-Credentials",
+    ];
+    const kept = { "X-Title": "ok", "HTTP-Referer": "https://example.com", "X-Custom-Tag": "1" };
+    const headers = { ...Object.fromEntries(refused.map((n) => [n, "v"])), ...kept };
+    const { entry, refusedHeaders } = buildAgenticEntry({ ...BACKEND, headers });
+    expect(entry.generationConfig.customHeaders).toEqual(kept);
+    expect(refusedHeaders.map((r) => r.name)).toEqual(refused);
     expect(new Set(refusedHeaders.map((r) => r.reason))).toEqual(new Set(["credential_header"]));
   });
 
@@ -201,17 +205,73 @@ describe("writeAgenticSettings", () => {
     expect(a.dir).not.toBe(b.dir);
   });
 
-  it("WARNs by name, not value, for refused headers and provider", () => {
+  it("WARNs by name, not value, for refused headers", () => {
     write({
       ...BACKEND,
       headers: { Authorization: "Bearer sk-hunter2", "X-Leak": "$SECRET" },
-      provider: { only: ["$X"] },
     });
     const h = warns("agentic_header_refused");
     expect(h.map((a) => (a[0] as { header_name: string }).header_name)).toEqual(["Authorization", "X-Leak"]);
-    expect(warns("agentic_provider_refused")).toHaveLength(1);
     expect(JSON.stringify(logCapture.lines)).not.toContain("hunter2");
     expect(JSON.stringify(logCapture.lines)).not.toContain("$SECRET");
+  });
+
+  it("returns the entry it wrote, after refusals", () => {
+    const h = write({ ...BACKEND, headers: { Authorization: "x", "X-Title": "t" } });
+    expect(h.entry.generationConfig.customHeaders).toEqual({ "X-Title": "t" });
+    expect(read(h.path)["modelProviders"]["openai"][0]).toEqual(h.entry);
+  });
+
+  describe("fails closed", () => {
+    const leftovers = () => readdirSync(root).filter((n) => n.startsWith("qwen-agentic-"));
+
+    it("refuses a provider containing '$', naming the backend, writing nothing", () => {
+      expect(() => write({ ...BACKEND, provider: { order: ["$HOME"] } })).toThrow(AgenticSettingsError);
+      expect(() => write({ ...BACKEND, provider: { order: ["$HOME"] } })).toThrow(/"glm-openrouter".*provider.*\$/);
+      expect(leftovers()).toEqual([]);
+    });
+
+    it("refuses '$' in backend.model and backend.url", () => {
+      expect(() => write({ ...BACKEND, model: "m/$X" })).toThrow(/"glm-openrouter".*backend\.model/);
+      expect(() => write({ ...BACKEND, url: "https://h/${P}/v1" })).toThrow(/backend\.url/);
+      expect(leftovers()).toEqual([]);
+    });
+
+    it("refuses an existing admin file that is not $version 3, and one that does not parse", () => {
+      const d = join(root, "admin");
+      mkdirSync(d);
+      const f = join(d, "settings.json");
+      const env = { QWEN_CODE_SYSTEM_SETTINGS_PATH: f };
+      for (const [text, why] of [
+        ['{"tools":{"exclude":["glob"]}}', /not "\$version": 3/],
+        ['{"$version":2}', /not "\$version": 3/],
+        ["[1]", /not "\$version": 3/],
+        ["{ not json", /cannot be read or parsed/],
+      ] as const) {
+        writeFileSync(f, text);
+        expect(() => writeAgenticSettings({ backend: BACKEND, env, tmp: root })).toThrow(why);
+        expect(() => writeAgenticSettings({ backend: BACKEND, env, tmp: root })).toThrow(/"glm-openrouter"/);
+        expect(readFileSync(f, "utf8")).toBe(text);
+      }
+      expect(leftovers()).toEqual([]);
+    });
+
+    it("refuses, and removes its directory, when system-defaults.json cannot be copied", () => {
+      const d = join(root, "admin2");
+      mkdirSync(d);
+      writeFileSync(join(d, "settings.json"), '{"$version":3}');
+      mkdirSync(join(d, "system-defaults.json")); // a directory: copyFileSync fails
+      expect(() =>
+        writeAgenticSettings({ backend: BACKEND, env: { QWEN_CODE_SYSTEM_SETTINGS_PATH: join(d, "settings.json") }, tmp: root }),
+      ).toThrow();
+      expect(leftovers()).toEqual([]);
+    });
+
+    it("still only WARNs for a refused header", () => {
+      const h = write({ ...BACKEND, headers: { Authorization: "x", "X-Leak": "$HOME" } });
+      expect(h.entry.generationConfig.customHeaders).toEqual({});
+      expect(warns("agentic_header_refused")).toHaveLength(2);
+    });
   });
 
   it("throws when the temp directory is unusable", () => {
@@ -287,32 +347,6 @@ describe("writeAgenticSettings: an existing system settings file", () => {
       tmp: root,
     });
     expect(existsSync(join(h.dir, "system-defaults.json"))).toBe(false);
-  });
-
-  it("WARNs and uses only our file for a file that is not $version 3", () => {
-    const d = adminDir();
-    writeFileSync(join(d, "settings.json"), '{"tools":{"exclude":["glob"]}}');
-    const h = writeAgenticSettings({
-      backend: BACKEND,
-      env: { QWEN_CODE_SYSTEM_SETTINGS_PATH: join(d, "settings.json") },
-      tmp: root,
-    });
-    expect(read(h.path)["tools"]).toBeUndefined();
-    expect(warns("agentic_settings_existing_not_merged")).toHaveLength(1);
-  });
-
-  it("WARNs and uses only our file for an unparseable file", () => {
-    const d = adminDir();
-    writeFileSync(join(d, "settings.json"), "{ not json");
-    const h = writeAgenticSettings({
-      backend: BACKEND,
-      env: { QWEN_CODE_SYSTEM_SETTINGS_PATH: join(d, "settings.json") },
-      tmp: root,
-    });
-    expect(read(h.path)["modelProviders"]["openai"]).toHaveLength(1);
-    const w = warns("agentic_settings_existing_not_merged");
-    expect(w).toHaveLength(1);
-    expect((w[0]![0] as { reason: string }).reason).toBe("unparseable");
   });
 });
 

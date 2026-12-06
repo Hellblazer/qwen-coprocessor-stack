@@ -38,7 +38,7 @@ import type {
 } from "./types.js";
 import { makeCanUseTool } from "./permissions.js";
 import type { ResolveExtensionsResult } from "./extensions.js";
-import { resolveAgenticApiKey, declaredProvider } from "./openai-compat.js";
+import { resolveAgenticApiKey } from "./openai-compat.js";
 import { writeAgenticSettings, type AgenticSettings } from "./agentic-settings.js";
 
 /**
@@ -263,28 +263,6 @@ export class QwenSession {
     if (bridgeActive) {
       env["QWEN_REAL_BIN"] = infra.qwenRealBin;
     }
-    // Beads yrv7 / cimn: a per-spawn SYSTEM settings file with a modelProviders
-    // entry for this backend. It carries the backend's `provider` and custom
-    // headers onto the agentic request, and (the system layer wins, and
-    // modelProviders replaces across layers) stops any user or project
-    // .qwen/settings.json entry for the same model id from redirecting the
-    // backend's URL or key. Written for every spawn, not only when provider or
-    // headers are set. Throws on a filesystem error: a spawn must not run unpinned.
-    const agenticSettings = writeAgenticSettings({ backend });
-    this._agenticSettings = agenticSettings;
-    env["QWEN_CODE_SYSTEM_SETTINGS_PATH"] = agenticSettings.path;
-    log.info(
-      {
-        event_type: "agentic_provider_pin",
-        task_id: this.task_id,
-        backend_id: backend.id,
-        model: backend.model,
-        provider: declaredProvider(backend) ?? null,
-        header_names: Object.keys(backend.headers ?? {}),
-        settings_path: agenticSettings.path,
-      },
-      "agentic spawn settings written",
-    );
     // RDR-006 4yx: forward a per-turn output-token floor to the inner qwen-code
     // so Arm A (via supervisor) isn't output-starved relative to Arm B (which
     // sets this env directly). Distinct from max_context_tokens. >0 guard so a
@@ -329,7 +307,34 @@ export class QwenSession {
       ...(opts.agents !== undefined ? { agents: opts.agents } : {}),
     };
 
+    // Beads yrv7 / cimn: a per-spawn SYSTEM settings file with a modelProviders
+    // entry for this backend. It carries the backend's `provider` and custom
+    // headers onto the agentic request, and (the system layer wins, and
+    // modelProviders replaces across layers) stops any user or project
+    // .qwen/settings.json entry for the same model id from redirecting the
+    // backend's URL or key. Written for every spawn, not only when provider or
+    // headers are set. FAIL CLOSED: this throws when the backend declares
+    // something the file cannot carry (a `$` in provider/model/url, an existing
+    // admin settings file it cannot merge) or on a filesystem error, so a spawn
+    // never runs without what the backend declares. Written last, directly
+    // before the try that owns its cleanup, so nothing between can leak the dir.
+    const agenticSettings = writeAgenticSettings({ backend });
+    this._agenticSettings = agenticSettings;
+    env["QWEN_CODE_SYSTEM_SETTINGS_PATH"] = agenticSettings.path;
     try {
+      log.info(
+        {
+          event_type: "agentic_provider_pin",
+          task_id: this.task_id,
+          backend_id: backend.id,
+          model: agenticSettings.entry.id,
+          // what the written entry carries, not what the backend declared
+          provider: agenticSettings.entry.generationConfig.extra_body["provider"] ?? null,
+          header_names: Object.keys(agenticSettings.entry.generationConfig.customHeaders),
+          settings_path: agenticSettings.path,
+        },
+        "agentic spawn settings written",
+      );
       this._sdkIter = query({
         prompt: this._inputGenerator() as AsyncIterable<SDKUserMessage>,
         options: queryOptions,

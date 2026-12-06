@@ -36,7 +36,9 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { execFileSync } from "node:child_process";
 import { QwenSession, type SpawnInfra } from "../../src/session.js";
+import { TESTED_QWEN_CLI_VERSIONS } from "../../src/cli-version.js";
 import type { Backend, SpawnOpts } from "../../src/types.js";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -192,6 +194,8 @@ interface Leg {
 }
 
 let executed = 0;
+let refusals = 0;
+const versions: Record<string, string> = {};
 
 /** Run one session to its first idle (or error) and stop it. */
 async function runSession(
@@ -251,6 +255,42 @@ for (const { name, make } of legs) {
   const leg = make();
   const d = leg ? describe : describe.skip;
   d(`agentic provider routing: ${name} CLI`, () => {
+    it("runs a tested qwen-code version", () => {
+      // bundled: fixed by package-lock (the SDK's own CLI); homebrew: whatever is installed
+      const out = leg!.infra
+        ? execFileSync(leg!.infra.qwenRealBin, ["--version"], { encoding: "utf8" })
+        : execFileSync("node", [BUNDLED_CLI, "--version"], { encoding: "utf8" });
+      const v = /\d+\.\d+\.\d+/.exec(out)?.[0];
+      console.warn(`[agentic-provider] ${name} qwen-code --version: ${v}`);
+      expect(v).toBeDefined();
+      versions[name] = v!;
+      expect(TESTED_QWEN_CLI_VERSIONS).toContain(v);
+      if (name === "bundled") expect(v).toBe("0.15.2");
+    }, 30_000);
+
+    it("refuses the spawn when an existing admin system settings file is not $version 3 (fail closed)", () => {
+      const sysFile = join(tmp("sys-old"), "settings.json");
+      writeJson(sysFile, { tools: { exclude: ["glob"] } }); // no $version: the CLI would migrate it in place
+      const before = readFileSync(sysFile, "utf8");
+      process.env["QWEN_CODE_SYSTEM_SETTINGS_PATH"] = sysFile;
+      try {
+        const env = hijackedEnv(MODEL);
+        expect(
+          () =>
+            new QwenSession(
+              backendFor("http://127.0.0.1:9/v1"),
+              "say hi",
+              { write_authority: false, allow_subagents: false, cwd: env.cwd, home: env.home },
+              leg!.infra,
+            ),
+        ).toThrow(/"glm-openrouter".*"\$version": 3/);
+        expect(readFileSync(sysFile, "utf8")).toBe(before);
+        refusals++;
+      } finally {
+        delete process.env["QWEN_CODE_SYSTEM_SETTINGS_PATH"];
+      }
+    });
+
     it("pins provider and custom headers on a tool-call turn, over hijacking user and project settings", async () => {
       const env = hijackedEnv(MODEL);
       const cap = await startCapture((n) =>
@@ -428,10 +468,11 @@ for (const { name, make } of legs) {
 
 describe("agentic provider routing: non-vacuity", () => {
   it("ran every leg that could run; skips are only the absent homebrew binary", () => {
-    const skippedLegs = HOMEBREW_BIN ? 0 : 1;
+    const ran = legs.length - (HOMEBREW_BIN ? 0 : 1);
     // runSession() calls per leg: 7 tests, 2 runs in the samplingParams case
-    const expected = (legs.length - skippedLegs) * 8;
-    expect(executed).toBe(expected);
+    expect(executed).toBe(ran * 8);
+    expect(refusals).toBe(ran);
+    expect(Object.keys(versions).sort()).toEqual(HOMEBREW_BIN ? ["bundled", "homebrew"] : ["bundled"]);
     if (!HOMEBREW_BIN) console.warn("[agentic-provider] no homebrew qwen binary: homebrew leg skipped (1 leg)");
   });
 });

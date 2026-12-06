@@ -213,6 +213,9 @@ describe("QwenSession", () => {
     _makeIter = null;
     _resetEventSeq();
     logCapture.lines.length = 0;
+    // hermetic: never read the machine's real system settings file
+    vi.stubEnv("QWEN_CODE_SYSTEM_SETTINGS_PATH", "/nonexistent-yrv7/settings.json");
+    vi.stubEnv("QWEN_CODE_SYSTEM_DEFAULTS_PATH", "");
   });
 
   afterEach(() => {
@@ -602,7 +605,7 @@ describe("QwenSession", () => {
       }
     });
 
-    it("logs the effective pin at spawn (INFO), without any key", () => {
+    it("logs the effective pin at spawn (INFO): what the entry carries, without refused headers or any key", () => {
       const ctrl = makeControllableIter();
       _makeIter = () => ctrl.iter;
       const remote: Backend = {
@@ -610,7 +613,7 @@ describe("QwenSession", () => {
         id: "glm",
         api_key: "sk-remote-123",
         provider: { order: ["friendli/zdr"] },
-        headers: { "X-Title": "t" },
+        headers: { "X-Title": "t", Authorization: "Bearer sk-hunter2", "X-Leak": "$HOME" },
       };
       new QwenSession(remote, "task", makeSpawnOpts());
       const pin = logCapture.lines.find((a) => (a[0] as { event_type?: string })?.event_type === "agentic_provider_pin");
@@ -620,8 +623,18 @@ describe("QwenSession", () => {
         provider: { order: ["friendli/zdr"] },
         header_names: ["X-Title"],
       });
+      expect(JSON.stringify(pin)).not.toContain("Authorization");
       expect(JSON.stringify(logCapture.lines)).not.toContain("sk-remote-123");
+      expect(JSON.stringify(logCapture.lines)).not.toContain("hunter2");
       ctrl.end();
+    });
+
+    it("refuses the spawn, before query(), for a provider containing '$' (fail closed)", () => {
+      _makeIter = () => makeControllableIter().iter;
+      const bad: Backend = { ...LOCAL_BACKEND, id: "glm", provider: { order: ["$HOME"] } };
+      expect(() => new QwenSession(bad, "task", makeSpawnOpts())).toThrow(/"glm".*provider/);
+      expect(capturedOptions).toBeNull(); // query() never ran
+      expect(logCapture.lines.some((a) => (a[0] as { event_type?: string })?.event_type === "agentic_provider_pin")).toBe(false);
     });
 
     it("removes the settings directory on stop()", () => {

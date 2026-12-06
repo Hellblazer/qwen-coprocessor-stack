@@ -55,6 +55,7 @@ import {
 import { callerSuppliedWorktree, executorManagedWorktree, worktreeDiffersFromBase, worktreePath } from "./worktree.js";
 import { QwenSession } from "./session.js";
 import { sweepAgenticSettingsDirs } from "./agentic-settings.js";
+import { checkQwenCliVersion } from "./cli-version.js";
 import {
   createPool,
   reapSweep,
@@ -1655,6 +1656,10 @@ async function main(): Promise<void> {
     { qwen_real_bin: qwenRealBin, wrapper_path: wrapperPath },
     "extension bridge resolved",
   );
+
+  // Bead yrv7 (design risk 4): say once if the bridged qwen-code binary is outside
+  // the versions the agentic provider pin was tested on. Async, bounded, advisory.
+  void checkQwenCliVersion(qwenRealBin);
 
   // Prime the installed-extensions cache once at startup. Exec errors
   // propagate; unparseable output degrades to an empty cache + warn
