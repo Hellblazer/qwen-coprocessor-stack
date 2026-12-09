@@ -101,8 +101,8 @@ keeps the on-disk name), no download, `verified_on: [box]`. This is how the
    `PROVENANCE_TRANSFER=1 scp "<local file>" qwentescence:D:/models/<subdir>/`
 2. On the box, produce a listing (this is a read of ONLY the new files, not
    the whole tree):
-   `ssh qwentescence powershell -NoProfile -ExecutionPolicy Bypass -File C:\claude-coordination\Get-ProvenanceListing.ps1 -Root D:\models\<subdir> -Out C:\Users\sam\<id>.listing`
-   then `scp qwentescence:C:/Users/sam/<id>.listing ./`
+   `ssh qwentescence powershell -NoProfile -ExecutionPolicy Bypass -File C:\claude-coordination\Get-ProvenanceListing.ps1 -Root D:\models\<subdir> -Out C:\Users\<user>\<id>.listing`
+   then `scp qwentescence:C:/Users/<user>/<id>.listing ./`
 3. Import: `python3 scripts/ops/provenance/provenance.py verify --id <id> --listing <id>.listing --host box`
    → stamps `verified_on: ["mac","box"]`. Only now may the keepalive serve it.
 
