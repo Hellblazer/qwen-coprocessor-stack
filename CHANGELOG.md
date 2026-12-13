@@ -14,6 +14,13 @@ the **Claude Code plugin** at `.claude-plugin/plugin.json`.
 
 ## [Unreleased]
 
+## [0.15.0] - 2026-12-13
+
+Adds OpenRouter provider routing per backend, on the direct-HTTP tools and, through a per-spawn qwen-code system
+settings file, on the agentic path, where a backend's `headers` now arrive too. The same settings file stops a user or
+project `.qwen/settings.json` from redirecting an agentic spawn. Also: a content check on every fetched model file,
+loopback binds for the Mac servers, a gated llama.cpp runtime for embed and rerank, and a coder-mac liveness probe.
+
 ### Added
 
 - A backend may carry `provider`, OpenRouter's provider routing object (`order`, `only`, `ignore`, `allow_fallbacks`,
@@ -37,6 +44,18 @@ the **Claude Code plugin** at `.claude-plugin/plugin.json`.
   `$QWEN_REAL_BIN --version` once and WARNs `agentic_cli_version_untested` outside qwen-code 0.15.2 and 0.15.6, the versions
   tested; it never blocks a spawn. Integration test: `tests/integration/agentic-provider.test.ts` (bundled 0.15.2 and
   Homebrew 0.15.6). (yrv7)
+- coder-mac liveness probe: once ready, a one-token completion every 300 s (`CODER_LIVE_EVERY`). Three failures in a row log
+  an `ALERT coder-mac: the generation thread looks dead` line and send a notification; the server is left running. Restart
+  after the alert is opt-in (`CODER_LIVE_RESTART=1`). A timeout while the server used CPU is read as busy and not counted
+  (bead 3emk).
+- `provenance.py install-runtime` and `runtime-path`: install an origin-tier release archive (the macOS llama.cpp
+  build) under `~/.qwen-coprocessor-stack/runtimes/`, after the archive and every member match the manifest, and print
+  where the binary goes. The Mac keepalive now gates the `llama-server` of `embed-local` and `rerank-local`
+  (binary and dylibs hashed at launch and adopt; an adopted server must run the gated binary) and the start scripts
+  run the manifested `llama.cpp@b12649-macos-arm64` by default (bead 7mks).
+- `provenance.py check-path --verify-sha256`: hashes the local file at PATH and compares it with the
+  manifest's sha256. Refuses a missing file, a symlink, a non-regular file and anything over 512 MiB.
+  Without the flag `check-path` is unchanged (RDR-017 P2, gj36.3.6).
 
 ### Changed
 
@@ -67,21 +86,6 @@ the **Claude Code plugin** at `.claude-plugin/plugin.json`.
   `provenance.py install-runtime --id llama.cpp@b12649-macos-arm64` first, then pull, then reload the Mac
   keepalive promptly. `LLAMA_BIN` and `LLAMA_DIR` still override, and the keepalive refuses them (bead 7mks).
 
-### Added
-
-- coder-mac liveness probe: once ready, a one-token completion every 300 s (`CODER_LIVE_EVERY`). Three failures in a row log
-  an `ALERT coder-mac: the generation thread looks dead` line and send a notification; the server is left running. Restart
-  after the alert is opt-in (`CODER_LIVE_RESTART=1`). A timeout while the server used CPU is read as busy and not counted
-  (bead 3emk).
-- `provenance.py install-runtime` and `runtime-path`: install an origin-tier release archive (the macOS llama.cpp
-  build) under `~/.qwen-coprocessor-stack/runtimes/`, after the archive and every member match the manifest, and print
-  where the binary goes. The Mac keepalive now gates the `llama-server` of `embed-local` and `rerank-local`
-  (binary and dylibs hashed at launch and adopt; an adopted server must run the gated binary) and the start scripts
-  run the manifested `llama.cpp@b12649-macos-arm64` by default (bead 7mks).
-- `provenance.py check-path --verify-sha256`: hashes the local file at PATH and compares it with the
-  manifest's sha256. Refuses a missing file, a symlink, a non-regular file and anything over 512 MiB.
-  Without the flag `check-path` is unchanged (RDR-017 P2, gj36.3.6).
-
 ### Fixed
 
 - A `.qwen/settings.json` (user or project) with a `modelProviders.openai` entry whose `id` equals the backend's model no
@@ -93,6 +97,8 @@ the **Claude Code plugin** at `.claude-plugin/plugin.json`.
   `modalities` come from qwen-code's model-id tables (unchanged for `qwen`, `default_model` and `inkling-2-mini`);
   qwen-code's defaults apply to timeout (120 s) and rate-limit retries (10 x 60 s). There is no per-backend sampling,
   timeout or retry setting yet. (cimn)
+- The provenance skill's box listing step names the Windows profile path as `C:\Users\<user>` instead of one
+  person's profile (#223).
 
 ## [0.14.0] - 2026-10-12
 

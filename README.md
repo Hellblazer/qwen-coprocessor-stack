@@ -58,7 +58,7 @@ Claude Code runs:
 2. Node 20 or later.
 3. The Qwen Code CLI, which provides the `qwen` command.
 
-The plugin starts the published npm package `qwen-agent-server@0.14.0` with
+The plugin starts the published npm package `qwen-agent-server@0.15.0` with
 `npx`. You do not build anything.
 
 1. Install the Qwen Code CLI:

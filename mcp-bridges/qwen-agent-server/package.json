@@ -1,6 +1,6 @@
 {
   "name": "qwen-agent-server",
-  "version": "0.14.0",
+  "version": "0.15.0",
   "description": "Stateful MCP supervisor that routes Claude Code's bulk work to local MLX and llama.cpp models and to remote OpenAI-compatible APIs.",
   "type": "module",
   "license": "MIT",
