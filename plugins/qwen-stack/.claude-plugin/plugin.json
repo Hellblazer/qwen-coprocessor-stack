@@ -1,6 +1,6 @@
 {
   "name": "qwen-stack",
-  "version": "0.14.0",
+  "version": "0.15.0",
   "description": "Routes Claude Code's bulk work to local MLX and llama.cpp models and to remote OpenAI-compatible APIs.",
   "author": {
     "name": "Hal Hildebrand"
@@ -23,7 +23,7 @@
       "command": "npx",
       "args": [
         "-y",
-        "qwen-agent-server@0.14.0"
+        "qwen-agent-server@0.15.0"
       ]
     }
   }

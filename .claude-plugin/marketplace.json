@@ -6,7 +6,7 @@
   },
   "metadata": {
     "description": "Single-plugin marketplace for qwen-stack, which routes Claude Code's bulk work to local MLX and llama.cpp models and to remote OpenAI-compatible APIs.",
-    "version": "0.14.0"
+    "version": "0.15.0"
   },
   "plugins": [
     {
@@ -15,10 +15,10 @@
         "source": "git-subdir",
         "url": "https://github.com/Hellblazer/qwen-coprocessor-stack.git",
         "path": "plugins/qwen-stack",
-        "ref": "v0.14.0"
+        "ref": "v0.15.0"
       },
       "description": "Routes Claude Code's bulk work to local MLX and llama.cpp models and to remote OpenAI-compatible APIs.",
-      "version": "0.14.0",
+      "version": "0.15.0",
       "category": "ai-infra",
       "tags": ["mcp", "qwen", "qwen3", "coprocessor", "llama.cpp", "inference", "delegation", "vulkan", "metal"]
     }
